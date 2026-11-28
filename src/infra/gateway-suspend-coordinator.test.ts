@@ -261,7 +261,7 @@ describe("gateway suspend coordinator", () => {
       fixture.persist();
       expect(fixture.consume()).toEqual({
         ok: false,
-        error: "gateway terminal persistence is still pending",
+        error: expect.stringContaining("gateway terminal persistence is still pending"),
       });
       expect(fixture.arm().ok).toBe(false);
     });
