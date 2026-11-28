@@ -35,7 +35,7 @@ type WatchInternals = {
   memoryWatchUnavailable: boolean;
   readMemoryWatchDiagnostic: () => string | undefined;
   syncPublishedIndexInBackground: (...args: unknown[]) => Promise<void>;
-  sync: (params?: { reason?: string }) => Promise<void>;
+  syncBackground: (params?: { reason?: string }) => Promise<void>;
 };
 
 describe.skipIf(process.platform !== "linux")("memory watcher recovery", () => {
@@ -100,7 +100,7 @@ describe.skipIf(process.platform !== "linux")("memory watcher recovery", () => {
       expect(backgroundSync.mock.calls.length).toBeLessThanOrEqual(1);
 
       // A periodic maintenance sync still picks up edits between searches.
-      const sync = vi.spyOn(internals, "sync");
+      const sync = vi.spyOn(internals, "syncBackground");
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(sync.mock.calls.some(([params]) => params?.reason === "watch")).toBe(true);
       expect(internals.memoryWatchUnavailable).toBe(true);

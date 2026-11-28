@@ -532,7 +532,8 @@ describe("memory_search diagnostics", () => {
       diagnosticMocks.emitTrusted.mockClear();
       const tool = createMemorySearchToolOrThrow();
       const resultPromise = tool.execute("diagnostic-deadline", { query: "hello" });
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(29_999);
+      await vi.advanceTimersByTimeAsync(1);
       const result = await resultPromise;
       expect(result.details).toMatchObject({ timedOut: true });
       const cooldown = await tool.execute("diagnostic-cooldown", { query: "hello again" });

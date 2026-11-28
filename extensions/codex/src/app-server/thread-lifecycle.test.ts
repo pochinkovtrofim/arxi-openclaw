@@ -529,7 +529,7 @@ describe("Codex app-server native code mode config", () => {
 
   it("keeps credential collection out of transcript-bearing developer instructions", () => {
     // The owner channel carries its own key-handling flow; this pins the generic guidance.
-    vi.stubEnv("ARXI_CHANNEL_TARGET", undefined);
+    vi.stubEnv("ARXI_CHANNEL_TARGET", "");
     const instructions = buildDeveloperInstructions({
       provider: "codex",
       modelId: "gpt-5.6-luna",
