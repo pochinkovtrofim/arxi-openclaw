@@ -1,20 +1,19 @@
 import type { SessionTranscriptBoundedActiveContext } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
+import type { SessionTranscriptContextSelection } from "../../config/sessions/session-history-read.types.js";
 import type { PreparedSessionTranscriptHydration } from "../../config/sessions/session-transcript-worker.types.js";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 
+/** Internal readers own their array; transcript payloads stay immutable. */
+export const sessionManagerReadTranscriptBranch = Symbol.for(
+  "openclaw.session-manager.read-transcript-branch",
+);
+export const sessionManagerReadToolResultProjectionEntries = Symbol.for(
+  "openclaw.session-manager.read-tool-result-projection-entries",
+);
+
 export type SessionManagerPersistenceTarget = SessionTranscriptTargetBinding;
-export type SessionManagerBoundedContextLimits = {
-  maxBytes: number;
-  maxEvents: number;
-  /** May skip rows before the latest reset's window; callers accept the full set too. */
-  fromLatestBoundary?: boolean;
-  /**
-   * With fromLatestBoundary, may also skip rows before the latest compaction's window,
-   * but keeps every row from this active-path entry on; an unknown entry keeps the reset window.
-   */
-  keepFromEntryId?: string;
-};
+export type SessionManagerBoundedContextLimits = SessionTranscriptContextSelection;
 export type PreparedSessionTranscriptReload = PreparedSessionTranscriptHydration;
 export type SessionManagerTranscriptCohort = {
   selection: NonNullable<SessionEntryCohortRequest["transcript"]>;

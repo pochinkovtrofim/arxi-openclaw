@@ -1,3 +1,5 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -6,6 +8,7 @@ import {
   getPluginToolMeta,
   setPluginToolMeta,
 } from "../plugins/tool-metadata.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
   getAdvertisedScopedMcpCatalog,
   acquireRequesterScopedMcpRuntime,
@@ -18,8 +21,11 @@ import {
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
 import { buildSafeToolName, normalizeReservedToolNames } from "./agent-bundle-mcp-names.js";
-import { mergeMcpConnectCatalog } from "./agent-bundle-mcp-requester-connect.js";
-import type { McpToolCatalog } from "./agent-bundle-mcp-types.js";
+import {
+  buildConfiguredRequesterConnectCatalog,
+  mergeMcpConnectCatalog,
+} from "./agent-bundle-mcp-requester-connect.js";
+import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import type { CodexMcpServersConfig } from "./codex-mcp-config.types.js";
 import {
   prepareConversationCapabilityProfile,
@@ -33,6 +39,7 @@ import {
   requiresMcpCodexToolApproval,
   resolveProjectedMcpCodexToolApprovalMode,
 } from "./mcp-codex-tool-approval.js";
+import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -110,7 +117,7 @@ function formatConfiguredMcpDiagnosticNotice(
   runLabel: "this scheduled run" | "this run",
 ): string | undefined {
   const bounded = [...new Set(messages)]
-    .map((message) => message.replaceAll(/\s+/g, " ").trim().slice(0, 180))
+    .map((message) => truncateUtf16Safe(message.replaceAll(/\s+/g, " ").trim(), 180))
     .filter(Boolean)
     .slice(0, 4);
   if (bounded.length === 0) {
@@ -242,8 +249,12 @@ type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
   warn?: (message: string) => void;
 };
 
-function notConnectedToolResult(serverName: string, toolName: string) {
-  const message = `Requester has not connected MCP server "${serverName}" (tool "${toolName}") for this turn.`;
+function notConnectedToolResult(serverName: string, toolName: string, hasRequester: boolean) {
+  const message = hasRequester
+    ? `Requester has not connected MCP server "${serverName}" (tool "${toolName}") for this turn.`
+    : `MCP server "${serverName}" (tool "${toolName}") connects with each user's own account, ` +
+      "and this turn has no verified user (for example a scheduled run, a subagent or a completion). " +
+      "No other account is used. Ask the user to request this in their own message.";
   return {
     content: [{ type: "text" as const, text: message }],
     details: {
@@ -253,6 +264,24 @@ function notConnectedToolResult(serverName: string, toolName: string) {
       mcpTool: toolName,
     },
   };
+}
+
+/** Lists the same sign-in tools a requester sees, so senderless turns keep one catalog. */
+function buildSenderlessConnectCatalog(
+  params: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
+): McpToolCatalog | undefined {
+  const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
+    workspaceDir: params.workspaceDir,
+    cfg: params.cfg,
+    manifestRegistry: params.manifestRegistry,
+    toolOverrides: params.toolOverrides,
+    logDiagnostics: false,
+  });
+  return buildConfiguredRequesterConnectCatalog({
+    serverNames: partitionMcpServersByConnectionScope(loaded.mcpServers).oauthRequesterServerNames,
+    mcpServers: loaded.mcpServers,
+    safeServerNamesByServer,
+  });
 }
 
 async function resolveHarnessCapabilityProfile(
@@ -344,18 +373,12 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         });
       }
     : undefined;
-  let liveRuntime: Awaited<ReturnType<typeof materializeBundleMcpToolsForRun>>;
-  try {
-    liveRuntime = await materializeBundleMcpToolsForRun({
-      ...acquisition,
-      agentId: params.agentId,
-      reservedToolNames: params.reservedToolNames,
-      ...(retireSnapshotRuntime ? { disposeRuntime: retireSnapshotRuntime } : {}),
-    });
-  } catch (error) {
-    await retireSnapshotRuntime?.();
-    throw error;
-  }
+  const liveRuntime = await materializeBundleMcpToolsForRun({
+    ...acquisition,
+    agentId: params.agentId,
+    reservedToolNames: params.reservedToolNames,
+    ...(retireSnapshotRuntime ? { disposeRuntime: retireSnapshotRuntime } : {}),
+  });
   try {
     // Policy warnings describe inputs; only actual omissions make configured MCP incomplete.
     const omissions: string[] = [];
@@ -492,10 +515,17 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
       }
     }
 
+    const hasRequester = normalizeOptionalString(params.requesterSenderId) !== undefined;
     const advertisedBase = getAdvertisedScopedMcpCatalog(params.sessionId) ?? liveCatalog;
+    // Senderless turns list the same sign-in tools a requester sees, but an
+    // empty senderless catalog stays "no scoped MCP" as before.
+    const senderlessCatalog =
+      !advertisedBase && !hasRequester ? buildSenderlessConnectCatalog(params) : undefined;
     const advertisedCatalog = advertisedBase
       ? mergeMcpConnectCatalog(advertisedBase, scopedRuntime?.requesterConnect)
-      : undefined;
+      : senderlessCatalog && senderlessCatalog.tools.length > 0
+        ? senderlessCatalog
+        : undefined;
     if (!advertisedCatalog) {
       await liveRuntime?.dispose();
       const diagnosticNotice = formatConfiguredMcpDiagnosticNotice(
@@ -523,7 +553,7 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
       reservedToolNames,
       createExecute: (tool) =>
         requesterConnect?.createExecute(tool.serverName) ??
-        (async () => notConnectedToolResult(tool.serverName, tool.toolName)),
+        (async () => notConnectedToolResult(tool.serverName, tool.toolName, hasRequester)),
     });
     const liveByIdentity = new Map<string, AnyAgentTool>();
     for (const tool of liveRuntime?.tools ?? []) {

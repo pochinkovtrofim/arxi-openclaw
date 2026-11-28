@@ -7,9 +7,9 @@ import {
   resolveAgentRunAbortLifecycleFields,
   resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
-import { CommandLaneClearedError, GatewayDrainingError } from "../../process/command-queue.js";
+import { GatewayDrainingError } from "../../process/command-queue.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { renderUserMessage } from "../../shared/user-message.js";
-import type { ReplyOperation } from "./reply-run-registry.js";
 
 export function buildRestartLifecycleReplyText(): string {
   return renderUserMessage(
@@ -93,9 +93,7 @@ export function resolveReplyOperationAbortReason(
               : undefined));
 }
 
-export function resolveRestartLifecycleError(
-  error: unknown,
-): GatewayDrainingError | CommandLaneClearedError | undefined {
+export function resolveRestartLifecycleError(error: unknown): GatewayDrainingError | undefined {
   const pending = [error];
   const seen = new Set<unknown>();
   for (const candidate of pending) {
@@ -103,7 +101,7 @@ export function resolveRestartLifecycleError(
       continue;
     }
     seen.add(candidate);
-    if (candidate instanceof GatewayDrainingError || candidate instanceof CommandLaneClearedError) {
+    if (candidate instanceof GatewayDrainingError) {
       return candidate;
     }
     if (isFallbackSummaryError(candidate)) {

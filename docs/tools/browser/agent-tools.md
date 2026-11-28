@@ -21,7 +21,7 @@ How it maps:
   fail and are cleaned up. Cancelling an in-progress open closes its newly created
   tab without waiting for the navigation timeout; existing tabs remain open.
 - `browser snapshot` returns a stable UI tree (AI or ARIA).
-- Snapshot `query` keeps lines containing **all** whitespace-separated query tokens, ignoring case. Matching lines retain element refs; the result reports the match count and respects `maxChars`. It searches the returned snapshot, so increase the snapshot scope if the source was truncated.
+- Snapshot `query` keeps lines containing **all** whitespace-separated query tokens, ignoring case and canonical Unicode composition differences. Accents remain significant. Matching lines retain their original text and element refs; the result reports the match count and respects `maxChars`. It searches the returned snapshot, so increase the snapshot scope if the source was truncated.
 - `browser requests` reads the collected network log. Optional `filter` matches a substring in the URL or resource type; `limit` keeps the most recent entries (default 50). Results report `total` matching collected requests and `returned` entries; the output budget may reduce that count further. `clear=true` clears the entire collected log after reading, including entries omitted by filtering or limits.
 - Saved flows replay a site's data request without driving the page. `browser flow_save` with `flow={name, params, description}` reads the tab's recent first-party fetch, XHR and main-document exchanges on a managed profile and keeps one: the request that sent the values named in `params` (each becomes a placeholder), or else the largest data response since the last navigation; `flow.output` picks another candidate id from the result. Cookies, credential headers and login bodies are never kept, and a request with a credential in its URL is not saved. `browser flow_run` with `flow={name, params, where, select}` and `limit` sends it directly (public addresses only), then from a tab already on that site with the page's cookies, and returns only matching records and fields as untrusted browser content. A response whose recorded shape changed marks the flow unverified. A request that changes something on the site runs only with `flow.allowWrite=true`, on one path, once. `open` and `navigate` list the site's flows; `flow_list` and `flow_delete` manage them. Flows live under the state directory in `browser/flows/<site>/<name>.json`.
 - `browser errors` reads collected page errors. `limit` keeps the most recent entries (default 50). Results report `total` collected errors and `returned` entries; the output budget may reduce that count further. `clear=true` clears the entire collected log after reading, including entries omitted by limits. Page errors remain untrusted external content.
@@ -36,6 +36,8 @@ How it maps:
   When a captured control disappears, its bound ref fails. Take a new snapshot
   before retrying the action.
 - `browser screenshot` captures pixels (full page, element, or labeled refs).
+  Attached-browser workspace artifacts keep the normalized image's extension;
+  a PNG request can produce a `.jpg` artifact when normalization converts it to JPEG.
 - If a screenshot times out while the browser is still capturing or restoring
   page settings, further screenshots, resizing, and device changes on that tab
   return a recovery error. Retry after the capture finishes. If it stays stuck,

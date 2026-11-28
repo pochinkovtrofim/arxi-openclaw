@@ -1,3 +1,4 @@
+import type { AgentTerminalSnapshot } from "../agents/agent-terminal-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   PluginHookGatewayCronService,
@@ -36,6 +37,8 @@ export type PluginHookCronReconciledEvent = {
 };
 
 export type PluginHookCronChangedEvent = {
+  /** Versioned content-free facts, present only for the selected failed agent attempt. */
+  agentTerminal?: AgentTerminalSnapshot;
   action: "added" | "updated" | "removed" | "started" | "finished" | "scheduled";
   jobId: string;
   job?: PluginHookGatewayCronJob;

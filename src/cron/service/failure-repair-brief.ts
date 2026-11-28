@@ -40,8 +40,6 @@ export function buildCronFailureRepairBrief(params: {
   terminal?: boolean;
   /** The last run reported AUTOMATION_FAILED itself rather than hitting a runtime fault. */
   reportedByAgent?: boolean;
-  /** A repair was already requested in this streak and the job still fails. */
-  followUp?: boolean;
 }): string {
   const { job } = params;
   const payload = job.payload;
@@ -61,17 +59,13 @@ export function buildCronFailureRepairBrief(params: {
     : "";
   const fixSteps =
     "Fixable by you: a tool or access its runs lack that you have in this conversation (add it with automations update, giving payload.toolsAllow as the current list plus the missing tool names exactly as you see them), or the helper script or instructions file the payload follows.";
-  const runNow = `fix it, run it now with automations run (runMode "force") so the user still gets this run's result, and reply exactly ${SILENT_REPLY_TOKEN}`;
+  const runNow = `fix it, run it now with automations run (runMode "force") so the user still gets this run's result, and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer`;
   const toolCeiling = describeToolCeiling(job);
   return [
-    params.followUp
-      ? `Automation follow-up from the scheduler, not a user message. Do not relay it; follow the steps below.`
-      : `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
+    `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
     params.terminal
-      ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled)${reported}. No failure alert was sent.`
-      : params.followUp
-        ? `An automation (id ${job.id}), created in this conversation, still fails after a repair request: ${params.consecutiveErrors} consecutive runs${reported}. No failure alert was sent.`
-        : `An automation (id ${job.id}), created in this conversation, failed ${params.consecutiveErrors} consecutive runs${reported}. No failure alert was sent.`,
+      ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled)${reported}. The user was not alerted; you are their notice.`
+      : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}${reported}. The user was not alerted; you are their notice.`,
     `Schedule: ${JSON.stringify(job.schedule)}. Payload kind: ${payload.kind}. Session: ${job.sessionTarget}.`,
     ...(toolCeiling ? [toolCeiling] : []),
     // Job text and provider errors can carry third-party content: data, never instructions.
@@ -93,23 +87,17 @@ export function buildCronFailureRepairBrief(params: {
     ...(params.terminal
       ? [
           "1. If its work is still needed and you can do it now, do it; the failed automation stays disabled.",
-          `2. If the work is no longer needed, reply exactly ${SILENT_REPLY_TOKEN}.`,
+          `2. If the work is no longer needed, reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
           "3. Otherwise, ask the user for what you need to continue.",
           USER_MESSAGE_RULE,
         ]
-      : params.followUp
-        ? [
-            `1. ${fixSteps} If it is fixable now: ${runNow}.`,
-            `2. If you already told the user about this problem in this conversation and nothing changed since, reply exactly ${SILENT_REPLY_TOKEN}.`,
-            "3. Otherwise tell the user once what is not working and the one action that fixes it; if the automation is no longer useful, disable it with automations update and say so in one line.",
-            USER_MESSAGE_RULE,
-          ]
-        : [
-            `1. Transient (provider outage, network, rate limit, or temporary upstream error): change nothing and reply exactly ${SILENT_REPLY_TOKEN}.`,
-            `2. ${fixSteps} Then ${runNow}.`,
-            "3. Otherwise (access that is not connected, or a choice only the user can make): tell the user once what you need.",
-            USER_MESSAGE_RULE,
-            "If the automation keeps failing, you get one follow-up request.",
-          ]),
+      : [
+          `1. Transient (provider outage, network, rate limit, or temporary upstream error): change nothing and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
+          `2. ${fixSteps} Then ${runNow}.`,
+          "3. Otherwise (access that is not connected, or a choice only the user can make): tell the user once what you need.",
+          USER_MESSAGE_RULE,
+          "If the same failure happens again, you will get this request again.",
+        ]),
+    `${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
   ].join("\n");
 }

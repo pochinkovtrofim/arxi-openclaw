@@ -1,5 +1,6 @@
 import { resolveRuntimeProcessEntrypointUrl } from "../../../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../../../infra/worker-task-pool.js";
+import { ToolInputError } from "../../tool-input-error.js";
 import { prepareFileEdit } from "./edit-diff.js";
 import { prepareFileWriteDiff } from "./file-diff.js";
 import type {
@@ -56,7 +57,11 @@ async function plan(input: FileToolPlanningRequest, signal?: AbortSignal) {
       return planInline(input);
     }
   }
-  return await pool.run(input, { signal, inputBytes: chars * 2 });
+  const result = await pool.run(input, { signal, inputBytes: chars * 2 });
+  if (result.kind === "invalid_input") {
+    throw new ToolInputError(result.message);
+  }
+  return result;
 }
 
 export async function planFileEdit(

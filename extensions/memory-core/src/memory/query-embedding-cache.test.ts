@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EmbeddingProvider } from "./embeddings.js";
+import type { MemoryEmbeddingProvider as EmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { readCachedQueryEmbedding, writeCachedQueryEmbedding } from "./query-embedding-cache.js";
 
 function provider(): EmbeddingProvider {

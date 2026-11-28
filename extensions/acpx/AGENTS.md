@@ -1,16 +1,12 @@
 # ACPX Extension Notes
 
-This file applies to work under `extensions/acpx/`.
-
 ## Purpose
 
 The ACPX extension is a thin OpenClaw wrapper around the published `acpx` package. Keep reusable ACP runtime logic in `openclaw/acpx`, not in this extension.
 
 ## Default Version Policy
 
-- `extensions/acpx/package.json` should point at a published npm release by default.
-- Do not leave the extension pinned to a temporary GitHub commit or local checkout once the ACPX release exists.
-- Do not leave temporary pnpm build-script allowlist exceptions behind after switching back to a published ACPX package.
+- Default: published npm `acpx` in `extensions/acpx/package.json`. GitHub commit pins and `allowBuilds` entries are temporary.
 
 ## Unreleased ACPX Development
 
@@ -45,10 +41,4 @@ Relevant commands:
 
 ## Direct ACPX Binary Policy
 
-- Prefer the plugin-local ACPX binary under `extensions/acpx/node_modules/.bin/acpx`.
-- Do not rely on a globally installed `acpx` binary for OpenClaw ACP validation.
-- If the plugin-local ACPX binary is missing or on the wrong version, reinstall it from the version pinned in `extensions/acpx/package.json`.
-
-## Boundary Rule
-
-If a change feels like shared ACP runtime behavior instead of OpenClaw-specific glue, move it to `openclaw/acpx` and consume it from here instead of re-implementing it inside `extensions/acpx`.
+- Use `extensions/acpx/node_modules/.bin/acpx`, never a global `acpx`.

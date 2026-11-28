@@ -1,158 +1,114 @@
-// Delivery queue health tests cover independent inbound and outbound diagnostic reads.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, expect, it, vi } from "vitest";
+import * as ingressHealth from "../../channels/message/ingress-queue-health.js";
 import * as deliveryQueueState from "../../infra/delivery-queue-sqlite.js";
+import { buildDeliveryQueueHealthSummary } from "./delivery-queue.js";
+import { createTelegramIngressPressure } from "./delivery-queue.test-support.js";
 
 const countOutbound = vi.fn();
 const inspectOutbound = vi.fn();
-const countIngressFailed = vi.fn();
-const countIngressPressure = vi.fn();
+const countIngress = vi.fn();
 
-vi.mock("../../infra/delivery-queue-sqlite.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../infra/delivery-queue-sqlite.js")>();
-  return {
-    ...actual,
-    countFailedDeliveryQueueEntries: () => countOutbound(),
-    inspectPendingDeliveryQueueDeferrals: () => inspectOutbound(),
-  };
-});
-
-vi.mock("../../channels/message/ingress-queue-health.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../channels/message/ingress-queue-health.js")>();
-  return {
-    ...actual,
-    countFailedChannelIngressQueueEntries: () => countIngressFailed(),
-    countChannelIngressQueuePressure: () => countIngressPressure(),
-  };
-});
-
-const { buildDeliveryQueueHealthSummary } = await import("./delivery-queue.js");
+vi.spyOn(deliveryQueueState, "countFailedDeliveryQueueEntries").mockImplementation(() =>
+  countOutbound(),
+);
+vi.spyOn(deliveryQueueState, "inspectPendingDeliveryQueueDeferrals").mockImplementation(() =>
+  inspectOutbound(),
+);
+vi.spyOn(ingressHealth, "countChannelIngressQueueHealth").mockImplementation(() => countIngress());
+afterAll(() => vi.restoreAllMocks());
 const outboundFailed = [{ queueName: "outbound", count: 2, oldestFailedAt: 1_000 }];
 const ingressFailed = [
   { channelId: "telegram", accountId: "ops", count: 1, oldestFailedAt: 2_000 },
 ];
-const ingressPressure = [
-  {
-    channelId: "telegram",
-    accountId: "ops",
-    laneCount: 1,
-    pendingCount: 56,
-    claimedCount: 0,
-    blockedCount: 55,
-    oldestReceivedAt: 1_000,
-  },
-];
-const outbound = {
-  complete: true,
-  pendingCount: 0,
-  futureDeferredCount: 0,
-} as const;
+const ingressPressure = createTelegramIngressPressure();
+const outboundInventory = { complete: true, pendingCount: 0, futureDeferredCount: 0 } as const;
 
-describe("buildDeliveryQueueHealthSummary", () => {
-  beforeEach(() => {
-    countOutbound.mockReset().mockResolvedValue([]);
-    inspectOutbound.mockReset().mockResolvedValue({
-      pendingCount: 0,
-      futureDeferredCount: 0,
-    });
-    countIngressFailed.mockReset().mockResolvedValue([]);
-    countIngressPressure.mockReset().mockResolvedValue([]);
+beforeEach(() => {
+  countOutbound.mockReset().mockResolvedValue([]);
+  inspectOutbound.mockReset().mockResolvedValue({ pendingCount: 0, futureDeferredCount: 0 });
+  countIngress.mockReset().mockResolvedValue({ failed: [], pressure: [] });
+});
+
+it("reads ingress health without waiting for outbound storage", async () => {
+  const outbound = Promise.withResolvers<typeof outboundFailed>();
+  countOutbound.mockReturnValueOnce(outbound.promise);
+  countIngress.mockResolvedValueOnce({ failed: ingressFailed, pressure: [] });
+  const summary = buildDeliveryQueueHealthSummary();
+  try {
+    expect(countIngress).toHaveBeenCalledTimes(1);
+  } finally {
+    outbound.resolve(outboundFailed);
+    await summary;
+  }
+  expect(await summary).toEqual({
+    failed: outboundFailed,
+    outbound: outboundInventory,
+    ingressFailed,
   });
+});
 
-  it.each([
-    {
-      name: "outbound failures when the ingress dead-letter read fails",
-      arrange: () => {
-        countOutbound.mockResolvedValue(outboundFailed);
-        countIngressFailed.mockRejectedValue(new Error("ingress database unavailable"));
-      },
-      expected: { failed: outboundFailed, outbound },
-    },
-    {
-      name: "ingress failures when the outbound read fails",
-      arrange: () => {
-        countOutbound.mockRejectedValue(new Error("outbound database unavailable"));
-        countIngressFailed.mockResolvedValue(ingressFailed);
-      },
-      expected: { failed: [], outbound, ingressFailed },
-    },
-    {
-      name: "dead letters when the ingress pressure read fails",
-      arrange: () => {
-        countIngressFailed.mockResolvedValue(ingressFailed);
-        countIngressPressure.mockRejectedValue(new Error("ingress pressure read unavailable"));
-      },
-      expected: { failed: [], outbound, ingressFailed },
-    },
-    {
-      name: "ingress pressure when the dead-letter read fails",
-      arrange: () => {
-        countIngressFailed.mockRejectedValue(new Error("ingress failed read unavailable"));
-        countIngressPressure.mockResolvedValue(ingressPressure);
-      },
-      expected: { failed: [], outbound, ingressPressure },
-    },
-  ])("preserves $name", async ({ arrange, expected }) => {
-    arrange();
-    expect(await buildDeliveryQueueHealthSummary()).toEqual(expected);
-  });
-
-  it("uses cached ingress pressure without rerunning its reader", async () => {
-    expect(await buildDeliveryQueueHealthSummary(ingressPressure)).toEqual({
-      failed: [],
-      outbound,
-      ingressPressure,
-    });
-    expect(countIngressPressure).not.toHaveBeenCalled();
-  });
-
-  it("preserves cached ingress diagnostics when outbound admission capture fails", async () => {
-    const capture = vi
-      .spyOn(deliveryQueueState, "captureDeliveryQueueStateContext")
-      .mockImplementation(() => {
-        throw new Error("outbound admission unavailable");
-      });
-    countIngressFailed.mockResolvedValue(ingressFailed);
-    try {
-      expect(await buildDeliveryQueueHealthSummary(ingressPressure)).toEqual({
-        failed: [],
-        outbound: { complete: false },
-        ingressFailed,
-        ingressPressure,
-      });
-      expect(capture).toHaveBeenCalledTimes(1);
-      expect(countOutbound).not.toHaveBeenCalled();
-      expect(inspectOutbound).not.toHaveBeenCalled();
-      expect(countIngressPressure).not.toHaveBeenCalled();
-    } finally {
-      capture.mockRestore();
+it.each([
+  [
+    "outbound failures on ingress rejection",
+    outboundFailed,
+    new Error("ingress unavailable"),
+    { failed: outboundFailed, outbound: outboundInventory },
+  ],
+  [
+    "ingress failures on outbound rejection",
+    new Error("outbound unavailable"),
+    { failed: ingressFailed, pressure: [] },
+    { failed: [], outbound: outboundInventory, ingressFailed },
+  ],
+  [
+    "dead letters on pressure failure",
+    [],
+    { failed: ingressFailed, pressure: [], errors: { pressure: "unavailable" } },
+    { failed: [], outbound: outboundInventory, ingressFailed },
+  ],
+  [
+    "pressure on dead-letter failure",
+    [],
+    { failed: [], pressure: ingressPressure, errors: { failed: "unavailable" } },
+    { failed: [], outbound: outboundInventory, ingressPressure },
+  ],
+])("preserves %s", async (_name, outbound, ingress, expected) => {
+  for (const [mock, value] of [
+    [countOutbound, outbound],
+    [countIngress, ingress],
+  ] as const) {
+    if (value instanceof Error) {
+      mock.mockRejectedValue(value);
+    } else {
+      mock.mockResolvedValue(value);
     }
+  }
+  expect(await buildDeliveryQueueHealthSummary()).toEqual(expected);
+});
+
+it("reports a content-free rollback inventory with the earliest future deadline", async () => {
+  inspectOutbound.mockResolvedValue({
+    pendingCount: 3,
+    futureDeferredCount: 2,
+    earliestDeferredUntilMs: 25_000,
   });
 
-  it("reports a content-free rollback inventory with the earliest future deadline", async () => {
-    inspectOutbound.mockResolvedValue({
+  expect(await buildDeliveryQueueHealthSummary()).toEqual({
+    failed: [],
+    outbound: {
+      complete: true,
       pendingCount: 3,
       futureDeferredCount: 2,
       earliestDeferredUntilMs: 25_000,
-    });
-
-    expect(await buildDeliveryQueueHealthSummary()).toEqual({
-      failed: [],
-      outbound: {
-        complete: true,
-        pendingCount: 3,
-        futureDeferredCount: 2,
-        earliestDeferredUntilMs: 25_000,
-      },
-    });
+    },
   });
+});
 
-  it("fails the rollback inventory closed without suppressing other health", async () => {
-    inspectOutbound.mockRejectedValue(new Error("worker unavailable"));
+it("fails the rollback inventory closed without suppressing other health", async () => {
+  inspectOutbound.mockRejectedValue(new Error("worker unavailable"));
 
-    expect(await buildDeliveryQueueHealthSummary()).toEqual({
-      failed: [],
-      outbound: { complete: false },
-    });
+  expect(await buildDeliveryQueueHealthSummary()).toEqual({
+    failed: [],
+    outbound: { complete: false },
   });
 });

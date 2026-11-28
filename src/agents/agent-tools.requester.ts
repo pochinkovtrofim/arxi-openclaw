@@ -14,6 +14,6 @@ export function buildCodingToolHookRequester(
     ...(options?.agentAccountId ? { accountId: options.agentAccountId } : {}),
     ...(options?.senderId ? { senderId: options.senderId } : {}),
     ...(options?.senderIsOwner !== undefined ? { senderIsOwner: options.senderIsOwner } : {}),
-    ...(options?.memberRoleIds?.length ? { roleIds: [...options.memberRoleIds] } : {}),
+    ...(options?.memberRoleIds?.length ? { roleIds: Object.freeze([...options.memberRoleIds]) } : {}),
   };
 }

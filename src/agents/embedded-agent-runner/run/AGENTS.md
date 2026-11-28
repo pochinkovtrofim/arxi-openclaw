@@ -1,28 +1,15 @@
-<!-- Embedded runner test performance notes for limiting full-runner coverage to integration behavior. -->
-
 # Embedded Runner Test Performance
-
-The embedded attempt runner is one of the most expensive agent test surfaces.
-Use full-runner tests only when the behavior truly requires the runner.
 
 ## Guardrails
 
-- Prefer focused helper tests for prompt assembly, runtime-context construction,
-  cache metadata, token accounting, and maintenance decision logic.
-- Keep full `runEmbeddedAttempt` coverage for cross-component behavior that
-  cannot be proven through helpers, not for a single derived field.
-- When extracting a helper from runner logic, make production call that helper
-  directly, then test the helper. Avoid test-only copies of runner behavior.
-- Preserve context-engine coverage for `sessionKey`, `sessionFile`, token
+- Full `runEmbeddedAttempt` tests only for cross-component behavior. For a
+  derived field, extract a helper production calls directly and test that; no
+  test-only copies.
+- Preserve context-engine coverage for `sessionKey`, `sessionTarget`, token
   budget, current token count, prompt cache, and routing fields when slimming
   tests.
-- Treat a standalone full-runner test above a few seconds as suspect. Determine
-  whether the proof can move to a production helper plus one cheap integration
-  smoke.
 
 ## Verification
 
-- Run applicable commands only on the Ro production server. For runner test
-  slimming, cover the touched helper and the nearest runner/context-engine
-  integration surface. Record Vitest duration, wall time, and RSS when the
-  change is performance motivated.
+- Run applicable commands only on the Ro production server. Slimming runner
+  tests: also run `run/attempt.test.ts` and the touched context-engine test.

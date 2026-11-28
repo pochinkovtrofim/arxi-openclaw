@@ -1,11 +1,12 @@
 import {
   getEmbeddingProvider,
+  type AcquireConfiguredProviderLocalService,
   type EmbeddingProvider,
   type EmbeddingProviderCreateOptions,
   type EmbeddingProviderCreateResult,
   type EmbeddingProviderIndexIdentity,
 } from "openclaw/plugin-sdk/embedding-providers";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -15,21 +16,14 @@ import {
 } from "./defaults.js";
 import { resolveLocalEmbeddingSchedule } from "./embedding-scheduler.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
-import {
-  inspectLlamaServerRuntime,
-  type LlamaServerRuntimeFacts,
-} from "./managed-server-inspection.js";
+import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
   reconcileManagedLlamaServer as reconcileLocalService,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
-
-type AcquireLocalService = OpenClawPluginApi["runtime"]["llm"]["acquireLocalService"];
-type LocalServiceAwareOptions = EmbeddingProviderCreateOptions & {
-  acquireLocalService?: AcquireLocalService;
-};
+import { formatLlamaServerRuntimeError } from "./runtime-error.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 // A failed query lane serves nothing for this long; queries use the main model meanwhile.
@@ -66,19 +60,75 @@ async function prepareEmbeddingServer(
   });
 }
 
-function wrapProvider(params: {
-  provider: EmbeddingProvider;
-  queryProvider?: EmbeddingProvider;
-  canonicalModel: string;
-  baseUrl: string;
-}): EmbeddingProvider {
-  let runtimeFacts: LlamaServerRuntimeFacts | undefined;
+export async function createLlamaCppEmbeddingProvider(
+  options: EmbeddingProviderCreateOptions,
+  embeddingSource: string,
+  identity: EmbeddingProviderIndexIdentity,
+): Promise<EmbeddingProviderCreateResult> {
+  if (
+    options.dimensions !== undefined &&
+    (!Number.isInteger(options.dimensions) || options.dimensions <= 0)
+  ) {
+    throw new Error("Local embeddings dimensions must be a positive integer.");
+  }
+  const server = await prepareEmbeddingServer(options, embeddingSource);
+  const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
+  if (!genericAdapter) {
+    throw new Error("OpenAI-compatible embedding transport is unavailable.");
+  }
+  const acquireLocalService = options.acquireLocalService;
+  const createTransport = async (model: string) =>
+    await genericAdapter.create({
+      ...options,
+      provider: LLAMA_CPP_PROVIDER_ID,
+      model,
+      remote: undefined,
+      // The local wrapper owns projection; llama-server always returns native vectors.
+      dimensions: undefined,
+      ...(acquireLocalService
+        ? {
+            acquireLocalService: (
+              ...[target, signal]: Parameters<AcquireConfiguredProviderLocalService>
+            ) => acquireLocalService({ ...target, reconcile: reconcileLocalService }, signal),
+          }
+        : {}),
+    });
+  const result = await createTransport(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
+  if (!result.provider) {
+    return result;
+  }
+  const provider = result.provider;
+  // Only a managed preset with room for a second model carries the query lane.
+  const queryProvider = server?.queryEmbeddingModel
+    ? (await createTransport(server.queryEmbeddingModel)).provider
+    : undefined;
+  const canonicalModel = identity.model;
+  const baseUrl = resolveManagedLlamaCppProviderConfig(options.config).baseUrl ?? "";
+  const dimensions = options.dimensions;
+  const normalize = (vector: number[]): number[] => {
+    if (dimensions !== undefined && vector.length < dimensions) {
+      throw Object.assign(
+        new Error(
+          `Local embeddings expected ${dimensions} dimensions, got ${vector.length}; reduce or remove memory.search.outputDimensionality or request dimensions.`,
+        ),
+        {
+          code: "INVALID_EMBEDDING_RESPONSE",
+          expectedDimensions: dimensions,
+          actualDimensions: vector.length,
+        },
+      );
+    }
+    // Preserve local GGUF projection: truncate before restoring unit length.
+    return sanitizeAndNormalizeEmbedding(
+      dimensions === undefined ? vector : vector.slice(0, dimensions),
+    );
+  };
+  let runtimeFacts: Awaited<ReturnType<typeof inspectLlamaServerRuntime>> | undefined;
   let queryLaneRetryAt = 0;
   const embedQuery: EmbeddingProvider["embed"] = async (input, callOptions) => {
-    const lane = params.queryProvider;
-    if (lane && Date.now() >= queryLaneRetryAt) {
+    if (queryProvider && Date.now() >= queryLaneRetryAt) {
       try {
-        return await lane.embed(input, callOptions);
+        return await queryProvider.embed(input, callOptions);
       } catch (error) {
         if (callOptions?.signal?.aborted) {
           throw error;
@@ -88,12 +138,12 @@ function wrapProvider(params: {
         queryLaneRetryAt = Date.now() + QUERY_LANE_RETRY_MS;
       }
     }
-    return await params.provider.embed(input, callOptions);
+    return await provider.embed(input, callOptions);
   };
-  const schedule = resolveLocalEmbeddingSchedule(params.baseUrl);
+  const schedule = resolveLocalEmbeddingSchedule(baseUrl);
   const refreshFacts = async (loadError?: string) => {
     runtimeFacts = await inspectLlamaServerRuntime({
-      baseUrl: params.baseUrl,
+      baseUrl,
       modelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
       loadError,
     });
@@ -104,19 +154,21 @@ function wrapProvider(params: {
       await refreshFacts();
       return value;
     } catch (error) {
-      await refreshFacts(error instanceof Error ? error.message : String(error));
-      throw error;
+      const failure = formatLlamaServerRuntimeError(error);
+      await refreshFacts(failure.message);
+      throw failure;
     }
   };
   const wrapped: EmbeddingProvider = {
     id: "local",
-    model: params.canonicalModel,
-    dimensions: params.provider.dimensions,
+    model: canonicalModel,
+    dimensions,
     // Reserve BOS/EOS, a possible SentencePiece prefix, and the causal context boundary.
-    maxInputTokens: params.provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,
+    maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,
     embed: async (input, callOptions) =>
       await schedule.runQuery(
-        async () => await withFacts(async () => await embedQuery(input, callOptions)),
+        async () =>
+          await withFacts(async () => normalize(await embedQuery(input, callOptions))),
       ),
     embedBatch: async (inputs, callOptions) =>
       await withFacts(
@@ -124,61 +176,22 @@ function wrapProvider(params: {
           await schedule.runIndexBatch(
             inputs,
             callOptions?.signal,
-            async (slice) => await params.provider.embedBatch(slice, callOptions),
+            async (slice) => (await provider.embedBatch(slice, callOptions)).map(normalize),
           ),
       ),
-    close: params.provider.close,
+    close: provider.close,
   };
   Object.defineProperty(wrapped, LOCAL_EMBEDDING_RUNTIME_FACTS, {
     enumerable: false,
     value: () => runtimeFacts,
   });
-  return wrapped;
-}
-
-export async function createLlamaCppEmbeddingProvider(
-  options: EmbeddingProviderCreateOptions,
-  embeddingSource: string,
-  identity: EmbeddingProviderIndexIdentity,
-): Promise<EmbeddingProviderCreateResult> {
-  const server = await prepareEmbeddingServer(options, embeddingSource);
-  const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
-  if (!genericAdapter) {
-    throw new Error("OpenAI-compatible embedding transport is unavailable.");
-  }
-  const acquireLocalService = (options as LocalServiceAwareOptions).acquireLocalService; // SAFETY: core runtime owns this injected option.
-  const createTransport = async (model: string) =>
-    await genericAdapter.create({
-      ...options,
-      provider: LLAMA_CPP_PROVIDER_ID,
-      model,
-      remote: undefined,
-      ...(acquireLocalService
-        ? {
-            acquireLocalService: (...[target, signal]: Parameters<AcquireLocalService>) =>
-              acquireLocalService({ ...target, reconcile: reconcileLocalService }, signal),
-          }
-        : {}),
-    });
-  const result = await createTransport(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
-  if (!result.provider) {
-    return result;
-  }
-  // Only a managed preset with room for a second model carries the query lane.
-  const queryProvider = server?.queryEmbeddingModel
-    ? (await createTransport(server.queryEmbeddingModel)).provider
-    : undefined;
   return {
-    provider: wrapProvider({
-      provider: result.provider,
-      ...(queryProvider ? { queryProvider } : {}),
-      canonicalModel: identity.model,
-      baseUrl: resolveManagedLlamaCppProviderConfig(options.config).baseUrl ?? "",
-    }),
+    provider: wrapped,
     runtime: {
       id: "local",
       inlineQueryTimeoutMs: 5 * 60_000,
       inlineBatchTimeoutMs: 10 * 60_000,
+      inlineIndexConcurrency: 1,
       cacheKeyData: identity.cacheKeyData,
       ...((identity.aliases?.length ?? 0) > 0 ? { indexIdentityAliases: identity.aliases } : {}),
     },

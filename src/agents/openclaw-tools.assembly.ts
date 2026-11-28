@@ -1,16 +1,7 @@
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
-import { bindAssembledAgentToolActionDescriptor } from "./agent-tool-metadata.js";
-import {
-  type HookContext,
-  isToolWrappedWithBeforeToolCallHook,
-  wrapToolWithBeforeToolCallHook,
-} from "./agent-tools.before-tool-call.js";
 import type { PreparedPairedComputerUse } from "./computer-use-node-capabilities.js";
-import { filterToolsByClientCaps } from "./openclaw-tools.client-caps.js";
+import { assembleOpenClawTools, wrapOpenClawTools } from "./openclaw-tools.finalize.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
-import { resolveToolLoopDetectionConfig } from "./tool-loop-detection-config.js";
 import type { AnyAgentTool } from "./tools/common.js";
-import { createGatewayToolCallerWrapper } from "./tools/gateway-caller-context.js";
 
 // A built computer tool remembers how to be re-created with a prepared paired-node surface,
 // through the same captured options and assembly steps as the full build that made it.
@@ -34,44 +25,22 @@ export function rebuildOpenClawComputerTool(
  */
 export function createOpenClawToolAssembly(params: {
   options: OpenClawToolsOptions | undefined;
-  hookAgentId: string | undefined;
+  hookAgentId: string;
   gatewayCallerAccountId: string | undefined;
   resolvedConfig: OpenClawToolsOptions["config"];
   createComputerTool: (options?: OpenClawToolsOptions) => AnyAgentTool | null;
 }) {
   const { options, hookAgentId, resolvedConfig } = params;
-  const assemble = (candidates: AnyAgentTool[]) => {
-    const assembled = finalizeAgentToolAvailability(
-      filterToolsByClientCaps(candidates, options?.clientCaps),
-    );
-    for (const tool of assembled) {
-      bindAssembledAgentToolActionDescriptor(tool);
-    }
-    return assembled;
-  };
-  const wrapGatewayCallerIdentity = createGatewayToolCallerWrapper(
-    hookAgentId,
-    options ? { ...options, agentAccountId: params.gatewayCallerAccountId } : options,
-  );
-  const defaultHookContext: HookContext = {
-    ...(hookAgentId ? { agentId: hookAgentId } : {}),
-    ...(resolvedConfig ? { config: resolvedConfig } : {}),
-    ...(options?.agentSessionKey ? { sessionKey: options.agentSessionKey } : {}),
-    ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
-    ...(options?.currentChannelId ? { channelId: options.currentChannelId } : {}),
-    loopDetection: resolveToolLoopDetectionConfig({ cfg: resolvedConfig, agentId: hookAgentId }),
-  };
-  const hookContext = { ...defaultHookContext, ...options?.beforeToolCallHookContext };
+  const assemble = (candidates: AnyAgentTool[]) =>
+    assembleOpenClawTools({ tools: candidates, options, config: resolvedConfig });
   const wrap = (assembled: AnyAgentTool[]) =>
-    options?.wrapBeforeToolCallHook === false
-      ? assembled.map(wrapGatewayCallerIdentity)
-      : assembled
-          .map((tool) =>
-            isToolWrappedWithBeforeToolCallHook(tool)
-              ? tool
-              : wrapToolWithBeforeToolCallHook(tool, hookContext),
-          )
-          .map(wrapGatewayCallerIdentity);
+    wrapOpenClawTools({
+      tools: assembled,
+      options,
+      config: resolvedConfig,
+      hookAgentId,
+      gatewayCallerAccountId: params.gatewayCallerAccountId,
+    });
   /** Wraps the assembled list and lets its computer tool be re-created later. */
   const finish = (assembled: AnyAgentTool[], computerTool: AnyAgentTool | null) => {
     const wrapped = wrap(assembled);

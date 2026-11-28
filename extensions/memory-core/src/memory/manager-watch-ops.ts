@@ -1,8 +1,9 @@
+import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { getFileWatchCapacityCode } from "openclaw/plugin-sdk/file-access-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import type { MemorySyncParams } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { MemoryFileWatcher, type MemoryWatchUnavailableReason } from "./file-watcher.js";
+import type { MemoryWatchUnavailableReason } from "./file-watcher.js";
+import { LocalMemoryFileWatcher } from "./local-file-watcher.js";
 import { MemoryManagerSyncBase } from "./manager-sync-base.js";
 
 const log = createSubsystemLogger("memory");
@@ -14,10 +15,8 @@ export type MemoryWatchDiagnosticState = MemoryWatchUnavailableReason | "recover
 // bounded backoff instead of staying down for the life of the manager.
 const WATCH_RECOVERY_INITIAL_DELAY_MS = 30_000;
 const WATCH_RECOVERY_MAX_DELAY_MS = 10 * 60_000;
-// Without a watcher, edits are picked up by a maintenance sync that a search may
-// request at most once per minute, plus a periodic sync between searches. A search
-// never starts one per call: each sync re-inspects every memory file.
-const DEGRADED_WATCH_SEARCH_SYNC_MIN_INTERVAL_MS = 60_000;
+// Without a watcher, edits are picked up by a periodic maintenance sync: each
+// sync re-inspects every memory file, so it never runs per search.
 const DEGRADED_WATCH_PERIODIC_SYNC_MS = 5 * 60_000;
 
 function classifyWatchStartFailure(error: unknown): MemoryWatchUnavailableReason {
@@ -29,7 +28,7 @@ function classifyWatchStartFailure(error: unknown): MemoryWatchUnavailableReason
 }
 
 export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
-  private fileWatcher: MemoryFileWatcher | undefined;
+  private fileWatcher: LocalMemoryFileWatcher | undefined;
   protected memoryWatcherReady: Promise<void> = Promise.resolve();
   private memoryWatchUnavailableReason: MemoryWatchUnavailableReason | undefined;
   private memoryWatchUnavailableEpoch = 0;
@@ -38,7 +37,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   private memoryWatchRecoveryDelayMs = WATCH_RECOVERY_INITIAL_DELAY_MS;
   private memoryWatchRebuilding = false;
   private degradedWatchSyncTimer: NodeJS.Timeout | null = null;
-  private lastDegradedWatchSyncAt = Number.NEGATIVE_INFINITY;
   private remoteWatchRetirement: Promise<void> | undefined;
   private remoteWatchCloseFailure: { error: unknown } | undefined;
   protected get memoryWatchCapacityDegraded(): boolean {
@@ -52,21 +50,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   /** True while no watcher observes memory edits. */
   protected get memoryWatchDegraded(): boolean {
     return this.memoryWatchCapacityDegraded || this.memoryWatchUnavailable;
-  }
-
-  /**
-   * Whether this search may request a maintenance sync for a degraded watcher:
-   * at most once per interval, so searches never each start a full re-inspection.
-   */
-  protected claimDegradedWatchSearchSync(now = Date.now()): boolean {
-    if (!this.memoryWatchDegraded) {
-      return false;
-    }
-    if (now - this.lastDegradedWatchSyncAt < DEGRADED_WATCH_SEARCH_SYNC_MIN_INTERVAL_MS) {
-      return false;
-    }
-    this.lastDegradedWatchSyncAt = now;
-    return true;
   }
 
   /** The watcher state a search reports; "recovered" is reported once after a rebuild. */
@@ -102,7 +85,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
         this.stopDegradedWatchSync();
         return;
       }
-      this.lastDegradedWatchSyncAt = Date.now();
       this.dirty = true;
       this.syncInBackground({ reason: "watch" });
     }, DEGRADED_WATCH_PERIODIC_SYNC_MS);
@@ -170,7 +152,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   }
 
   /** Closes the failed watcher and creates its replacement; ensureWatcher waits meanwhile. */
-  private async replaceMemoryFileWatcher(): Promise<MemoryFileWatcher | undefined> {
+  private async replaceMemoryFileWatcher(): Promise<LocalMemoryFileWatcher | undefined> {
     this.memoryWatchRebuilding = true;
     try {
       const previous = this.fileWatcher;
@@ -184,16 +166,18 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
     }
   }
 
-  private createMemoryFileWatcher(): MemoryFileWatcher {
-    const watcher: MemoryFileWatcher = new MemoryFileWatcher({
+  private createMemoryFileWatcher(): LocalMemoryFileWatcher {
+    const watcher: LocalMemoryFileWatcher = new LocalMemoryFileWatcher({
       runInBackgroundContext: this.runInBackgroundContext,
       workspaceDir: this.workspaceDir,
       agentId: this.agentId,
       settings: this.settings,
       onDirty: () => this.markMemoryWatchDirty(),
       onChange: () => {
-        this.markMemoryWatchDirty();
-        return this.sync({ reason: "watch" });
+        if (!this.dirty) {
+          return undefined;
+        }
+        return this.syncBackground({ reason: "watch" });
       },
       onUnavailable: (reason) => {
         if (this.fileWatcher !== watcher) {
@@ -208,7 +192,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
   }
 
   protected ensureWatcher() {
-    if (!this.sources.has("memory") || !this.settings.sync.watch || this.closed) {
+    if (!this.sources.has("memory") || this.closed) {
       return;
     }
     if (this.memoryFiles) {
@@ -250,6 +234,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
             } else if (error !== subscription.signal.reason) {
               // Cancellation is expected; a distinct transport retirement failure
               // must survive shutdown instead of being mistaken for a joined worker.
+              materializeErrorStack(error);
               this.remoteWatchCloseFailure = { error };
             }
           },
@@ -277,10 +262,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
     if (this.sessionStartupCatchupTimer) {
       clearTimeout(this.sessionStartupCatchupTimer);
       this.sessionStartupCatchupTimer = null;
-    }
-    if (this.intervalTimer) {
-      clearInterval(this.intervalTimer);
-      this.intervalTimer = null;
     }
     if (this.memoryWatchRecoveryTimer) {
       clearTimeout(this.memoryWatchRecoveryTimer);
@@ -325,25 +306,9 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       log.warn(`memory sync failed (${failureReason}): ${String(err)}`);
     };
     try {
-      this.runInBackgroundContext(() => {
-        void this.runInBackgroundContext(() => this.sync(params)).catch(failed);
-      });
+      void this.runInBackgroundContext(() => this.syncBackground(params)).catch(failed);
     } catch (err) {
       failed(err);
     }
-  }
-
-  protected ensureIntervalSync() {
-    const minutes = this.settings.sync.intervalMinutes;
-    if (!minutes || minutes <= 0 || this.intervalTimer) {
-      return;
-    }
-    const ms = resolveTimerTimeoutMs(minutes * 60 * 1000, 0, 0);
-    if (ms <= 0) {
-      return;
-    }
-    this.intervalTimer = setInterval(() => {
-      this.syncInBackground({ reason: "interval" });
-    }, ms);
   }
 }

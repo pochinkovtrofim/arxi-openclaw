@@ -21,4 +21,6 @@ export type SystemPromptRuntimeInfo = {
   capabilities?: string[];
   customInlineButtonHint?: boolean;
   repoRoot?: string;
+  /** Blind spawned child: the prompt omits its model, agent/session identity and workspace path. */
+  blind?: boolean;
 };

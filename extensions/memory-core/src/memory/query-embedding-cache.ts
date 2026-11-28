@@ -1,4 +1,4 @@
-import type { EmbeddingProvider } from "./embeddings.js";
+import type { MemoryEmbeddingProvider as EmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 
 // Background runs repeat the same recall queries, and a provider instance maps
 // the same text to the same vector. Entries die with their provider.

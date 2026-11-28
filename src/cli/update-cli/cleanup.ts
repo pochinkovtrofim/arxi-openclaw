@@ -1,13 +1,16 @@
 /** Local recovery retirement. This handler never invokes update or Doctor repair. */
 import { confirm } from "@clack/prompts";
 import {
+  collectUpdateCleanupInventoryAsync,
   inspectSessionSqliteRecovery,
   type RecoveryCleanupReport,
 } from "../../commands/doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "../../commands/doctor-session-sqlite-retirement.js";
-import { readSourceConfigBestEffort } from "../../config/io.js";
+import { selectUnmanifestedRecovery } from "../../commands/update-cleanup-unmanifested.js";
+import { readConfigFileSnapshot, readSourceConfigBestEffort } from "../../config/io.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { formatDurationHuman } from "../../infra/format-time/format-duration.js";
 import { defaultRuntime, ExitError, writeRuntimeJson } from "../../runtime.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { parseDurationMs } from "../parse-duration.js";
@@ -54,10 +57,21 @@ async function retireExpiredDoctorCopies(expiredBefore: number): Promise<DoctorC
 
 function renderCleanup(report: RecoveryCleanupReport): void {
   defaultRuntime.log(`Recovery cleanup: ${report.stateDir}`);
-  for (const item of report.artifacts) {
+  if (report.missingOriginals > 0) {
     defaultRuntime.log(
-      `  ${item.outcome}: ${item.path} (${item.bytes} bytes; ${item.reason})${item.detail ? ` ${item.detail}` : ""}`,
+      `Missing recovery originals: ${report.missingOriginals} (historical receipts retained; no bytes on disk).`,
     );
+  }
+  for (const item of report.artifacts) {
+    const age = item.modifiedAt
+      ? `; modified ${formatDurationHuman(Math.max(0, Date.now() - Date.parse(item.modifiedAt)))} ago`
+      : "";
+    defaultRuntime.log(
+      `  ${item.outcome}: ${item.path} (${item.bytes} bytes${age}; ${item.reason})${item.detail ? ` ${item.detail}` : ""}`,
+    );
+    if (item.consequence && item.outcome === "candidate") {
+      defaultRuntime.log(`    ${item.consequence}`);
+    }
   }
   defaultRuntime.log(
     `Candidates: ${report.totals.candidateBytes} bytes; verification required: ${report.totals.verificationRequiredBytes}; protected: ${report.totals.protectedBytes}; blocked: ${report.totals.blockedBytes}.`,
@@ -90,6 +104,7 @@ export async function updateCleanupCommand(options: {
   json?: boolean;
   yes?: boolean;
   olderThan?: string;
+  includeUnmanifested?: string[];
 }): Promise<void> {
   let report: RecoveryCleanupReport | undefined;
   let doctorCopies: DoctorCopyRetirement | undefined;
@@ -98,11 +113,38 @@ export async function updateCleanupCommand(options: {
       options.olderThan === undefined
         ? undefined
         : Date.now() - parseDurationMs(options.olderThan, { defaultUnit: "d" });
-    report = inspectSessionSqliteRecovery({
-      cfg: await readSourceConfigBestEffort(),
-      env: process.env,
-      expiredBefore,
-    });
+    const readConfig = options.includeUnmanifested?.length
+      ? async () => {
+          const snapshot = await readConfigFileSnapshot({
+            observe: false,
+            pluginValidation: "core-only",
+          });
+          if (!snapshot.valid) {
+            throw new Error(
+              "Cannot include unmanifested recovery: configuration and includes must resolve successfully before selection or removal.",
+            );
+          }
+          return snapshot.sourceConfig;
+        }
+      : readSourceConfigBestEffort;
+    const cfg = await readConfig();
+    if (options.includeUnmanifested?.length) {
+      const inventory = await collectUpdateCleanupInventoryAsync({
+        cfg,
+        env: process.env,
+        expiredBefore,
+        current: true,
+      });
+      selectUnmanifestedRecovery({
+        inventory,
+        cfg,
+        env: process.env,
+        paths: options.includeUnmanifested,
+      });
+      report = inventory.report;
+    } else {
+      report = await inspectSessionSqliteRecovery({ cfg, env: process.env, expiredBefore });
+    }
     if (!options.dryRun) {
       if (report.artifacts.length === 0 && !options.yes) {
         report.status = "complete";
@@ -113,7 +155,17 @@ export async function updateCleanupCommand(options: {
           env: process.env,
           expiredBefore,
           preview: report,
-          readConfig: readSourceConfigBestEffort,
+          includeUnmanifested: options.includeUnmanifested,
+          readConfig,
+          onProgress: ({ phase, path, index, total, bytes }) => {
+            const label = {
+              verifying: "Verifying original",
+              claiming: "Retiring original",
+              "removing-capture": "Removing capture",
+              "removing-unmanifested": "Retiring explicitly selected original",
+            }[phase];
+            process.stderr.write(`${label} ${index}/${total}: ${path} (${bytes} bytes)\n`);
+          },
           confirm: async (verified) => {
             if (options.yes || verified.artifacts.length === 0) {
               return true;
@@ -136,6 +188,11 @@ export async function updateCleanupCommand(options: {
       writeRuntimeJson(defaultRuntime, {
         ...report,
         ...(doctorCopies ? { doctorCopies } : {}),
+        artifacts: report.artifacts.map((item) =>
+          item.modifiedAt
+            ? { ...item, ageMs: Math.max(0, Date.now() - Date.parse(item.modifiedAt)) }
+            : item,
+        ),
         dryRun: options.dryRun === true,
       });
     } else {

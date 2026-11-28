@@ -54,6 +54,7 @@ export function createWorkerComputeCapacity(
     interactive: new Set(),
     batch: new Set(),
   };
+  const admissionListeners = new Set<() => void>();
   // Separate admission budgets: a batch backlog must not reject an interactive request.
   const pending: Record<WorkerComputeClass, { tasks: number; bytes: number }> = {
     interactive: { tasks: 0, bytes: 0 },
@@ -62,6 +63,9 @@ export function createWorkerComputeCapacity(
   // First refused admission per waiting pool; a grant reports the wait as a lane diagnostic.
   const waitSince = new Map<() => void, number>();
   let draining = false;
+  const canAdmit = (bytes: number, computeClass: WorkerComputeClass = "batch") =>
+    pending[computeClass].tasks < DEFAULT_WORKER_PENDING_TASKS &&
+    pending[computeClass].bytes + bytes <= DEFAULT_WORKER_PENDING_BYTES;
   const requestCheckpoints = () => {
     let demand = waiting.interactive.size + waiting.batch.size;
     if (!demand) {
@@ -115,12 +119,14 @@ export function createWorkerComputeCapacity(
         pendingBytes: pending.interactive.bytes + pending.batch.bytes,
       };
     },
+    canAdmit,
+    subscribeAdmission(listener: () => void): () => void {
+      admissionListeners.add(listener);
+      return () => admissionListeners.delete(listener);
+    },
     admit(bytes: number, computeClass: WorkerComputeClass = "batch"): boolean {
       const budget = pending[computeClass];
-      if (
-        budget.tasks >= DEFAULT_WORKER_PENDING_TASKS ||
-        budget.bytes + bytes > DEFAULT_WORKER_PENDING_BYTES
-      ) {
+      if (!canAdmit(bytes, computeClass)) {
         return false;
       }
       budget.tasks++;
@@ -130,6 +136,9 @@ export function createWorkerComputeCapacity(
     finish(bytes: number, computeClass: WorkerComputeClass = "batch") {
       pending[computeClass].tasks--;
       pending[computeClass].bytes -= bytes;
+      for (const listener of admissionListeners) {
+        listener();
+      }
     },
     acquire(
       resume: () => void,

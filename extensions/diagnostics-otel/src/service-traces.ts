@@ -8,6 +8,7 @@ import {
 } from "@opentelemetry/api";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
+  normalizeDiagnosticTraceContext,
   normalizeDiagnosticValue,
   type DiagnosticSpanBindingEmitter,
   type DiagnosticSpanBindingFamily,
@@ -17,15 +18,20 @@ import {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
-import {
-  contextForTraceContext,
-  normalizedTrustedTraceContext,
-  normalizeTraceContext,
-} from "./service-trace-context.js";
+import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
+
+const SPAN_BINDING_FAMILY_BY_STARTED_EVENT: Partial<
+  Record<DiagnosticEventPayload["type"], DiagnosticSpanBindingFamily>
+> = {
+  "run.started": "run",
+  "harness.run.started": "harness.run",
+  "model.call.started": "model.call",
+  "tool.execution.started": "tool.execution",
+};
 
 export function createDiagnosticsTraceRuntime(
   tracer: Tracer,
-  spanBindings?: DiagnosticSpanBindingEmitter,
+  runtimeOptions: { captureContent?: boolean; spanBindings?: DiagnosticSpanBindingEmitter } = {},
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeTrustedSpanAliases = new Map<
@@ -77,7 +83,7 @@ export function createDiagnosticsTraceRuntime(
     );
   };
   const trustedTraceContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) =>
-    metadata.trusted ? normalizeTraceContext(evt.trace) : undefined;
+    metadata.trusted ? normalizeDiagnosticTraceContext(evt.trace) : undefined;
   const bindTrustedSpan = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -89,7 +95,7 @@ export function createDiagnosticsTraceRuntime(
     if (!diagnostic?.spanId || !isSpanContextValid(actual)) {
       return;
     }
-    spanBindings?.emit({
+    runtimeOptions.spanBindings?.emit({
       diagnostic: { traceId: diagnostic.traceId, spanId: diagnostic.spanId },
       span: { traceId: actual.traceId, spanId: actual.spanId, traceFlags: actual.traceFlags },
       family,
@@ -103,7 +109,7 @@ export function createDiagnosticsTraceRuntime(
     metadata: DiagnosticEventMetadata,
   ) =>
     metadata.internal
-      ? normalizeTraceContext(evt.trace)
+      ? normalizeDiagnosticTraceContext(evt.trace)
       : normalizedTrustedTraceContext(evt, metadata);
   const trustedSpanAliasOwner = (evt: DiagnosticEventPayload): string | undefined =>
     "runId" in evt ? evt.runId || undefined : undefined;
@@ -230,19 +236,6 @@ export function createDiagnosticsTraceRuntime(
   ) =>
     exportedInternalOrTrustedContext(evt, metadata) ??
     internalOrTrustedParentContext(evt, metadata);
-  const trackTrustedSpan = (
-    evt: DiagnosticEventPayload,
-    metadata: DiagnosticEventMetadata,
-    span: ReturnType<typeof tracer.startSpan>,
-    family: DiagnosticSpanBindingFamily,
-  ) => {
-    const spanId = trustedTraceContext(evt, metadata)?.spanId;
-    if (spanId) {
-      activeTrustedSpans.set(spanId, span);
-    }
-    bindTrustedSpan(evt, metadata, span, family);
-    return span;
-  };
   const trackInternalOrTrustedSpan = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -251,6 +244,11 @@ export function createDiagnosticsTraceRuntime(
     const spanId = internalOrTrustedTraceContext(evt, metadata)?.spanId;
     if (spanId) {
       activeTrustedSpans.set(spanId, span);
+    }
+    // Started events of the bound families also publish their span binding.
+    const family = SPAN_BINDING_FAMILY_BY_STARTED_EVENT[evt.type];
+    if (family) {
+      bindTrustedSpan(evt, metadata, span, family);
     }
     return span;
   };
@@ -284,18 +282,6 @@ export function createDiagnosticsTraceRuntime(
   ) => {
     span.setAttributes?.(redactOtelAttributes(attributes));
   };
-  const retainTrustedSpanContext = (
-    traceId: string,
-    spanId: string,
-    spanContext: SpanContext,
-    owner?: string,
-  ) => {
-    retainedTrustedSpanContexts.set(
-      retainedTrustedSpanContextKey(traceId, spanId, owner),
-      spanContext,
-    );
-    pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
-  };
   // Retention keys on the diagnostic ids the event carries. Taking the whole context
   // (not a bare trace id) makes an OTel SpanContext a type error here; keying by OTel
   // ids instead would silently split every late child into its own trace.
@@ -322,12 +308,14 @@ export function createDiagnosticsTraceRuntime(
     }
     span.end(endTimeMs);
     for (const retainedKey of retainedKeys) {
-      retainTrustedSpanContext(
-        traceContext.traceId,
-        retainedKey.spanId,
+      const traceId = traceContext.traceId;
+      const retainedSpanId = retainedKey.spanId;
+      const owner = retainedKey.owner;
+      retainedTrustedSpanContexts.set(
+        retainedTrustedSpanContextKey(traceId, retainedSpanId, owner),
         spanContext,
-        retainedKey.owner,
       );
+      pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
     }
   };
 
@@ -344,20 +332,31 @@ export function createDiagnosticsTraceRuntime(
       trigger?: string;
     },
   ) => {
-    if (evt.provider) {
-      spanAttrs["openclaw.provider"] = evt.provider;
-    }
-    if (evt.model) {
-      spanAttrs["openclaw.model"] = evt.model;
-    }
-    if (evt.channel) {
-      spanAttrs["openclaw.channel"] = evt.channel;
-    }
-    if (evt.trigger) {
-      spanAttrs["openclaw.trigger"] = evt.trigger;
+    for (const key of ["provider", "model", "channel", "trigger"] as const) {
+      const value = evt[key];
+      if (value) {
+        spanAttrs[`openclaw.${key}`] = value;
+      }
     }
     if (evt.agentId) {
       spanAttrs["openclaw.agent"] = normalizeDiagnosticValue(evt.agentId);
+    }
+    // Session identity rides the captureContent gate: a collector trusted with raw
+    // prompt and tool content is trusted with the session identifier, so trace
+    // backends can group spans per conversation. The value is the session id —
+    // the durable identifier assigned at session creation, not the session key.
+    // A /new reset clears history but preserves the durable session id, so reset
+    // continuations stay grouped in the same backend conversation; a fresh id
+    // arises when a session is first created. The raw session key (which can
+    // embed channel peer ids) is never exported.
+    // Metric attributes stay low-cardinality and never carry session
+    // identifiers.
+    if (runtimeOptions.captureContent) {
+      const sessionId = evt.sessionId;
+      if (sessionId) {
+        spanAttrs["gen_ai.conversation.id"] = sessionId;
+        spanAttrs["openclaw.session.id"] = sessionId;
+      }
     }
   };
 
@@ -386,7 +385,6 @@ export function createDiagnosticsTraceRuntime(
     activeInternalOrTrustedContext,
     exportedInternalOrTrustedContext,
     exportedSpanContextForDiagnosticTraceContext,
-    trackTrustedSpan,
     trackInternalOrTrustedSpan,
     takeTrackedTrustedSpan,
     getTrackedInternalOrTrustedSpan,

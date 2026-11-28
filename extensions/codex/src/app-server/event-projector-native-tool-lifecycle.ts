@@ -25,11 +25,9 @@ import {
   emitCodexNativePreToolUseFailureDiagnostic,
   type CodexNativePreToolUseFailure,
 } from "./native-hook-relay.js";
-import { isCodexNotificationForTurn } from "./notification-correlation.js";
-import { readCodexTurnCompletedNotification } from "./protocol-validators.js";
 import {
   isJsonObject,
-  type CodexServerNotification,
+  type CodexPreparedServerNotification,
   type CodexThreadItem,
   type JsonObject,
   type JsonValue,
@@ -128,8 +126,6 @@ export class CodexNativeToolLifecycleProjector {
     this.terminalPresentationClearedItemIds.add(item.id);
     this.context.onToolOutcome?.({
       toolName: itemName(item) ?? item.type,
-      argsHash: "",
-      resultHash: "",
       ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
       terminalPresentation: undefined,
       presentationOnly: true,
@@ -177,9 +173,9 @@ export class CodexNativeToolLifecycleProjector {
     };
   }
 
-  recordMcpToolCallReceipt(notification: CodexServerNotification): void {
+  recordMcpToolCallReceipt(notification: CodexPreparedServerNotification): void {
     const params = isJsonObject(notification.params) ? notification.params : undefined;
-    if (!params || !isCodexNotificationForTurn(params, this.threadId, this.turnId)) {
+    if (!params || notification.threadId !== this.threadId || notification.turnId !== this.turnId) {
       return;
     }
     // The route's receipt hook precedes its FIFO projection queue. Refuse stale
@@ -188,15 +184,15 @@ export class CodexNativeToolLifecycleProjector {
       this.pendingMcpNotifications += 1;
     } else if (
       notification.method === "turn/completed" &&
-      readCodexTurnCompletedNotification(params)?.turn.id === this.turnId
+      notification.completedTurn?.id === this.turnId
     ) {
       this.turnCompleted = true;
     }
   }
 
-  handleNotification(notification: CodexServerNotification): void {
+  handleNotification(notification: CodexPreparedServerNotification): void {
     const params = isJsonObject(notification.params) ? notification.params : undefined;
-    if (!params || !isCodexNotificationForTurn(params, this.threadId, this.turnId)) {
+    if (!params || notification.threadId !== this.threadId || notification.turnId !== this.turnId) {
       return;
     }
     if (
@@ -206,7 +202,7 @@ export class CodexNativeToolLifecycleProjector {
       this.pendingMcpNotifications -= 1;
     }
     if (notification.method === "turn/completed") {
-      const turn = readCodexTurnCompletedNotification(params)?.turn;
+      const turn = notification.completedTurn;
       if (!turn || turn.id !== this.turnId) {
         return;
       }

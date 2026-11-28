@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
-/**
- * Regression coverage for plugin tool context and delivery metadata.
- * Verifies requester metadata, workspace selection, and delivery routing.
- */
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
 import { fakeSessionOwner } from "../plugins/memory-audience.test-support.js";
 import {
@@ -19,203 +15,175 @@ vi.mock("../config/sessions/session-delivery-generation.js", async () => {
 });
 
 function resolve(options: OpenClawPluginToolOptions) {
-  return resolveOpenClawPluginToolInputs({ options: { config: {}, ...options } });
+  return resolveOpenClawPluginToolInputs({
+    options: { config: {}, ...options },
+    resolvedConfig: options.config,
+  }).context;
 }
 
-describe("openclaw plugin tool context", () => {
-  it("forwards trusted requester sender identity", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        requesterSenderId: "trusted-sender",
-      },
-    });
+it("forwards trusted requester sender identity", () => {
+  expect(resolve({ config: {} as never, requesterSenderId: "trusted-sender" }).requesterSenderId).toBe(
+    "trusted-sender",
+  );
+});
 
-    expect(result.context.requesterSenderId).toBe("trusted-sender");
+it("forwards the trusted owner bit", () => {
+  expect(resolve({ config: {} as never, senderIsOwner: true }).senderIsOwner).toBe(true);
+});
+
+it("forwards the trusted native conversation id", () => {
+  expect(resolve({ config: {} as never, nativeChannelId: "oc_native_chat" }).nativeChannelId).toBe(
+    "oc_native_chat",
+  );
+});
+
+it("defaults missing and unknown conversation-read origins to delegated", () => {
+  const missing = resolve({ config: {} as never });
+  const unknown = resolve({ config: {} as never, conversationReadOrigin: "forged" as never });
+
+  expect(missing.conversationReadOrigin).toBe("delegated");
+  expect(unknown.conversationReadOrigin).toBe("delegated");
+});
+
+it("preserves a server-owned direct-operator origin", () => {
+  expect(
+    resolve({ config: {} as never, conversationReadOrigin: "direct-operator" })
+      .conversationReadOrigin,
+  ).toBe("direct-operator");
+});
+
+it("forwards fs policy for plugin tool sandbox enforcement", () => {
+  expect(resolve({ config: {} as never, fsPolicy: { workspaceOnly: true } }).fsPolicy).toStrictEqual({
+    workspaceOnly: true,
+  });
+});
+
+it("keeps the conversation session separate from the current operational run", () => {
+  const context = resolve({
+    config: {} as never,
+    agentSessionKey: "agent:main:telegram:direct:12345",
+    sessionId: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    runId: "current-operational-run",
   });
 
-  it("forwards the trusted owner bit", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        senderIsOwner: true,
-      },
-    });
+  expect(context.sessionKey).toBe("agent:main:telegram:direct:12345");
+  expect(context.sessionId).toBe("a1b2c3d4-e5f6-7890-abcd-ef1234567890");
+  expect(context.runId).toBe("current-operational-run");
+});
 
-    expect(result.context.senderIsOwner).toBe(true);
+it("forwards trusted private conversation recall context", () => {
+  const conversationRecall = {
+    anchorSessionKey: "agent:main:telegram:direct:owner",
+    scope: "same-agent-private" as const,
+    corpus: "sessions" as const,
+  };
+
+  expect(resolve({ config: {} as never, conversationRecall }).conversationRecall).toEqual(
+    conversationRecall,
+  );
+});
+
+it("forwards host-prepared active project keys", () => {
+  const activeProjectKeys = ["github.com/OpenClaw/OpenClaw"];
+
+  expect(resolve({ config: {} as never, activeProjectKeys }).activeProjectKeys).toBe(
+    activeProjectKeys,
+  );
+});
+
+it("forwards one host-minted memory audience and its currency assertion", async () => {
+  const sessionId = randomUUID();
+  const sessionKey = "agent:main:direct:owner";
+  const entry = { sessionId, updatedAt: 1, chatType: "direct" as const };
+  fakeSessionOwner.rows.set(sessionKey, entry);
+  onTestFinished(() => {
+    fakeSessionOwner.rows.delete(sessionKey);
+  });
+  const resolution = await resolveMemoryAudienceFromEntry(
+    {
+      agentId: "main",
+      sessionKey,
+      sessionId,
+      senderIsOwner: true,
+      storePath: "/tmp/openclaw-tools/main.sqlite",
+    },
+    entry,
+  );
+  const memoryAudience = resolution.status === "granted" ? resolution.audience : undefined;
+  if (resolution.status === "granted") {
+    onTestFinished(resolution.release);
+  }
+  expect(memoryAudience).toBeDefined();
+  const result = resolve({ memoryAudience, agentSessionKey: sessionKey });
+
+  expect(result.memoryAudience).toBe(memoryAudience);
+  result.assertMemoryAudienceCurrent!();
+  expect(() => resolve({ memoryAudience, agentSessionKey: "agent:main:other" })).toThrow(
+    "memory audience is bound to a different session",
+  );
+
+  fakeSessionOwner.rows.set(sessionKey, { ...entry, lifecycleRevision: randomUUID() });
+  expect(() => result.assertMemoryAudienceCurrent!()).toThrow(
+    "memory audience is no longer current",
+  );
+});
+
+it.each([
+  [" local ", " model ", "local", "model", "local/model"],
+  ["openrouter", "openrouter/auto", "openrouter", "openrouter/auto", "openrouter/auto"],
+])(
+  "normalizes active model metadata for %s/%s",
+  (modelProvider, inputId, provider, modelId, modelRef) => {
+    expect(resolve({ modelProvider, modelId: inputId }).activeModel).toStrictEqual({
+      provider,
+      modelId,
+      modelRef,
+    });
+  },
+);
+
+it("uses requester agent override for synthetic embedded session keys", () => {
+  const recallWorkspace = path.join(process.cwd(), "tmp-recall-workspace");
+  const config = {
+    agents: {
+      defaults: { workspace: path.join(process.cwd(), "tmp-default-workspace") },
+      entries: { main: {}, recall: { workspace: recallWorkspace } },
+    },
+  } as never;
+  const result = resolve({
+    config,
+    agentSessionKey: "explicit:user-session:active-memory:abc123",
+    requesterAgentIdOverride: "recall",
   });
 
-  it("forwards the trusted native conversation id", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        nativeChannelId: "oc_native_chat",
-      },
-    });
+  expect(result).toMatchObject({ agentId: "recall", workspaceDir: recallWorkspace });
+});
 
-    expect(result.context.nativeChannelId).toBe("oc_native_chat");
+it("keeps the routable conversation target ahead of the native channel id", () => {
+  const result = resolve({
+    agentChannel: "slack",
+    currentMessagingTarget: "user:U123",
+    currentChannelId: "D123",
   });
 
-  it("defaults missing and unknown conversation-read origins to delegated", () => {
-    const missing = resolveOpenClawPluginToolInputs({
-      options: { config: {} as never },
-    });
-    const unknown = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        conversationReadOrigin: "forged" as never,
-      },
-    });
+  expect(result.deliveryContext?.to).toBe("user:U123");
+});
 
-    expect(missing.context.conversationReadOrigin).toBe("delegated");
-    expect(unknown.context.conversationReadOrigin).toBe("delegated");
-  });
+it.each([
+  { approvalReviewerDeviceIds: ["device-reviewer"] },
+  { approvalReviewerDeviceId: "device-reviewer" },
+])("carries host-selected approval reviewers into plugin tools: %j", (options) => {
+  expect(resolve(options).approvalReviewerDeviceIds).toEqual(["device-reviewer"]);
+});
 
-  it("preserves a server-owned direct-operator origin", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        conversationReadOrigin: "direct-operator",
-      },
-    });
-
-    expect(result.context.conversationReadOrigin).toBe("direct-operator");
-  });
-
-  it("forwards fs policy for plugin tool sandbox enforcement", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        fsPolicy: { workspaceOnly: true },
-      },
-    });
-
-    expect(result.context.fsPolicy).toStrictEqual({ workspaceOnly: true });
-  });
-
-  it("keeps the conversation session separate from the current operational run", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        agentSessionKey: "agent:main:telegram:direct:12345",
-        sessionId: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-        runId: "current-operational-run",
-      },
-    });
-
-    expect(result.context.sessionKey).toBe("agent:main:telegram:direct:12345");
-    expect(result.context.sessionId).toBe("a1b2c3d4-e5f6-7890-abcd-ef1234567890");
-    expect(result.context.runId).toBe("current-operational-run");
-  });
-
-  it("forwards trusted private conversation recall context", () => {
-    const conversationRecall = {
-      anchorSessionKey: "agent:main:telegram:direct:owner",
-      scope: "same-agent-private" as const,
-      corpus: "sessions" as const,
-    };
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        conversationRecall,
-      },
-    });
-
-    expect(result.context.conversationRecall).toEqual(conversationRecall);
-  });
-
-  it("forwards host-prepared active project keys", () => {
-    const activeProjectKeys = ["github.com/OpenClaw/OpenClaw"];
-    const result = resolveOpenClawPluginToolInputs({
-      options: { config: {} as never, activeProjectKeys },
-    });
-
-    expect(result.context.activeProjectKeys).toBe(activeProjectKeys);
-  });
-
-  it("forwards one host-minted memory audience and its currency assertion", async () => {
-    const sessionId = randomUUID();
-    const entry = { sessionId, updatedAt: 1, chatType: "direct" as const };
-    fakeSessionOwner.rows.set("agent:main:direct:owner", entry);
-    const resolution = await resolveMemoryAudienceFromEntry(
-      {
-        agentId: "main",
-        sessionKey: "agent:main:direct:owner",
-        sessionId,
-        senderIsOwner: true,
-        storePath: "/tmp/openclaw-tools/main.sqlite",
-      },
-      entry,
-    );
-    const memoryAudience = resolution.status === "granted" ? resolution.audience : undefined;
-    expect(memoryAudience).toBeDefined();
-    const result = resolve({
-      memoryAudience,
-      agentSessionKey: "agent:main:direct:owner",
-    });
-
-    expect(result.context.memoryAudience).toBe(memoryAudience);
-    expect(result.context.assertMemoryAudienceCurrent).toEqual(expect.any(Function));
-    expect(() => result.context.assertMemoryAudienceCurrent?.()).not.toThrow();
-    expect(() => resolve({ memoryAudience, agentSessionKey: "agent:main:other" })).toThrow(
-      "memory audience is bound to a different session",
-    );
-  });
-
-  it("forwards runtime-owned active model metadata", () => {
-    const result = resolve({
-      modelProvider: " local-provider ",
-      modelId: " local-model ",
-    });
-
-    expect(result.context.activeModel).toStrictEqual({
-      provider: "local-provider",
-      modelId: "local-model",
-      modelRef: "local-provider/local-model",
-    });
-  });
-
-  it("does not duplicate provider-qualified active model refs", () => {
-    const result = resolve({
-      modelProvider: "openrouter",
-      modelId: "openrouter/auto",
-    });
-
-    expect(result.context.activeModel).toStrictEqual({
-      provider: "openrouter",
-      modelId: "openrouter/auto",
-      modelRef: "openrouter/auto",
-    });
-  });
-
-  it("uses requester agent override for synthetic embedded session keys", () => {
-    const recallWorkspace = path.join(process.cwd(), "tmp-recall-workspace");
-    const config = {
-      agents: {
-        defaults: { workspace: path.join(process.cwd(), "tmp-default-workspace") },
-        entries: { main: {}, recall: { workspace: recallWorkspace } },
-      },
-    } as never;
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config,
-        agentSessionKey: "explicit:user-session:active-memory:abc123",
-        requesterAgentIdOverride: "recall",
-      },
-      resolvedConfig: config,
-    });
-
-    expect(result.context.agentId).toBe("recall");
-    expect(result.context.workspaceDir).toBe(recallWorkspace);
-  });
-
-  it("keeps the routable conversation target ahead of the native channel id", () => {
-    const result = resolve({
-      agentChannel: "slack",
-      currentMessagingTarget: "user:U123",
-      currentChannelId: "D123",
-    });
-
-    expect(result.context.deliveryContext?.to).toBe("user:U123");
+it("forwards the run id and host-stamped input provenance to plugin tools", () => {
+  const inputProvenance = {
+    kind: "internal_system" as const,
+    sourceTool: "exec",
+    runId: "owner-run",
+  };
+  expect(resolve({ runId: "wake-run", inputProvenance })).toMatchObject({
+    runId: "wake-run",
+    inputProvenance,
   });
 });

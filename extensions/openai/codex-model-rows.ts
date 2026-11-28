@@ -3,6 +3,13 @@ import {
   asOptionalRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS,
+  OPENAI_GPT_56_VARIANT_MODEL_IDS,
+  resolveOpenAICodexReasoningEfforts,
+} from "./model-route-contract.js";
+
+const OPENAI_CODEX_GPT_56_CONTEXT_WINDOW = 372_000;
 
 export type OpenAILiveModelReaders = Pick<
   typeof import("openclaw/plugin-sdk/provider-catalog-live-runtime"),
@@ -70,4 +77,31 @@ export function resolveCodexModelInput(
         (modalities.has("vision") || fallback?.input?.includes("image") === true)),
   );
   return input.length > 0 ? input : (fallback?.input ?? ["text", "image"]);
+}
+
+export function normalizeOpenAICodexCatalogModel(
+  model: ModelDefinitionConfig,
+): ModelDefinitionConfig {
+  const modelId = normalizeLowercaseStringOrEmpty(model.id);
+  if (OPENAI_GPT_56_VARIANT_MODEL_IDS.some((id) => id === modelId)) {
+    const supportedReasoningEfforts = resolveOpenAICodexReasoningEfforts(
+      modelId,
+      model.compat?.supportedReasoningEfforts?.filter((effort) => effort !== "none"),
+    );
+    return {
+      ...model,
+      contextWindow: OPENAI_CODEX_GPT_56_CONTEXT_WINDOW,
+      contextTokens: OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS,
+      thinkingLevelMap: { ...model.thinkingLevelMap, off: null },
+      ...(model.compat
+        ? {
+            compat: {
+              ...model.compat,
+              ...(supportedReasoningEfforts ? { supportedReasoningEfforts } : {}),
+            },
+          }
+        : {}),
+    };
+  }
+  return model;
 }

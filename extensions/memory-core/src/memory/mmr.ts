@@ -1,6 +1,5 @@
 import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { tokenize } from "./tokenize.js";
+import { prepareSimilarityText } from "./tokenize.js";
 
 // Carbonell & Goldstein (1998): maximize λ * relevance - (1-λ) * similarity.
 
@@ -10,11 +9,6 @@ type MMRItem = {
 };
 
 export type MMRConfig = ResolvedMemorySearchConfig["query"]["hybrid"]["mmr"];
-
-export const DEFAULT_MMR_CONFIG: MMRConfig = {
-  enabled: false,
-  lambda: 0.7,
-};
 
 type PreparedMMRItem<T extends MMRItem> = {
   item: T;
@@ -40,16 +34,14 @@ export function* iterateMMR<T extends MMRItem>(items: T[], lambda: number): Gene
     yield* items;
     return;
   }
-  const clampedLambda = Math.max(0, Math.min(1, lambda));
-  if (clampedLambda === 1) {
+  if (lambda === 1) {
     yield* items.toSorted((a, b) => b.score - a.score);
     return;
   }
   const tokenIds = new Map<string, number>();
   const prepared: PreparedMMRItem<T>[] = items.map((item) => {
-    const snippet = item.snippet;
-    const words = tokenize(snippet);
-    const tokens = Int32Array.from(words, (word) => {
+    const text = prepareSimilarityText(item.snippet);
+    const tokens = Int32Array.from(text.tokens, (word) => {
       let id = tokenIds.get(word);
       if (id === undefined) {
         id = tokenIds.size;
@@ -61,7 +53,7 @@ export function* iterateMMR<T extends MMRItem>(items: T[], lambda: number): Gene
       item,
       score: item.score,
       tokens,
-      emptyTokenText: words.size === 0 ? normalizeLowercaseStringOrEmpty(snippet) : undefined,
+      emptyTokenText: text.emptyTokenText,
       relevance: 0,
       maxSimilarity: 0,
     };
@@ -77,8 +69,7 @@ export function* iterateMMR<T extends MMRItem>(items: T[], lambda: number): Gene
     let bestItem: PreparedMMRItem<T> | null = null;
     let bestMMRScore = -Infinity;
     for (const candidate of remaining) {
-      const mmrScore =
-        clampedLambda * candidate.relevance - (1 - clampedLambda) * candidate.maxSimilarity;
+      const mmrScore = lambda * candidate.relevance - (1 - lambda) * candidate.maxSimilarity;
       if (
         mmrScore > bestMMRScore ||
         (mmrScore === bestMMRScore && candidate.score > (bestItem?.score ?? -Infinity))
@@ -106,10 +97,10 @@ export function* iterateMMR<T extends MMRItem>(items: T[], lambda: number): Gene
   }
 }
 
-// Same value as jaccardSimilarity over the original token sets.
+// Same value as the Jaccard similarity over the original token sets.
 function sortedJaccard(left: Int32Array, right: Int32Array): number {
   let shared = 0;
-  for (let i = 0, j = 0; i < left.length && j < right.length;) {
+  for (let i = 0, j = 0; i < left.length && j < right.length; ) {
     // SAFETY: the loop condition keeps both indexes inside their arrays.
     const a = left[i]!;
     const b = right[j]!;

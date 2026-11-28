@@ -1,26 +1,11 @@
 # Telegram Plugin Guide
 
-This guide records Telegram-specific maintainer decisions and review-binding
-invariants. The parent `extensions/AGENTS.md` supplies the plugin boundary.
-
-Verified against Telegram Bot API 10.3, August 24 2026.
-
 ## Reliability Invariants
 
 ### Core drain contracts (do not re-implement in Telegram)
 
-Owned by `src/channels/message/ingress-drain.ts` (+ claim-owner, retry-policy).
-Proof: `src/channels/message/ingress-drain.test.ts`,
-`ingress-claim-owner.test.ts`, `ingress-retry-policy.test.ts`.
-
-- Completed rows tombstone via `complete()`, never `delete`.
-- Complete at turn adoption, not settle. Deferred holds the claim; watchdog
-  stays armed through deferral; watchdog timeouts use the shared retry disposition.
-- One retry policy: attempt floor **and** age gate (defaults 8 / 24h).
-- Claim refresh heartbeat while dispatching/deferred (`claimLeaseMs / 3`).
-- Never silently complete on transient failure — release/fail via disposition.
-- Pre-adoption supersede tombstones; post-adoption interruption is core-owned
-  (reply-run registry / queue interrupt).
+- Claim, complete, retry, supersede: core drain
+  (`src/channels/AGENTS.md#durable-ingress`); never re-implement.
 
 ### Telegram-owned (transport + channel policy)
 
@@ -31,9 +16,8 @@ Proof: `src/channels/message/ingress-drain.test.ts`,
   write; non-200 on write failure is the redelivery contract.
 - `update_id`↔event-id encoding and per-chat/topic lane derivation stay in
   `telegram-ingress-spool.ts` / sequential-key.
-- Polling and webhook both: enqueue through `admit()` of the monitor from
-  `telegram-ingress-drain-factory.ts`; it appends, then wakes the drain. No
-  private claim loops.
+- Polling and webhook both: enqueue, then wake the monitor from
+  `telegram-ingress-drain-factory.ts`. No private claim loops.
 - Stall timeout: `OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS` →
   `adoptionStallTimeoutMs` (default 5 min) via
   `resolveTelegramAdoptionStallTimeoutMs`.
@@ -59,9 +43,14 @@ Proof: `src/channels/message/ingress-drain.test.ts`,
   400 falls back to a legacy reply. New recoveries go into the shared
   predicates (`send-error-predicates.ts`, `reply-parameters.ts`), never into
   one funnel only.
-- Outbound flood waits honor `retry_after` within
-  `TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS` (`account-throttler.ts`); do not re-clamp
-  Telegram sends to the generic channel retry ceiling.
+- Outbound flood waits have one owner: `getOrCreateAccountThrottler` in
+  `account-throttler.ts` (wraps grammY `apiThrottler`); every client for a
+  token goes through it. A 429 pauses every call for that bot token until
+  `retry_after` (one fixed 1 s pause when it is missing; a shorter concurrent
+  429 never shortens an active pause).
+  Final replies wait and retry within `TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS`;
+  stream previews and typing run as replaceable requests and are skipped, not
+  queued. Send retry runners must not retry 429 themselves.
 - Webhook security ordering. The secret header is validated first
   (constant-time compare, single-header enforcement, connection close on 401);
   the request rate limit budgets only failed-auth attempts so Telegram's own
@@ -137,9 +126,7 @@ Proof: `src/channels/message/ingress-drain.test.ts`,
 
 ## Review Standard
 
-- Telegram behavior PRs need real Telegram proof when they touch transport,
-  streaming, topics, callbacks, authorization, or reply context. Prefer the
-  bot-to-bot QA lane or an equivalent live Telegram probe over synthetic-only
-  validation.
 - Reliability PRs (spool, drain, retry, ack, offset paths) need crash-window
   or restart-replay test proof, not just happy-path tests.
+- Test ownership, independent expected outcomes and discriminating negative
+  controls: follow [test-audit](../../.agents/skills/test-audit/SKILL.md).

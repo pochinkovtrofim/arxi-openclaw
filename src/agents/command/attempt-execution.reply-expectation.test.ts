@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveCommandReplyExpectation } from "./attempt-execution.helpers.js";
+import { resolveCommandReplyExpectation } from "../reply-completion.js";
 
 describe("resolveCommandReplyExpectation", () => {
   const direct = {
@@ -22,6 +22,6 @@ describe("resolveCommandReplyExpectation", () => {
         ...direct,
         opts: { privateCompletion: true, hostAdmittedReplyOptional: true },
       }),
-    ).toBe("required");
+    ).toBe("result-required");
   });
 });
