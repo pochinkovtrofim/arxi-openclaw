@@ -288,6 +288,7 @@ describe("provider-usage.load", () => {
 
 describe("provider-usage.load without a login of OpenClaw's own", () => {
   beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(usageNow);
     resetProviderUsageSnapshotWithPluginMock();
     resetCliRateLimitsForTest();
   });
