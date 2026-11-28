@@ -400,11 +400,11 @@ describe("container image replacement Doctor repair and startup readiness", () =
           .filter((name) => name.includes(".pre-startup-migration-")),
       ).toEqual([]);
       expect(fs.existsSync(databasePath)).toBe(true);
-      // The manifest records the disposal, so the missing originals read as retired, not lost.
-      expect((await inspect()).artifacts.map((item) => item.outcome)).toEqual([
-        "disposed",
-        "disposed",
-      ]);
+      // The manifest records the disposal, so the missing originals read as retired, not lost:
+      // the report lists no artifact for them and counts them as missing originals.
+      const afterRetirement = await inspect();
+      expect(afterRetirement.artifacts).toEqual([]);
+      expect(afterRetirement.missingOriginals).toBe(2);
       await cleanupSessionStateForTest();
       await withAgentDatabaseStartupAdmission(async () => {
         await repairContainerState();

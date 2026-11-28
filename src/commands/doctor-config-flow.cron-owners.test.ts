@@ -141,6 +141,14 @@ async function backups() {
     .map((name) => path.join(path.dirname(databasePath), name));
 }
 
+/** The Doctor cron repair's own backups, apart from startup-migration images. */
+async function cronDoctorBackups() {
+  const databasePath = openOpenClawStateDatabase().path;
+  return (await fs.readdir(path.dirname(databasePath)))
+    .filter((name) => name.startsWith(`${path.basename(databasePath)}.doctor-cron-`))
+    .map((name) => path.join(path.dirname(databasePath), name));
+}
+
 const repairLegacy = (ctx: Awaited<ReturnType<typeof prepareDoctorContext>>) =>
   withDoctorConfigMaintenance(() =>
     maybeRepairLegacyCronStore({ cfg: ctx.cfg, options: ctx.options, prompter: ctx.prompter }),
@@ -311,7 +319,7 @@ it("retires cron backups superseded by a verified Doctor run", async () => {
       retireSupersededCronDoctorBackups({ env: process.env, runStartedAtMs, assertCurrent }),
     ).toEqual({ retired: [older[1]], warnings: [] });
     expect(assertCurrent).toHaveBeenCalledTimes(2);
-    expect((await backups()).toSorted()).toEqual([unrelated, linked, ...staged].toSorted());
+    expect((await cronDoctorBackups()).toSorted()).toEqual([unrelated, linked, ...staged].toSorted());
   });
 });
 
@@ -338,7 +346,7 @@ it("retires the newest earlier cron backup once it is older than an age cutoff",
     const current = backup(runStartedAtMs);
     await fs.writeFile(current, "this run");
     expect(retire(runStartedAtMs + 1000)).toEqual({ retired: [], warnings: [] });
-    expect(await backups()).toEqual([current]);
+    expect(await cronDoctorBackups()).toEqual([current]);
   });
 });
 
