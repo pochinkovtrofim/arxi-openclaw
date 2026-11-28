@@ -1514,7 +1514,7 @@ describe("prepareCliRunContext", () => {
         modelId: "test-model",
         messageProvider: "acp",
         trigger: "user",
-        channelId: "telegram",
+        channelId: "123456",
       }),
     );
   });
