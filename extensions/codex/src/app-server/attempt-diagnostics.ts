@@ -117,14 +117,13 @@ export function createCodexModelCallDiagnosticEmitter(params: {
     const webSocketRequests = delta("websocket");
     return {
       inferenceTransport: {
-        kind:
-          httpRequests > 0
-            ? webSocketRequests > 0
-              ? "mixed"
-              : "http"
-            : webSocketRequests > 0
-              ? "websocket"
-              : "none",
+        kind: (httpRequests > 0
+          ? webSocketRequests > 0
+            ? "mixed"
+            : "http"
+          : webSocketRequests > 0
+            ? "websocket"
+            : "none") as "http" | "websocket" | "mixed" | "none",
         httpRequests,
         webSocketRequests,
         upgradeAttempts: delta("upgrades"),

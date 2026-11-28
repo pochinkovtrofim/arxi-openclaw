@@ -75,7 +75,7 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     const mcpToolBindings = [
       { name: "mail__read", serverName: "mail", operation: "tool" as const, toolName: "read" },
     ];
-    const params = makeParams(
+    await runTurn(
       ["mail__read"],
       {},
       {
@@ -87,7 +87,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
         },
       },
     );
-    await runCronIsolatedAgentTurn(params);
     expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.scheduledToolPolicy?.mcpToolBindings).toEqual(
       mcpToolBindings,
     );

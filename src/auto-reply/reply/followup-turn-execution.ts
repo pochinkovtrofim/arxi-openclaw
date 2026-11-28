@@ -490,7 +490,6 @@ export async function executeFollowupTurn(params: {
     turn.queued.replyOperationRunStates,
     turn.operation,
     execution.outcome,
-    execution.runId,
   );
   return {
     commentaryPayloadsEnabled,

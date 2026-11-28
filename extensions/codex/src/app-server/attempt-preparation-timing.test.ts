@@ -22,7 +22,10 @@ describe("Codex attempt preparation timing", () => {
     });
     const runTrace = diagnostics.createDiagnosticTraceContext();
     const settle = runWithDiagnosticTraceContext(runTrace, () =>
-      createCodexAttemptPreparationTiming({ runId: "run-1" }).turnSettle(),
+      createCodexAttemptPreparationTiming({
+        runId: "run-1",
+        sessionId: "session-1",
+      }).turnSettle(),
     );
     nowMs += 70;
     settle.mark("native-turn-finalize");
@@ -139,7 +142,7 @@ describe("Codex attempt preparation timing", () => {
     });
     const runTrace = diagnostics.createDiagnosticTraceContext();
     const preparation = runWithDiagnosticTraceContext(runTrace, () =>
-      createCodexAttemptPreparationTiming({ runId: "run-1" }, 345),
+      createCodexAttemptPreparationTiming({ runId: "run-1", sessionId: "session-1" }, 345),
     );
     await preparation.measure("connection", () => {
       nowMs += 40;

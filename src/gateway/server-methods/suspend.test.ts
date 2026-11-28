@@ -47,17 +47,18 @@ vi.mock("../server-active-work.js", () => ({
 
 async function invoke(method: keyof typeof suspendHandlers, params: unknown) {
   const respond = vi.fn();
+  const info = vi.fn();
   const handler = expectDefined(suspendHandlers[method], "suspendHandlers[method] test invariant");
   await handler({
     params,
     respond,
     context: {
       cron: { pauseScheduling: vi.fn(), resumeScheduling: vi.fn() },
-      logGateway: { warn: vi.fn(), info: vi.fn() },
+      logGateway: { warn: vi.fn(), info },
       getRuntimeConfig: () => runtimeConfig,
     },
   } as unknown as Parameters<typeof handler>[0]);
-  return { respond };
+  return { respond, info };
 }
 
 beforeEach(() => {

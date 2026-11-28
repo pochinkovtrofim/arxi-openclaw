@@ -6,14 +6,17 @@ import {
   type AgentSteerParams,
   type AgentSteerResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { ACTIVE_EMBEDDED_RUNS_BY_RUN_ID } from "../../agents/embedded-agent-runner/run-state.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
-import {
-  beginReplyMessageInjectionTarget,
-  finalizeReplyMessageInjectionAttempt,
-  replyRunRegistry,
-} from "../../auto-reply/reply/reply-run-registry.js";
 import { getRuntimeConfig } from "../../config/io.js";
+import {
+  resolveExplicitSessionStorePathForScope,
+  resolveSessionStorePathCore,
+} from "../../config/sessions/paths.js";
+import { replyMessageInjectionTargetOwner } from "../../sessions/session-controller.contracts.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
+import { steerSessionControllerOperation } from "../../sessions/session-controller.steer.js";
 import {
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
@@ -147,24 +150,6 @@ async function steer(
   if (!sessionKey || !sessionId || !loaded.entry) {
     return notSteerable("no_session");
   }
-  const target = replyRunRegistry.resolveCurrentMessageInjectionTarget(sessionKey);
-  if (!target?.runId) {
-    return notSteerable("no_active_run");
-  }
-  // The host names the run it is waiting on. A scheduled or background run in
-  // the same session never absorbs the Owner's message.
-  if (target.runId !== request.expectedRunId) {
-    return notSteerable("run_mismatch", { activeRunId: target.runId });
-  }
-  // The follow-up continues the turn under that turn's own authority: the host
-  // admitted both messages for the same requester and conversation, and the
-  // expected run id above binds the steer to exactly that turn.
-  const activeFingerprint = normalizeOptionalString(
-    ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(target.runId)?.toolAuthorityFingerprint,
-  );
-  if (!activeFingerprint) {
-    return notSteerable("injection_unavailable", { activeRunId: target.runId });
-  }
   const agentId = loaded.agentId;
   const senderIsOwner = hasGatewayAdminScope(client);
   const recorder = createUserTurnTranscriptRecorder({
@@ -205,23 +190,57 @@ async function steer(
       );
     },
   });
-  const attempt = await beginReplyMessageInjectionTarget(target, request.message, {
-    isInboundUserMessage: true,
-    steeringMode: "all",
-    toolAuthorityFingerprint: activeFingerprint,
-    waitForTranscriptCommit: true,
-    userTurnTranscriptRecorder: recorder,
-    debounceMs: 0,
-    // An own property like a user turn; the agent RPC never negotiates gateway suggestions.
-    taskSuggestionDeliveryMode: undefined,
-  });
+  // Operation lookup, target capture and the steer call share one synchronous
+  // turn, so the run checked below is exactly the run that is steered.
+  const operation = getSessionControllerOperation(
+    sessionKey,
+    captureSessionTarget({
+      storeScope:
+        resolveExplicitSessionStorePathForScope({ agentId, sessionKey }) ??
+        resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+      sessionKey,
+      agentId,
+    }),
+  );
+  const target = captureReplyMessageInjectionTarget(operation);
+  if (!operation || !target?.runId) {
+    return notSteerable("no_active_run");
+  }
+  // The host names the run it is waiting on. A scheduled or background run in
+  // the same session never absorbs the Owner's message.
+  if (target.runId !== request.expectedRunId) {
+    return notSteerable("run_mismatch", { activeRunId: target.runId });
+  }
+  // The follow-up continues the turn under that turn's own authority: the host
+  // admitted both messages for the same requester and conversation, and the
+  // expected run id above binds the steer to exactly that turn.
+  const activeFingerprint = normalizeOptionalString(
+    target[replyMessageInjectionTargetOwner].toolAuthorityFingerprint,
+  );
+  if (!activeFingerprint) {
+    return notSteerable("injection_unavailable", { activeRunId: target.runId });
+  }
   // An uncertain receipt is indeterminate: the run keeps its answer and the host reports the gap.
-  const finalized = await finalizeReplyMessageInjectionAttempt({ attempt, target });
+  const finalized = await steerSessionControllerOperation({
+    operation,
+    text: request.message,
+    abortOnUnconfirmedTranscript: false,
+    options: {
+      isInboundUserMessage: true,
+      steeringMode: "all",
+      toolAuthorityFingerprint: activeFingerprint,
+      waitForTranscriptCommit: true,
+      userTurnTranscriptRecorder: recorder,
+      debounceMs: 0,
+      // An own property like a user turn; the agent RPC never negotiates gateway suggestions.
+      taskSuggestionDeliveryMode: undefined,
+    },
+  });
   if (finalized.status === "rejected") {
     context.logGateway.info(
-      `agent.steer not steerable: reason=${finalized.outcome.reason} runId=${target.runId}`,
+      `agent.steer not steerable: reason=${finalized.reason} runId=${target.runId}`,
     );
-    return notSteerable(finalized.outcome.reason, { activeRunId: target.runId });
+    return notSteerable(finalized.reason, { activeRunId: target.runId });
   }
   const runId = normalizeOptionalString(finalized.targetRunId) ?? target.runId;
   const unconfirmed = finalized.status === "indeterminate";

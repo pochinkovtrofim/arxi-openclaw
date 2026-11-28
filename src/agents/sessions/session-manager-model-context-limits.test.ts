@@ -665,9 +665,9 @@ it("retains a displaced repeated-ID owner when omitting an oversized result body
 function appendLatestTurnWithOversizedResult(source: SessionManager) {
   source.appendMessage(makeUserMessage("older request", 0));
   source.appendMessage(makeUserMessage("newest request: read both files", 1));
-  appendCall(source, "large");
+  appendCalls(source, "large");
   appendResult(source, "large", "x".repeat(32_768));
-  appendCall(source, "small");
+  appendCalls(source, "small");
   appendResult(source, "small", "small receipt");
   source.appendMessage(
     makeAgentAssistantMessage({ content: [{ type: "text", text: "both files read" }] }),

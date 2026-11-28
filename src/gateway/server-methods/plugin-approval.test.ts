@@ -6,7 +6,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { buildApprovalPresentation } from "../../infra/approval-presentation.js";
+import { prepareExecApprovalPresentation } from "../../infra/approval-presentation.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
@@ -221,11 +221,11 @@ describe("createPluginApprovalHandlers", () => {
         privateAction: { challenge: "native-challenge", secret: "not-for-view" },
       });
 
-      const presentation = buildApprovalPresentation({
-        kind: "plugin",
-        request: (await manager.getSnapshot(id))?.request,
-        allowedDecisions: ["allow-once", "deny"],
-      });
+      const presentation = prepareExecApprovalPresentation(
+        "plugin",
+        (await manager.getSnapshot(id))?.request,
+        ["allow-once", "deny"],
+      );
       expect(JSON.stringify(presentation)).not.toContain("native-challenge");
       expect(JSON.stringify(presentation)).not.toContain("not-for-view");
 

@@ -1312,14 +1312,9 @@ describe("runCodexAppServerSideQuestion", () => {
   });
 
   it("passes Codex code-mode-only opt-in to side-thread forks", async () => {
-    const client = createFakeClient();
-    getSharedCodexAppServerClientMock.mockResolvedValue(client);
+    const client = useClient();
 
-    await expect(
-      runCodexAppServerSideQuestion(sideParams(), {
-        pluginConfig: { appServer: { codeModeOnly: true } },
-      }),
-    ).resolves.toEqual({ text: "Side answer." });
+    await expectSideAnswer({}, { pluginConfig: { appServer: { codeModeOnly: true } } });
 
     const forkParams = mockCall(client.request)[1] as Record<string, unknown> | undefined;
     const config = forkParams?.config as Record<string, unknown> | undefined;

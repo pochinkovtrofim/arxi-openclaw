@@ -270,7 +270,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       for (const [sessionKey, entry] of rows) {
         await upsertSessionEntryCore({ sessionKey, storePath }, { ...entry });
       }
-      const entries = await listSessionTranscriptCorpusEntriesForAgent("main", {
+      const entries = await listCorpus("main", {
         includeContentRevision: false,
       });
       const kinds = Object.fromEntries(

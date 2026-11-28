@@ -1,5 +1,5 @@
 import { getReplySettleStages } from "../../auto-reply/reply/reply-settle-stages.js";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
+import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import { getRuntimeConfigSnapshot } from "../../config/config.js";
 import { assertContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { truncateDiagnosticContent } from "../../infra/diagnostic-content.js";
@@ -263,7 +263,7 @@ function emitAgentHarnessRunCompleted(params: {
   const errorMessage =
     outcome === "error" ? diagnosticErrorMessage(terminal.promptError) : undefined;
   const terminalAssistantText = result.assistantTexts.findLast((text) => text.trim().length > 0);
-  const replyDisposition = isSilentReplyText(terminalAssistantText, SILENT_REPLY_TOKEN)
+  const replyDisposition = isSilentReplyText(terminalAssistantText)
     ? "silent"
     : undefined;
   const harnessContent = agentRunMessageContent(

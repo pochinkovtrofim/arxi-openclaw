@@ -1,5 +1,5 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS } from "./script-payload.js";
@@ -321,22 +321,22 @@ describe("suspend wake policy", () => {
   const rejection = 'cron suspendWake "never" requires an every or cron schedule';
 
   it("stores batched on a one-shot and a recurring schedule", () => {
-    expect(createJob(fixtureState(), input({ suspendWake: "batched" })).suspendWake).toBe(
+    expect(createTestJob(input({ suspendWake: "batched" })).suspendWake).toBe(
       "batched",
     );
     expect(
-      createJob(fixtureState(), input({ suspendWake: "batched", schedule: oneShot })).suspendWake,
+      createTestJob(input({ suspendWake: "batched", schedule: oneShot })).suspendWake,
     ).toBe("batched");
   });
 
   it("stores never on recurring schedules and leaves the default absent", () => {
-    expect(createJob(fixtureState(), input({ suspendWake: "never" })).suspendWake).toBe("never");
-    expect(createJob(fixtureState(), input())).not.toHaveProperty("suspendWake");
+    expect(createTestJob(input({ suspendWake: "never" })).suspendWake).toBe("never");
+    expect(createTestJob(input())).not.toHaveProperty("suspendWake");
   });
 
   it("rejects never on a one-shot at create and when a schedule change makes it one", () => {
     expect(() =>
-      createJob(fixtureState(), input({ suspendWake: "never", schedule: oneShot })),
+      createTestJob(input({ suspendWake: "never", schedule: oneShot })),
     ).toThrow(rejection);
     expect(() =>
       applyJobPatch(
@@ -486,19 +486,19 @@ it.each(["systemEvent", "agentTurn"] as const)(
     });
   },
 );
-  it("keeps a suspendWake never cadence on the timer but off the host wake", () => {
-    const serviceState = fixtureState();
-    const watch = fixtureJob({
-      id: "watch",
-      suspendWake: "never",
-      state: { nextRunAtMs: NOW + 60_000 },
-    });
-    const reminder = fixtureJob({ id: "reminder", state: { nextRunAtMs: NOW + 3_600_000 } });
-    serviceState.store = { version: 1, jobs: [watch, reminder] };
-    expect(nextWakeAtMs(serviceState)).toBe(NOW + 60_000);
-    expect(nextWakeAtMs(serviceState, { suspendWakeOnly: true })).toBe(NOW + 3_600_000);
-    serviceState.store = { version: 1, jobs: [watch] };
-    expect(nextWakeAtMs(serviceState)).toBe(NOW + 60_000);
-    expect(nextWakeAtMs(serviceState, { suspendWakeOnly: true })).toBeUndefined();
+
+it("keeps a suspendWake never cadence on the timer but off the host wake", () => {
+  const watch = fixtureJob({
+    id: "watch",
+    suspendWake: "never",
+    state: { nextRunAtMs: NOW + 60_000 },
   });
+  const reminder = fixtureJob({ id: "reminder", state: { nextRunAtMs: NOW + 3_600_000 } });
+  const serviceState = createMockCronStateForJobs({ nowMs: NOW, jobs: [watch, reminder] });
+  expect(nextWakeAtMs(serviceState)).toBe(NOW + 60_000);
+  expect(nextWakeAtMs(serviceState, { suspendWakeOnly: true })).toBe(NOW + 3_600_000);
+  serviceState.store = { version: 1, jobs: [watch] };
+  expect(nextWakeAtMs(serviceState)).toBe(NOW + 60_000);
+  expect(nextWakeAtMs(serviceState, { suspendWakeOnly: true })).toBeUndefined();
+});
 

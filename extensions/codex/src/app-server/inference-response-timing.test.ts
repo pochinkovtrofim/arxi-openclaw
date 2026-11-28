@@ -34,7 +34,7 @@ describe("Codex response timing at the relay", () => {
       'event: response.in_progress\ndata: {"type":"response.in_progress"}\n\n',
       'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Hel',
       'lo"}\n\nevent: response.completed\r\ndata: {"type":"response.completed","response":{"id":"resp_1"}}\r\n\r\n',
-    ];
+    ] as const;
     const relayed = await relay(
       observer.stream(),
       [

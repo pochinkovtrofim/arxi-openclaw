@@ -138,6 +138,7 @@ describe("memory hybrid helpers", () => {
       vectorWeight: 0.7,
       textWeight: 0.3,
       mmr: { enabled: true, lambda: 0.7 },
+      temporalDecay: { enabled: false, halfLifeDays: 30 },
       vector,
       keyword: [keyword],
     });

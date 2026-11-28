@@ -6,6 +6,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -80,7 +81,11 @@ describe("SQLite reset boundary", () => {
     await testState.cleanup();
   });
 
-  function seedAndReset(events: Record<string, unknown>[], boundary: SessionResetBoundaryWrite) {
+  function seedAndReset(
+    events: Record<string, unknown>[],
+    request: Omit<SessionResetBoundaryWrite, "cwd">,
+  ) {
+    const boundary: SessionResetBoundaryWrite = { ...request, cwd: "/w" };
     const scope = resolveSqliteReadScope({ agentId: "main", sessionKey, storePath });
     const options = toDatabaseOptions(scope);
     runOpenClawAgentWriteTransaction(
@@ -92,7 +97,7 @@ describe("SQLite reset boundary", () => {
       const before = loadTranscriptEventsFromDatabase(database, sessionId, {
         projection: "reset-boundary",
       });
-      const tracked = trackSqliteStatementExecutions(database.db, ["transcript"], (sql) =>
+      const tracked = trackSqliteStatementExecutions(requireNativeSqliteDatabase(database.db), ["transcript"], (sql) =>
         /from "transcript_events"/i.test(sql) ? "transcript" : null,
       );
       try {

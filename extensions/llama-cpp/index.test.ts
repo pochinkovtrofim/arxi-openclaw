@@ -413,15 +413,13 @@ describe("llama.cpp provider plugin", () => {
       const bundledModel = path.join(root, "bundled.gguf");
       const unrelatedModel = path.join(root, "unrelated.gguf");
       const modelCacheDir = path.join(root, "cache");
-      const cachePath = path.join(modelCacheDir, DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE);
+      const cachePath = path.join(modelCacheDir, CACHE_FILE);
       await fs.mkdir(modelCacheDir);
       await fs.writeFile(bundledModel, "hello");
       await fs.writeFile(unrelatedModel, "other");
       await fs.symlink(bundledModel, cachePath);
-      const options = configuredOptions();
-      Object.assign(options.config.models.providers[LLAMA_CPP_PROVIDER_ID], {
-        params: { modelCacheDir },
-      });
+      const options = fixture.options;
+      Object.assign(fixture.providerConfig, { params: { modelCacheDir } });
       const identity = llamaCppEmbeddingProviderAdapter.resolveIndexIdentity?.({
         ...options,
         local: { modelPath: cachePath },

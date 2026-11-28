@@ -73,7 +73,7 @@ describe.skipIf(process.platform === "win32")("npm launcher shutdown", () => {
     const options = { forceKillDelayMs: 5_000, exitTimeoutMs: 6_000 };
     try {
       expect(
-        clearSharedCodexAppServerClientIfCurrentAndUnclaimed(harness.client, options).closed,
+        clearSharedCodexAppServerClientIfCurrentAndUnclaimed(harness.client, undefined, options).closed,
       ).toBe(true);
       const closing = harness.client.closeAndWait(options);
       await vi.advanceTimersByTimeAsync(3_000);

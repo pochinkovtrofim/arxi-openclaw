@@ -2,7 +2,6 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import type { Model } from "../../../llm/types.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { getApiKeyForModelCore, type ResolvedProviderAuth } from "../../model-auth.js";
-import { clampRuntimeAuthRefreshDelayMs } from "../../runtime-auth-refresh.js";
 import {
   RUNTIME_AUTH_REFRESH_MARGIN_MS,
   RUNTIME_AUTH_REFRESH_MIN_DELAY_MS,
@@ -10,6 +9,7 @@ import {
   type RuntimeAuthState,
 } from "./helpers.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import { resolveSafeTimeoutDelayMs } from "../../../utils/timer-delay.js";
 
 /**
  * A run resolves its credential once and reuses it for every model call, so an OAuth
@@ -133,4 +133,12 @@ export function createEmbeddedOAuthLoginRenewal(params: {
       }
     },
   };
+}
+
+function clampRuntimeAuthRefreshDelayMs(params: {
+  refreshAt: number;
+  now: number;
+  minDelayMs: number;
+}): number {
+  return resolveSafeTimeoutDelayMs(params.refreshAt - params.now, { minMs: params.minDelayMs });
 }

@@ -1,3 +1,4 @@
+import { consumeCronNextCheckProposal as consumeCronNextCheckProposalWithTrigger } from "./agent-run-cron-proposals.js";
 import { parseAutomationResult } from "../cron/automation-result.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
@@ -73,18 +74,8 @@ export function hasMeaningfulAutomationResult(runId: string | undefined): boolea
   );
 }
 
-/** Records the latest next-check proposal on the matching live cron run. */
-export function recordCronNextCheckProposal(runId: string, jobId: string, delayMs: number): void {
-  const context = getAgentRunContext(runId);
-  const cronRun = context?.cronRunsByJobId?.get(jobId);
-  if (!cronRun || !hasAgentRunContextExecutionOwner(runId)) {
-    throw new Error("cron next_check is only available to the currently running job");
-  }
-  if (!cronRun.nextCheckEnabled) {
-    throw new Error("cron next_check requires pacing or a one-shot session continuation");
-  }
-  cronRun.nextCheckMs = delayMs;
-}
+// One implementation of the paced-run proposal rules (next_check vs a managed Flow obligation).
+export { recordCronNextCheckProposal } from "./agent-run-cron-proposals.js";
 
 /** Capture the invocation itself so recycled run and job IDs never renew a retained tool. */
 export function createAutomationRunGuard(runId: string, jobId: string): () => void {
@@ -145,15 +136,5 @@ export function createAutomationResultRecorder(
 
 /** Consumes one successful cron run's proposal so it cannot affect a later run. */
 export function consumeCronNextCheckProposal(runId: string, jobId: string): number | undefined {
-  const context = getAgentRunContext(runId);
-  const cronRuns = context?.cronRunsByJobId;
-  const cronRun = cronRuns?.get(jobId);
-  if (!cronRun) {
-    return undefined;
-  }
-  cronRuns?.delete(jobId);
-  if (cronRuns?.size === 0 && context) {
-    delete context.cronRunsByJobId;
-  }
-  return cronRun.nextCheckMs;
+  return consumeCronNextCheckProposalWithTrigger(runId, jobId)?.delayMs;
 }

@@ -81,9 +81,9 @@ describe("session tab cleanup timer", () => {
   });
 
   it("sweeps managed pages each minute and honors disable and shutdown", async () => {
-    registryMocks.sweepTrackedBrowserTabs.mockResolvedValue(0);
+    sweep.mockResolvedValue(0);
     const sweepManagedTabs = vi.fn(async () => {});
-    const stop = startTrackedBrowserTabCleanupTimer({ sweepManagedTabs, onWarn: vi.fn() });
+    const stop = startTimer({ sweepManagedTabs, onWarn: vi.fn() });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sweepManagedTabs).toHaveBeenCalledOnce();
     const disabled = { browser: { tabCleanup: { enabled: false } } };

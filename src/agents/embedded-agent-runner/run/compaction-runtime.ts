@@ -279,9 +279,7 @@ async function executeRecoveryCompaction(
                   : undefined,
                 ...(input.contextTokenBudget !== undefined
                   ? {
-                      sessionContextLimits: resolveEmbeddedSessionContextLimits(
-                        input.contextTokenBudget,
-                      ),
+                      sessionContextLimits: resolveEmbeddedSessionContextLimits({}),
                     }
                   : {}),
                 recordUsage: (usage) => mergeUsageIntoAccumulator(input.usageAccumulator, usage),

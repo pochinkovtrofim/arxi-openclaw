@@ -249,6 +249,7 @@ it("keeps worker refresh outside host auth after attempt startup without losing 
         diagnostics: [],
         evaluated: false,
         fingerprint: undefined,
+        requesterScopedServerNames: [],
         staticServerNames: [],
         userStaticServerNames: [],
       },

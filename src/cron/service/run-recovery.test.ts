@@ -480,7 +480,6 @@ describe("paced Flow schedule repair", () => {
       nowMs: () => now,
       log: logger,
       enqueueSystemEvent: vi.fn(),
-      requestHeartbeat: vi.fn(),
       runIsolatedAgentJob: vi.fn(),
     });
 

@@ -31,6 +31,7 @@ import {
 import {
   createOpenClawTestState,
   type OpenClawTestState,
+  withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { pruneAgentConfig } from "./agents.config.js";
 import {

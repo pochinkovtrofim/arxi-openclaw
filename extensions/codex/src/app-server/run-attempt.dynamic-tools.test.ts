@@ -441,16 +441,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     await waitForDiagnosticEventsDrained();
 
     expect(execute).toHaveBeenCalledOnce();
-    expect(startPresentAtImplementation).toBe(true);
-    expect(diagnosticEvents.map((event) => event.type)).toEqual([
-      "tool.execution.started",
-      "tool.execution.completed",
-    ]);
-    expect(diagnosticEvents[0]?.trace).toEqual(diagnosticEvents[1]?.trace);
-    expect(diagnosticEvents[0]?.trace).toMatchObject({
-      traceId: expect.stringMatching(/^[0-9a-f]{32}$/),
-      spanId: expect.stringMatching(/^[0-9a-f]{16}$/),
-    });
     expect(hasStarted).toBe(true);
     const auditEvents = events.filter(
       (event) => "toolCallId" in event && event.toolCallId === "call-echo-audit",

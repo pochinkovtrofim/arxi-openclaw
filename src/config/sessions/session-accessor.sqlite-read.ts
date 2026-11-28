@@ -7,6 +7,7 @@ import {
   iterateSqliteQuerySync,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import {
@@ -362,68 +363,6 @@ function readTranscriptEventsFromDatabase<T>(
       events.return();
     }
   });
-}
-
-/**
- * Reads one custom entry type on the branch ending at `leafId`, or undefined when
- * no valid branch ends there. Navigation rows place the branch and only the selected rows
- * decode payloads, so the cost follows those entries rather than the transcript.
- */
-export function readTranscriptBranchCustomEntriesSync(
-  scope: SessionTranscriptReadScope,
-  leafId: string,
-  customType: string,
-): TranscriptEvent[] | undefined {
-  const resolved = resolveSqliteTranscriptReadScope(scope);
-  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-  return runSqliteDeferredTransactionSync(
-    database.db,
-    () =>
-      readHotSessionTranscriptSnapshot(database, resolved.sessionId, "events", () => {
-        const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
-        const events = () =>
-          prepareTranscriptEventReadQuery(database, resolved.sessionId, {
-            beforeEventSeq: fence?.beforeRawSeq,
-          });
-        const rows = Array.from(
-          iterateSqliteQuerySync(
-            database.db,
-            events()
-              .select(["seq", transcriptEventResetNavigationSql(database.db).as("event_json")])
-              .orderBy("seq", "asc"),
-          ),
-          (row) => ({ seq: sqliteNumber(row.seq), entry: JSON.parse(row.event_json) as unknown }),
-        );
-        const path = selectSessionTranscriptTreePathNodes(
-          scanSessionTranscriptTree(rows.map((row) => row.entry)),
-          leafId,
-        );
-        if (path.at(-1)?.id !== leafId) {
-          return undefined;
-        }
-        const seqs = path.flatMap((node) => {
-          const entry = asOptionalRecord(node.entry);
-          return entry?.type === "custom" && entry.customType === customType
-            ? [rows[node.index]!.seq]
-            : [];
-        });
-        const selected: TranscriptEvent[] = [];
-        // Stay well under SQLite's bound-parameter limit however many entries match.
-        for (let start = 0; start < seqs.length; start += 500) {
-          for (const row of iterateSqliteQuerySync(
-            database.db,
-            events()
-              .select(transcriptEventJsonSql(database.db).as("event_json"))
-              .where("seq", "in", seqs.slice(start, start + 500))
-              .orderBy("seq", "asc"),
-          )) {
-            selected.push(JSON.parse(row.event_json) as TranscriptEvent);
-          }
-        }
-        return selected;
-      }),
-    { databaseLabel: database.path, operationLabel: "session transcript branch custom entries" },
-  );
 }
 
 export function readTranscriptSnapshot(

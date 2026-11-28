@@ -21,10 +21,10 @@ function makeState() {
   });
 }
 
-function makePacedJob(pacing: CronPacing = { min: "15m", max: "4h" }) {
+function makePacedJob(pacing: CronPacing = { min: "15m", max: "4h" }, everyMs = 3_600_000) {
   return makeCronJob({
     pacing,
-    schedule: { kind: "every", everyMs: 3_600_000, anchorMs: STARTED_AT },
+    schedule: { kind: "every", everyMs, anchorMs: STARTED_AT },
     state: { nextRunAtMs: STARTED_AT },
   });
 }
@@ -168,42 +168,26 @@ it("repairs a future slot whose persisted pacing marker does not match", () => {
   expect(job.state.pacedNextRunAtMs).toBeUndefined();
 });
 
-  it("keeps the five-minute check while a managed Flow waits hours away", () => {
-    const job = makePacedJob({ min: "5m", max: "5m" }, 5 * 60_000);
-    job.trigger = { script: "return {fire:false}" };
+it("keeps the five-minute check while a managed Flow waits hours away", () => {
+  const job = makePacedJob({ min: "5m", max: "5m" }, 5 * 60_000);
+  job.trigger = { script: "return {fire:false}" };
 
-    applyJobResult(
-      makeState(),
-      job,
-      {
-        status: "ok",
-        startedAt: STARTED_AT,
-        endedAt: ENDED_AT,
-        nextCheck: { delayMs: 6 * 60 * 60_000, scheduledAtMs: ENDED_AT + 6 * 60 * 60_000 },
-      },
-      { deferredNotifications: [] },
-    );
-
-    expect(job.state.nextRunAtMs).toBe(ENDED_AT + 5 * 60_000);
-    expect(job.state.pacedNextRunAtMs).toBe(ENDED_AT + 5 * 60_000);
+  complete(job, {
+    nextCheck: { delayMs: 6 * 60 * 60_000, scheduledAtMs: ENDED_AT + 6 * 60 * 60_000 },
   });
 
-  it("keeps an exact managed Flow wake earlier than the paced check", () => {
-    const job = makePacedJob({ min: "5m", max: "5m" }, 5 * 60_000);
-    job.trigger = { script: "return {fire:false}" };
+  expect(job.state.nextRunAtMs).toBe(ENDED_AT + 5 * 60_000);
+  expect(job.state.pacedNextRunAtMs).toBe(ENDED_AT + 5 * 60_000);
+});
 
-    applyJobResult(
-      makeState(),
-      job,
-      {
-        status: "ok",
-        startedAt: STARTED_AT,
-        endedAt: ENDED_AT,
-        nextCheck: { delayMs: 2 * 60_000, scheduledAtMs: ENDED_AT + 2 * 60_000 },
-      },
-      { deferredNotifications: [] },
-    );
+it("keeps an exact managed Flow wake earlier than the paced check", () => {
+  const job = makePacedJob({ min: "5m", max: "5m" }, 5 * 60_000);
+  job.trigger = { script: "return {fire:false}" };
 
-    expect(job.state.nextRunAtMs).toBe(ENDED_AT + 2 * 60_000);
-    expect(job.state.pacedNextRunAtMs).toBe(ENDED_AT + 2 * 60_000);
+  complete(job, {
+    nextCheck: { delayMs: 2 * 60_000, scheduledAtMs: ENDED_AT + 2 * 60_000 },
   });
+
+  expect(job.state.nextRunAtMs).toBe(ENDED_AT + 2 * 60_000);
+  expect(job.state.pacedNextRunAtMs).toBe(ENDED_AT + 2 * 60_000);
+});

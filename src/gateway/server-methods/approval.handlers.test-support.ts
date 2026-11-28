@@ -79,14 +79,16 @@ export function createHandlers(
   });
 }
 
-export function createFixture(includeSystemAgent = false) {
+export function createDatabaseOptions(): OpenClawStateDatabaseOptions {
   const stateDir = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-approval-handler-")),
   );
   tempDirs.push(stateDir);
-  const databaseOptions: OpenClawStateDatabaseOptions = {
-    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-  };
+  return { env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } };
+}
+
+export function createFixture(includeSystemAgent = false) {
+  const databaseOptions = createDatabaseOptions();
   const managers = createManagers(databaseOptions);
   const handlers = createHandlers(managers, databaseOptions, {
     systemAgentApprovalManager: includeSystemAgent ? managers.systemAgent : undefined,
@@ -255,50 +257,4 @@ export async function cleanupApprovalHandlerFixtures(): Promise<void> {
     await closeOpenClawStateDatabaseByPathAsync(path.join(dir, "state.sqlite"));
     fs.rmSync(dir, { force: true, recursive: true });
   }
-}
-
-export function createHandlers(
-  managers: ReturnType<typeof createManagers>,
-  databaseOptions: OpenClawStateDatabaseOptions,
-  options: Omit<
-    Parameters<typeof createApprovalHandlers>[0],
-    "execApprovalManager" | "pluginApprovalManager" | "databaseOptions"
-  > = {},
-) {
-  return createApprovalHandlers({
-    execApprovalManager: managers.exec,
-    pluginApprovalManager: managers.plugin,
-    databaseOptions,
-    ...options,
-  });
-}
-
-export async function registerPlugin(
-  manager: ExecApprovalManager<PluginApprovalRequestPayload>,
-  params: {
-    id: string;
-    request?: Partial<PluginApprovalRequestPayload>;
-    reviewerDeviceIds?: string[];
-  },
-) {
-  const record = manager.create(
-    {
-      title: "Plugin permission",
-      description: "Allow one guarded plugin operation",
-      severity: "warning",
-      pluginId: "example-plugin",
-      toolName: "example-tool",
-      agentId: "main",
-      sessionKey: "agent:main:child",
-      ...params.request,
-    },
-    600_000,
-    params.id,
-  );
-  record.requestedByDeviceId = "requester-device";
-  record.requestedByClientId = "requester-client";
-  record.requestedByDeviceTokenAuth = true;
-  record.approvalReviewerDeviceIds = params.reviewerDeviceIds ?? ["reviewer"];
-  const decision = (await manager.register(record, 600_000)).decision;
-  return { record, decision };
 }

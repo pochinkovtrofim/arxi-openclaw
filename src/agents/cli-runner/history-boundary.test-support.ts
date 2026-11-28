@@ -102,7 +102,8 @@ export async function history(allowed: boolean, params: RunParams) {
     rawTranscriptReseedReason: allowed ? "missing-transcript" : "auth-unknown",
   });
   return buildCliSessionHistoryPrompt({
-    messages: reseedMessages,
+    // Day-memory reseeds are typed unknown[] by their producer; the renderer accepts them.
+    messages: reseedMessages as Parameters<typeof buildCliSessionHistoryPrompt>[0]["messages"],
     prompt: "current ask",
     maxHistoryChars: 8192,
   });

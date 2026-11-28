@@ -4,6 +4,8 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
+import { prepareSessionStoreCandidatesInWorker } from "../../config/sessions/session-transcript-worker-resources.js";
+import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -94,8 +96,23 @@ async function withIdleSession(
     };
     writeSessionEntry(database, sessionKey, { ...entry, ...storedEntry });
     await closeOpenClawAgentDatabaseByPathAsync(database.path);
+    const sourceTarget = captureSessionTranscriptTargetBinding({
+      agentId: "main",
+      sessionKey,
+      sessionId: entry.sessionId,
+      storePath: database.path,
+      env: state.env,
+    });
+    const { write } = await prepareSessionStoreCandidatesInWorker({
+      write: { storePath: sourceTarget.storePath },
+    });
+    if (!write) {
+      throw new Error("Cold-cache fixture source inventory is unavailable");
+    }
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const request = (): SessionMaintenanceRequest => ({
+      sourceTarget,
+      sourceIdentities: write.identities,
       // No deadline timer, so fake time can pass without expiring the run.
       prepared: {
         cfg,

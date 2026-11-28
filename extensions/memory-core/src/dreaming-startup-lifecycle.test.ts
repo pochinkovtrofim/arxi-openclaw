@@ -130,6 +130,13 @@ function createSharedCron() {
   const jobs: Awaited<ReturnType<Cron["list"]>> = [];
   const cron: Cron = {
     list: vi.fn(async () => structuredClone(jobs)),
+    getJob: (id) => jobs.find((entry) => entry.id === id),
+    async run() {
+      return { ok: true, ran: false };
+    },
+    async mutateTriggerState() {
+      throw new Error("trigger state is not used by dreaming");
+    },
     async add(input) {
       jobs.push({
         ...input,

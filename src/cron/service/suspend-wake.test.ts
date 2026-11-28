@@ -26,7 +26,7 @@ import {
 import { pauseScheduling, resumeScheduling, start, stop } from "./ops-lifecycle.js";
 import { getSuspendWakeSnapshot } from "./ops-read.js";
 import { createCronServiceState } from "./state.js";
-import { MIN_REFIRE_GAP_MS } from "./timer-execution-timeout.js";
+import { MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import { onTimer } from "./timer.test-support.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-suspend-wake" });

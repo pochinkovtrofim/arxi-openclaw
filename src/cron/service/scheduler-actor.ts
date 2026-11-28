@@ -44,7 +44,7 @@ import {
   noteLoadedCronStoreCommit,
   runPostPersistCronNotifications,
 } from "./store.js";
-import { MIN_REFIRE_GAP_MS } from "./timer-execution-timeout.js";
+import { MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 
 type ActorConnection = {
   assertCurrent: () => void;

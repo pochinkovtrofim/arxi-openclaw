@@ -300,7 +300,6 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
           parentContext: runtime.activeTrustedParentContext(evt, metadata),
           startTimeMs: evt.ts,
         }),
-        "run",
       );
       const parentSpanId = runtime.trustedTraceContext(evt, metadata)?.parentSpanId;
       if (parentSpanId && !runtime.activeTrustedSpans.has(parentSpanId)) {

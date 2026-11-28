@@ -10,32 +10,10 @@ import {
   streamMocks,
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
-import {
-  createCompactionHandlers,
-  createResourceLoader,
-} from "./agent-session-loop-resource-loader.test-support.js";
+import { createCompactionExtension } from "./agent-session-loop-resource-loader.test-support.js";
 import { SessionManager } from "./session-manager.js";
 
 registerAgentSessionLoopTestLifecycle();
-
-function createResultHandlers(summary: string) {
-  const handlers = createCompactionHandlers();
-  handlers.set("session_before_compact", [
-    async (event: unknown) => {
-      const preparation = (
-        event as { preparation: { firstKeptEntryId: string; tokensBefore: number } }
-      ).preparation;
-      return {
-        compaction: {
-          summary,
-          firstKeptEntryId: preparation.firstKeptEntryId,
-          tokensBefore: preparation.tokensBefore,
-        },
-      };
-    },
-  ]);
-  return handlers;
-}
 
 describe("cold prompt cache", () => {
   const runPrompt = async (params: {
@@ -70,9 +48,7 @@ describe("cold prompt cache", () => {
     const { session } = await createTestSession({
       sessionManager,
       settingsManager,
-      resourceLoader: createResourceLoader(
-        params.summaryFails ? new Map() : createResultHandlers("condensed history"),
-      ),
+      extension: params.summaryFails ? undefined : createCompactionExtension(),
     });
     const compactionEvents = collectCompactionEnds(session);
     await session.prompt("current question");

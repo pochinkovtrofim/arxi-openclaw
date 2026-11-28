@@ -229,7 +229,6 @@ export async function applyMediaUnderstanding(params: {
       params.processingMode === "audio-only"
         ? { blocks: [], images: [], localPathSelfServeUpgrades: [] }
         : await extractFileContext({
-            signal: params.signal,
             attachments,
             cache,
             cfg,
@@ -239,7 +238,10 @@ export async function applyMediaUnderstanding(params: {
             // Placement is the caller's fact. Absent an authoritative host-readable
             // placement, suppress — a wrong path is worse than the plain marker (#122411).
             selfServePathsEnabled: params.selfServeLocalPaths === true,
-            signal: params.execution?.signal,
+            signal:
+              params.signal && params.execution?.signal
+                ? AbortSignal.any([params.signal, params.execution.signal])
+                : (params.signal ?? params.execution?.signal),
             assertCurrent: params.execution
               ? () => assertMediaExecutionCurrent(params.execution)
               : undefined,

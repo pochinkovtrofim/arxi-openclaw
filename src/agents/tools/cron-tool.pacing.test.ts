@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
-import { consumeCronNextCheckProposal } from "../../infra/agent-run-cron-proposals.js";
+import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
@@ -25,10 +25,7 @@ afterEach(() => {
 });
 
 function createScopedTool(jobId = JOB_ID) {
-  return createCronTool(
-    { selfRemoveOnlyJobId: jobId, runId: RUN_ID },
-    { callGatewayTool: vi.fn() },
-  );
+  return createCronTool({ selfRemoveOnlyJobId: jobId, runId: RUN_ID });
 }
 
 function registerRun(pacingEnabled: boolean) {
@@ -36,7 +33,7 @@ function registerRun(pacingEnabled: boolean) {
     RUN_ID,
     {
       sessionKey: `agent:main:cron:${JOB_ID}`,
-      cronRunsByJobId: new Map([[JOB_ID, { nextCheckEnabled: pacingEnabled, pacingEnabled }]]),
+      cronRunsByJobId: new Map([[JOB_ID, { nextCheckEnabled: pacingEnabled, pacingEnabled, assertCurrent: () => {} }]]),
     },
     { trackOwner: true, ownsContext: true },
   );
@@ -52,7 +49,7 @@ describe("cron next_check action", () => {
     });
 
     expect(result.details).toEqual({ ok: true, delayMs: 90 * 60_000 });
-    expect(consumeCronNextCheckProposal(RUN_ID, JOB_ID)).toEqual({ delayMs: 90 * 60_000 });
+    expect(consumeCronNextCheckProposal(RUN_ID, JOB_ID)).toBe(90 * 60_000);
     expect(consumeCronNextCheckProposal(RUN_ID, JOB_ID)).toBeUndefined();
   });
 
@@ -66,7 +63,7 @@ describe("cron next_check action", () => {
     });
 
     expect(result.details).toEqual({ ok: true, delayMs: 45 * 60_000 });
-    expect(consumeCronNextCheckProposal(RUN_ID, JOB_ID)).toEqual({ delayMs: 45 * 60_000 });
+    expect(consumeCronNextCheckProposal(RUN_ID, JOB_ID)).toBe(45 * 60_000);
     expect(consumeCronNextCheckProposal(RUN_ID, JOB_ID)).toBeUndefined();
   });
 
@@ -91,7 +88,7 @@ describe("cron next_check action", () => {
   });
 
   it("rejects next_check outside a current cron run", async () => {
-    const tool = createCronTool(undefined, { callGatewayTool: vi.fn() });
+    const tool = createCronTool();
 
     await expect(
       tool.execute("call-next-check-unscoped", { action: "next_check", in: "15m" }),
@@ -106,14 +103,16 @@ describe("cron next_check action", () => {
     });
 
     claimAgentRunContext(RUN_ID, {
-      cronRunsByJobId: new Map([["next-job", { nextCheckEnabled: true, pacingEnabled: true }]]),
+      cronRunsByJobId: new Map([
+        ["next-job", { nextCheckEnabled: true, pacingEnabled: true, assertCurrent: () => {} }],
+      ]),
     });
     await createScopedTool("next-job").execute("call-next-check-next-job", {
       action: "next_check",
       in: "30m",
     });
 
-    expect(consumeCronNextCheckProposal(RUN_ID, JOB_ID)).toEqual({ delayMs: 15 * 60_000 });
-    expect(consumeCronNextCheckProposal(RUN_ID, "next-job")).toEqual({ delayMs: 30 * 60_000 });
+    expect(consumeCronNextCheckProposal(RUN_ID, JOB_ID)).toBe(15 * 60_000);
+    expect(consumeCronNextCheckProposal(RUN_ID, "next-job")).toBe(30 * 60_000);
   });
 });

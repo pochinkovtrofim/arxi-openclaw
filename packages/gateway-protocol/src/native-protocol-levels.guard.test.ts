@@ -24,6 +24,10 @@ async function assertPatterns(file: string, patterns: RegExp[]) {
   }
 }
 
+function assertPattern(content: string, file: string, pattern: RegExp, message: string) {
+  expect(content, `${file}: ${message}`).toMatch(pattern);
+}
+
 function stringLiteralUnionValues(schema: unknown): string[] | undefined {
   if (!IsUnion(schema) || schema.anyOf.length === 0 || !schema.anyOf.every(IsLiteralString)) {
     return undefined;

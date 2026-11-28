@@ -18,7 +18,6 @@ import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import type { resolveCronListSnapshotRows } from "../list-snapshot-revision.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
 import { toPublicCronJob } from "../public-job.js";
-import type { CronRuntimeAuthority } from "../runtime-authority.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import type {
   CronScheduledMcpToolBinding,

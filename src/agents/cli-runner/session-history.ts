@@ -763,7 +763,9 @@ export async function loadCliSessionPromptContext(
   );
   if (dayMemory) {
     return {
-      reseedMessages: dayMemory,
+      // Day-memory seeds carry their own roles; buildCliSessionHistoryPrompt hands them to
+      // renderCliDayMemoryHistory before the typed reseed path reads any message.
+      reseedMessages: dayMemory as CliSessionReseedMessage[],
       durableContext,
       resumeContext,
       transcriptCursor,

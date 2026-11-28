@@ -37,6 +37,7 @@ import {
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
 import { buildStalledTurnRecoveryRun, STALLED_TURN_GUIDANCE } from "./stalled-turn-recovery.js";
+import type { createReplyPreflightStages } from "./reply-preflight-stages.js";
 
 export function prependCompactionNotices(
   result: ReplyPayload | ReplyPayload[] | undefined,
@@ -135,6 +136,7 @@ type ExecutePreparedReplyAgentRunInput = Omit<
     getActiveSessionEntry: () => SessionEntry | undefined;
     onCompactionNoticePayload: (payload: ReplyPayload) => void;
     preflightCompactionApplied: boolean;
+    preflightStages?: ReturnType<typeof createReplyPreflightStages>;
     recoveryMemoryFlushAttempted?: boolean;
     setRunFollowupTurn: (runner: FinalizeReplyAgentRunInput["runFollowupTurn"]) => void;
     shouldEmitToolOutput: () => boolean;
@@ -303,8 +305,9 @@ async function executePreparedReplyAgentRunWithCompletion(
         return hookResult;
       },
     },
-    () =>
-      withCurrentUserTurnInput(followupRun.userTurnTranscriptRecorder, () =>
+    () => {
+      context.preflightStages?.mark("run_admission");
+      return withCurrentUserTurnInput(followupRun.userTurnTranscriptRecorder, () =>
         traceAgentPhase("reply.run_agent_turn", () =>
           runWithGoalReturn(() =>
             executeAgentTurn({
@@ -315,7 +318,8 @@ async function executePreparedReplyAgentRunWithCompletion(
             }),
           ),
         ),
-      ),
+      );
+    },
   );
   const operationSuperseded = isReplyOperationSuperseded(replyOperation);
   recordReplyOperationAgentTurn(

@@ -16,6 +16,7 @@ import {
   type TerminalizePendingDeliveryQueueEntryParams,
   type TerminalizePendingDeliveryQueueEntryResult,
 } from "./delivery-queue-sqlite.kernel.js";
+import type { DeliveryQueueReadMode } from "./delivery-queue-sqlite-bound.js";
 import type { DeliveryQueueEntryState } from "./delivery-queue-sqlite.types.js";
 import {
   captureDeliveryQueueStateContext,
@@ -61,8 +62,10 @@ export async function inspectDeliveryQueueReceipt(
 export function loadDeliveryQueueEntries(
   queueName: string,
   stateDir?: string,
+  mode: DeliveryQueueReadMode = "pending",
+  context?: DeliveryQueueStateContext,
 ): DeliveryQueueEntryState[] {
-  return loadDeliveryQueueEntriesInDatabase(openStateDatabase(stateDir), queueName);
+  return loadDeliveryQueueEntriesInDatabase(openStateDatabase(stateDir, context), queueName, mode);
 }
 
 /** Count dead-lettered entries per queue namespace for coarse health reporting. */

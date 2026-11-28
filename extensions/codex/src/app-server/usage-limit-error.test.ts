@@ -14,11 +14,14 @@ const exhausted = {
 
 describe("CodexUsageLimitPromptError identity", () => {
   it("names the subscription limit and carries the reset time", () => {
-    const error = resolveCodexPromptError({
-      message: "You've hit your usage limit.",
-      codexErrorInfo: "usageLimitExceeded",
-      rateLimits: exhausted,
-    });
+    const error = resolveCodexPromptError(
+      {
+        message: "You've hit your usage limit.",
+        codexErrorInfo: "usageLimitExceeded",
+        rateLimits: exhausted,
+      },
+      { model: "gpt-5.4" },
+    );
     expect(error).toBeInstanceOf(CodexUsageLimitPromptError);
     expect(error).toMatchObject({
       name: "CodexUsageLimitPromptError",
@@ -29,10 +32,13 @@ describe("CodexUsageLimitPromptError identity", () => {
   });
 
   it("stays a named limit when the reset is unknown", () => {
-    const error = resolveCodexPromptError({
-      message: "You've hit your usage limit.",
-      codexErrorInfo: "usageLimitExceeded",
-    }) as CodexUsageLimitPromptError;
+    const error = resolveCodexPromptError(
+      {
+        message: "You've hit your usage limit.",
+        codexErrorInfo: "usageLimitExceeded",
+      },
+      { model: "gpt-5.4" },
+    ) as CodexUsageLimitPromptError;
     expect(error.code).toBe("subscription_limit");
     expect(error.resetAtMs).toBeUndefined();
   });

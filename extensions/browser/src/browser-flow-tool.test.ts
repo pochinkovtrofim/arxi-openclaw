@@ -32,6 +32,11 @@ describe("browser_flow tool", () => {
     const browser = createBrowserToolSchema(resolveBrowserToolCapabilities());
     expect(JSON.stringify(browser.properties.action)).not.toContain("flow_");
     expect(browser.properties).not.toHaveProperty("flow");
-    expect(BrowserFlowToolSchema.properties.op.enum).toEqual(["save", "run", "list", "delete"]);
+    expect((BrowserFlowToolSchema.properties.op as { enum?: string[] }).enum).toEqual([
+      "save",
+      "run",
+      "list",
+      "delete",
+    ]);
   });
 });

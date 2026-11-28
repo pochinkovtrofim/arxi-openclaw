@@ -147,13 +147,15 @@ export async function runTalkNodePermissionParity({
   const marker = path.join(workspace, "node-parity-effects");
   // Root can write every path, so the approval binding would call the installed
   // /usr/bin/touch mutable; this suite is about approval cancellation, not binding.
-  const originalMutable = mutableFilePolicy.pathLooksMutableForShellPayloadSync;
+  const originalMutable = mutableFilePolicy.pathLooksMutableForShellPayload;
   const installedBinary = await fs.realpath("/usr/bin/touch");
   const stableInstalledBinary =
     process.getuid?.() === 0
       ? vi
-          .spyOn(mutableFilePolicy, "pathLooksMutableForShellPayloadSync")
-          .mockImplementation((target) => target !== installedBinary && originalMutable(target))
+          .spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload")
+          .mockImplementation(
+            async (target) => target !== installedBinary && (await originalMutable(target)),
+          )
       : null;
   let requested = createDeferred<Record<string, unknown>>();
   let approvalEvents = 0;

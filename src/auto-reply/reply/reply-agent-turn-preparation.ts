@@ -38,6 +38,7 @@ import type { ReplyPayload } from "../types.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
 import { runMemoryFlushIfNeeded, runSessionCompactionIfNeeded } from "./agent-runner-memory.js";
+import { createReplyPreflightStages } from "./reply-preflight-stages.js";
 import { resolveQueuedReplyExecutionConfig } from "./agent-runner-utils.js";
 import {
   shouldNotifyUserAboutCompaction,
@@ -93,6 +94,8 @@ export type AdmittedFollowupTurn = {
   sessionStore?: Record<string, SessionEntry>;
   sendPolicy: "allow" | "deny";
   preflightCompactionApplied: boolean;
+  /** Content-free work-trace timing from the admitted turn to its agent run. */
+  preflightStages?: ReturnType<typeof createReplyPreflightStages>;
   memoryFlushAttempted?: boolean;
   preflightFailurePayload?: ReplyPayload;
   preflightError?: Error;
@@ -533,6 +536,12 @@ export async function prepareReplyAgentTurn<TConfigured>(
         // Check before maintenance can invoke a model for the queued request.
         await prepareChildSessionPublication(turn.queued.run);
         await params.signalRunStart?.();
+        const preflightStages = createReplyPreflightStages({
+          startedAt: operation.startedAtMs,
+          sessionKey: replySessionKey,
+        });
+        turn.preflightStages = preflightStages;
+        preflightStages.mark("prepare");
         const resolvedVerboseLevel =
           normalizeVerboseLevel(
             turn.queued.run.verboseLevelOverride ??
@@ -570,14 +579,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
               // checkpoint result. A queued source must not bypass this memory write.
               beforeCompaction: async (entry) => {
                 await admitReplyMaintenance(turn, replySessionKey, assertAdmissionCurrent);
-                const flushed = await tracePhase("reply.memory_flush", () =>
-                  runMemoryFlushIfNeeded({
-                    ...preparation,
-                    preflightAdmission,
-                    replyOperation: operation,
-                    abortSignal: operation.abortSignal,
-                    sessionEntry: entry,
-                  }),
+                const flushed = await preflightStages.memoryFlush(() =>
+                  tracePhase("reply.memory_flush", () =>
+                    runMemoryFlushIfNeeded({
+                      ...preparation,
+                      preflightAdmission,
+                      replyOperation: operation,
+                      abortSignal: operation.abortSignal,
+                      sessionEntry: entry,
+                    }),
+                  ),
                 );
                 turn.memoryFlushAttempted ||= flushed.outcome !== "skipped";
                 session.publish(flushed.sessionEntry);
@@ -587,7 +598,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
                 }
                 return flushed.sessionEntry;
               },
-              onCompactionStart: () => operation.setPhase("preflight_compacting"),
+              onCompactionStart: () => {
+                preflightStages.compactionStarted();
+                operation.setPhase("preflight_compacting");
+              },
               onSessionIdChanged: (sessionId) => operation.updateSessionId(sessionId),
             }),
           );
@@ -614,6 +628,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           }
           throw error;
         }
+        preflightStages.preflightDone();
         if (activeEntry) {
           session.publish(activeEntry);
           activeEntry = session.current() ?? activeEntry;
