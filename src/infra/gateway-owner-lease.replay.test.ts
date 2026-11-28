@@ -188,7 +188,7 @@ describe("Gateway owner lease", () => {
       if (!reclaimed) {
         await expect(acquiring).rejects.toMatchObject({
           cause: expect.objectContaining({
-            message: expect.stringContaining("owner heartbeat is fresh"),
+            message: expect.stringContaining("cannot verify Gateway ownership"),
           }),
         });
         expect(readGatewayOwnerLease({ env })?.owner).toBe("previous-generation");
@@ -231,7 +231,7 @@ describe("Gateway owner lease", () => {
     await closeOpenClawStateDatabaseAsync();
     const copy = vi.spyOn(snapshotSource, "prepareSqliteReadOnlyLocationSync");
     await expect(owner.assertStopped({ reclaimReplayedSelf: true })).rejects.toThrow(
-      "owner heartbeat is fresh",
+      "cannot verify Gateway ownership",
     );
     expect(copy).not.toHaveBeenCalled();
   });
@@ -246,7 +246,7 @@ describe("Gateway owner lease", () => {
     expect(readGatewayOwnerLease({ env })).toMatchObject({ state: "unknown", expired: false });
     expect(() => owner.acquire()).toThrow(
       previous.label === "foreign host"
-        ? "owner heartbeat is fresh"
+        ? "cannot verify Gateway ownership"
         : "Another Gateway owner lease is still active",
     );
     expect(readGatewayOwnerLease({ env })?.owner).toBe("previous-generation");

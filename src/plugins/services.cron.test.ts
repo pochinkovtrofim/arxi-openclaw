@@ -281,7 +281,9 @@ it("retains core validation for system-owned cron jobs", async () => {
       expectedRevision: 0,
       value: { revision: 1 },
     }),
-  ).rejects.toThrow("system-owned monitor jobs cannot be edited by cron clients");
+    // The fork binds trigger-state mutation to the declaring plugin first, so a system-owned
+    // job another owner declared is refused as not this plugin's.
+  ).rejects.toThrow("Cron trigger state mutation is not owned by this plugin");
   expect(cron.getJob(job.id)?.state.triggerState).toBeUndefined();
 });
 
