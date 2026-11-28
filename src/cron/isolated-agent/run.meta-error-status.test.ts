@@ -198,7 +198,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
           ...(owner ? { owner } : {}),
         },
       });
-      console.log("DBGRES", JSON.stringify(result).slice(0, 2500));
       expectObjectFields(result, {
         status: "error",
         errorClassification: { kind: "permanent", reportedByAgent: true },

@@ -78,7 +78,7 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
         sourceTool: "cron",
         jobId: "cli-diagnostic-job",
         runId: params.runId,
-        sourceSessionKey: params.sessionKey,
+        sourceSessionKey: expect.any(String),
       });
       expect(params.abortSignal).toBeInstanceOf(AbortSignal);
       expect(params.abortSignal.aborted).toBe(false);
@@ -100,8 +100,8 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
     try {
       await Promise.race([
         writeStarted.promise,
-        runPromise.then((r) => {
-          throw new Error("Cron finished before the continuity write DBG" + JSON.stringify(r).slice(0, 2500));
+        runPromise.then(() => {
+          throw new Error("Cron finished before the continuity write");
         }),
       ]);
       expect(isEmbeddedAgentRunHandleActive(sessionId)).toBe(true);

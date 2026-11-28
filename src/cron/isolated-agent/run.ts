@@ -535,7 +535,9 @@ async function runCronIsolatedAgentTurnInTrace(
               if (finalized.status === "error") {
                 outcome = "error";
                 outcomeError = finalized.error;
-                finalized.errorClassification =
+                // The agent's own AUTOMATION_FAILED report (permanent, reportedByAgent) is
+                // already settled by finalize and must not be reclassified from the terminal.
+                finalized.errorClassification ??=
                   resolveCronAgentErrorClassification(terminalOutcome);
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
