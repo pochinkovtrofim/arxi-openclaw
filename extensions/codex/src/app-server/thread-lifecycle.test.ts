@@ -533,6 +533,8 @@ describe("Codex app-server native code mode config", () => {
     const instructions = buildDeveloperInstructions({
       provider: "codex",
       modelId: "gpt-5.6-luna",
+      // The base prompt owns this policy except when the developer carrier holds it.
+      promptMode: "none",
       disableTools: true,
       disableMessageTool: true,
     } as EmbeddedRunAttemptParams);
