@@ -1053,9 +1053,15 @@ describe("CLI message authority integration", () => {
     const target = `channel:${channels.discord.current}`;
     // The first send's route commit starts SQLite carriers from TypeScript source (about 1 s of
     // CPU, several under load). Pay it here so the drain grace below measures only the held send.
-    expectSuccess(
-      await turn.call({ action: "send", channel: "discord", target, message: "Warm the route." }),
-    );
+    // A Gateway send returns its delivery result, not the direct tool's `ok` envelope.
+    const warm = await turn.call({
+      action: "send",
+      channel: "discord",
+      target,
+      message: "Warm the route.",
+    });
+    expect(warm.error).toBeUndefined();
+    expect(warm.result?.isError, JSON.stringify(warm)).toBe(false);
     requests.length = 0;
     const heldSend = holdProviderRequest("POST");
     const context = buildPreparedCliRunContext({
