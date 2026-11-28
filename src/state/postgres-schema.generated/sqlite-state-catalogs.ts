@@ -1388,6 +1388,20 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [114],
     [],
   ],
+  // state-indexed-task_flow_history_streams
+  "48fdeb5f8bf0f3cf50c1dd7b70876e0a2d833cf5b58f4cd8c242f4c51d2b3ae4": [
+    "state-indexed-task_flow_history_streams",
+    "9f19f68d85ef6c386ac8e9e2d1b180c50307650788b9cc6436253cddf8d110b2",
+    [105, 106, 107],
+    [],
+  ],
+  // state-indexed-task_flow_automation_obligations
+  "35960dbf1ded58fc775e7490422a024df3015482394e69c55b04cf9f5c419bb0": [
+    "state-indexed-task_flow_automation_obligations",
+    "8f7eabe71bc876d5d612f7865541c3ae86fa63196a6ccb510ab1c8b36712f78c",
+    [104],
+    [],
+  ],
   // state-existing-state_leases
   d40fd26bedb861443248d33289dc8d89a1750f3631730dfde2ae285f2c7988ca: [
     "state-existing-state_leases",
