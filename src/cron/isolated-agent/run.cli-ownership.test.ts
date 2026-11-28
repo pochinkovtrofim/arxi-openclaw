@@ -18,6 +18,7 @@ const sessionId = "cron-cli-diagnostic-session";
 function makeCliOwnershipParams() {
   return makeIsolatedAgentParamsFixture({
     job: makeIsolatedAgentJobFixture({
+      id: "cli-diagnostic-job",
       sessionTarget: "session:existing-cron-session",
       payload: { kind: "agentTurn", message: "summarize", model: "test-cli/test-model" },
     }),
@@ -73,13 +74,12 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
     harness.runCliAgentMock.mockImplementationOnce(async (params) => {
       expect(params.diagnosticOwner).toMatchObject({ sessionId, generation: expect.anything() });
       // Native cron provenance reaches the executing CLI agent.
-      console.log("DBGPROV", JSON.stringify({ p: params.inputProvenance, runId: params.runId, sk: params.sessionKey }));
       expect(params.inputProvenance).toMatchObject({
         kind: "internal_system",
         sourceTool: "cron",
         jobId: "cli-diagnostic-job",
         runId: params.runId,
-        sourceSessionKey: expect.any(String),
+        sourceSessionKey: params.sessionKey,
       });
       expect(params.abortSignal).toBeInstanceOf(AbortSignal);
       expect(params.abortSignal.aborted).toBe(false);

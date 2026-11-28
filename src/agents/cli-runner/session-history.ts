@@ -292,6 +292,7 @@ function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): Se
 async function loadCliSessionEntries(
   { sessionManager, sessionTarget, abortSignal }: CliSessionHistoryParams,
   keepFromEntryId?: string,
+  fromLatestBoundary = true,
 ): Promise<SessionEntry[]> {
   abortSignal?.throwIfAborted();
   if (sessionManager) {
@@ -321,7 +322,7 @@ async function loadCliSessionEntries(
             maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
             maxEvents: MAX_CLI_SESSION_HISTORY_EVENTS,
             // A reset closes every look-back here; rows before it only cost reading.
-            fromLatestBoundary: true,
+            fromLatestBoundary,
             // The resume note looks back only to this entry, so older summarized rows may go too.
             ...(keepFromEntryId ? { keepFromEntryId } : {}),
             onTruncated: () =>
@@ -660,7 +661,12 @@ export async function loadCliSessionPromptContext(
     !contentBlocked && cursor?.entryId && cursor.localSessionId === params.sessionId
       ? cursor.entryId
       : undefined;
-  const entries = await loadCliSessionEntries(params, keepFromEntryId);
+  // A resumed session's gap note counts from its last reply, which can sit before the reset.
+  const entries = await loadCliSessionEntries(
+    params,
+    keepFromEntryId,
+    !(contentBlocked && params.nativeSessionId),
+  );
   params.markStage?.("session-entries-load");
   assertActive?.();
   const replies = classifyCliReplies(entries, params.provider);

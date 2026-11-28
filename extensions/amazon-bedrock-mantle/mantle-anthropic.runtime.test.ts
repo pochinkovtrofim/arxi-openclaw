@@ -93,11 +93,8 @@ describe("createMantleAnthropicStreamFn", () => {
       expect(JSON.stringify(request)).not.toContain("OPENCLAW_CACHE_BOUNDARY");
       expect(request.system).toEqual([
         { type: "text", text: "Stable", cache_control: { type: "ephemeral", ttl: "1h" } },
-        {
-          type: "text",
-          text: `\n${suffix}`,
-          cache_control: { type: "ephemeral", ttl: "1h" },
-        },
+        // Upstream marks the session-shared blocks; the per-request suffix stays unmarked.
+        { type: "text", text: `\n${suffix}` },
       ]);
       expect((request.system as Array<{ text: string }>).map((block) => block.text).join("")).toBe(
         `Stable\n${suffix}`,

@@ -28,7 +28,10 @@ describe("browser tool schema", () => {
         actKinds: [...variant.actKinds],
       });
       expect(schema).toBe(schemas[index]);
-      expect(schema.properties.action).toMatchObject({ enum: variant.actions });
+      // Saved flows run through browser_flow; the provider schema hides their actions.
+      expect(schema.properties.action).toMatchObject({
+        enum: variant.actions.filter((action) => !action.startsWith("flow_")),
+      });
       expect(schema.properties.request.properties.kind).toMatchObject({ enum: variant.actKinds });
     }
   });
