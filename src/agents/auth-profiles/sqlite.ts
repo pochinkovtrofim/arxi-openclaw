@@ -213,7 +213,18 @@ export function resolveAuthProfileDatabaseOwnerId(agentDir: string): string {
 
 export async function resolveAuthProfileDatabaseOwnerIdAsync(agentDir: string): Promise<string> {
   const directory = path.dirname(resolveAuthProfileDatabasePath(agentDir));
-  return (await resolveRegisteredAgentIdForDirAsync(directory)) ?? inferAgentIdFromDir(directory);
+  // Same ownership as resolveAuthProfileDatabaseOptions: the relocated shared-main
+  // directory belongs to the implicit main agent, not to a custom-* id.
+  if (process.env.ARXI_AUTH_AGENT_DIR?.trim()) {
+    return LEGACY_IMPLICIT_AGENT_ID;
+  }
+  const registered = await resolveRegisteredAgentIdForDirAsync(directory);
+  if (registered) {
+    return registered;
+  }
+  return path.resolve(resolveSharedMainAuthAgentDir()) === path.resolve(directory)
+    ? LEGACY_IMPLICIT_AGENT_ID
+    : inferAgentIdFromDir(directory);
 }
 
 /** Resolves the SQLite database and sidecar paths used by auth profiles. */
