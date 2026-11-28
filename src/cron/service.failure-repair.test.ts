@@ -392,7 +392,10 @@ describe("CronService failure repair", () => {
           expect(request).toMatchObject({ jobId: job.id, sessionKey: ownerSessionKey });
           expect(request?.message).toContain("one-time automation");
           expect(request?.message).toContain("will not run again (now disabled)");
-          expect(request?.message).toContain(`session:${ownerSessionKey}`);
+          // The repair turn already runs in the owner conversation, so the brief no longer
+          // hands it a session target to schedule a continuation into.
+          expect(request?.message).toContain("the failed automation stays disabled");
+          expect(request?.message).not.toContain(`session:${ownerSessionKey}`);
           expect(request?.message).toMatch(/<untrusted-text[^>]*>[\s\S]*await automations/u);
           expect(request?.message).toMatch(/<untrusted-text[^>]*>[\s\S]*wake is invalid_input/u);
           expect(request?.message).not.toContain("Transient (provider outage");

@@ -7,8 +7,16 @@ import type { CronStoredJob } from "../types.js";
 // A declared job (`declarationKey`, every Ro background job) owns its named session and runs
 // detached there instead of in the session's turn queue: fresh-context sessions, held runs and
 // conversation-owned failure reports live only on the detached path.
+// PR automation declarations (`session-pr:`) are upstream's, and their runs continue the bound
+// session itself, so they keep the session route.
+const PR_AUTOMATION_DECLARATION_PREFIX = "session-pr:";
+
 function runsDetachedInNamedSession(job: CronStoredJob): boolean {
-  return job.sessionTarget.startsWith("session:") && Boolean(job.declarationKey);
+  return (
+    job.sessionTarget.startsWith("session:") &&
+    Boolean(job.declarationKey) &&
+    !job.declarationKey?.startsWith(PR_AUTOMATION_DECLARATION_PREFIX)
+  );
 }
 
 /** Whether an occurrence prepares its target session's pending automation notices. */
