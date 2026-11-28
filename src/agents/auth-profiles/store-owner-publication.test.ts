@@ -549,7 +549,9 @@ describe("auth publication owner receipts", () => {
         OPENCLAW_AGENT_DIR: sharedDir,
       },
     }));
-    writePersistedAuthProfileStoreRaw(store("original"), sharedDir);
+    // The relocated shared-main directory is owned by main under the env that relocates
+    // it, so the seed addresses it the way every root does.
+    withEnv(roots[0]!.env, () => writePersistedAuthProfileStoreRaw(store("original"), sharedDir));
     for (const root of roots) {
       withEnv(root.env, () => setSnapshot(readStore(root.agentDir), root.agentDir));
     }

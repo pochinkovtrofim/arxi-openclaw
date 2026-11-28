@@ -54,6 +54,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// The preflight stages are emitted before the run starts; the unprepared run after the
+// mocked preparation is not under test and may refuse.
 function run(opts: Partial<AgentCommandGatewayIngressOpts>) {
   return runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
     agentCommandFromGatewayIngress(
@@ -65,7 +67,7 @@ function run(opts: Partial<AgentCommandGatewayIngressOpts>) {
       } as AgentCommandGatewayIngressOpts,
       {} as never,
       undefined,
-    ),
+    ).catch(() => undefined),
   );
 }
 

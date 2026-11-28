@@ -103,7 +103,8 @@ it("bounds nested exec yield by the shared remaining deadline", async () => {
 });
 
 it("calls the core shell as `shell`, with `exec` kept as a hidden alias", async () => {
-  const shell = tool("exec", async (_id, input) => jsonResult(input));
+  const shell = fakeTool("exec", "Run shell");
+  shell.execute = vi.fn(async (_id, input) => jsonResult(input));
   shell.parameters = execSchema;
   expectCompleted(
     await bridge([shell])(`return [

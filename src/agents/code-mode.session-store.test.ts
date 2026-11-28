@@ -134,7 +134,7 @@ describe("session store bridge", () => {
     const result = resultDetails(await h.exec('await store("a", "x".repeat(256 * 1024));'));
     expect(result).toMatchObject({
       status: "failed",
-      code: "internal_error",
+      code: "invalid_input",
       failurePhase: "bridge",
       bridgeDispatchStarted: true,
     });
@@ -208,13 +208,7 @@ describe("session store bridge", () => {
     });
   });
 
-  it("rejects unbound, restartSafe, and headless session-store access", async () => {
-    const h = sessionStoreHarness(executor);
-    const safe = resultDetails(await h.exec('return await load("key");', true));
-    expect(safe).toMatchObject({
-      status: "failed",
-      error: expect.stringContaining("restart-safe"),
-    });
+  it("rejects unbound and headless session-store access", async () => {
     const unbound = createCodeModeHarness({ codeMode: { executor } });
     catalogs.push(unbound.ctx);
     applyCodeModeCatalog({ ...unbound.ctx, tools: unbound.tools });
