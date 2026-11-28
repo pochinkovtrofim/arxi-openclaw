@@ -290,7 +290,8 @@ describe("prompt cache observability", () => {
     expect(complete(2_000)?.changes).toEqual([
       {
         code: "systemPromptSuffix",
-        detail: "system prompt suffix digest changed (sections: Temporal Context)",
+        detail:
+          "system prompt suffix digest changed (sections: Temporal Context); facts: Temporal Context.line[1] changed",
       },
     ]);
   });
