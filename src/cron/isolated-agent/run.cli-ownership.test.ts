@@ -100,8 +100,8 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
     try {
       await Promise.race([
         writeStarted.promise,
-        runPromise.then(() => {
-          throw new Error("Cron finished before the continuity write");
+        runPromise.then((r) => {
+          throw new Error("Cron finished before the continuity write DBG" + JSON.stringify(r).slice(0, 2500));
         }),
       ]);
       expect(isEmbeddedAgentRunHandleActive(sessionId)).toBe(true);
