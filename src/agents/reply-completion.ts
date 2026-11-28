@@ -142,7 +142,14 @@ export function resolveCommandReplyExpectation(params: {
   if (policy === "allow") {
     return "optional";
   }
-  return params.opts.inputProvenance?.kind === "inter_session" ? "required" : undefined;
+  if (params.opts.inputProvenance?.kind === "inter_session") {
+    return "required";
+  }
+  // Fresh routing names this turn's chat; the runtime only sees the session key, which can
+  // still name an earlier group, so an external user's turn here is decided now.
+  return params.runContext?.chatType && provenance?.kind === "external_user"
+    ? "required"
+    : undefined;
 }
 
 /** Returns true when a lifecycle turn must not redefine session-stable reply policy. */
