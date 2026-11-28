@@ -1,12 +1,13 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resetConfigRuntimeState } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionStores from "../config/sessions.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import * as targets from "../config/sessions/targets-runtime.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -24,6 +25,11 @@ import { startCronMaintenance, stopCronMaintenance } from "./maintenance.js";
 import { saveCronStore } from "./store.js";
 import { makeCronReceiptJob } from "./store/run-receipt-store.test-support.js";
 
+// Retention defers while the process is near its memory limit; a capped test container must not
+// decide whether these cases run their sweeps.
+beforeEach(() => {
+  vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
+});
 afterEach(() => {
   vi.restoreAllMocks();
   resetConfigRuntimeState();

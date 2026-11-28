@@ -1,5 +1,5 @@
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader, resetConfigRuntimeState } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
@@ -26,6 +26,15 @@ import {
 } from "./store/run-receipt-store.test-support.js";
 
 const DAY = 24 * 60 * 60_000;
+
+// Retention defers while the process is near its memory limit; a capped test container must not
+// decide whether these cases run their sweeps.
+beforeEach(() => {
+  vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function insertHistory(id: string, status = "running", at = 1, runtime = "cron") {
   runOpenClawStateWriteTransaction(({ db }) => {

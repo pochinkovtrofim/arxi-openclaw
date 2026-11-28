@@ -34,6 +34,11 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 
+// mock-isolation: A memory-capped test container must not defer the retention sweeps under test.
+vi.mock("../infra/host-memory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/host-memory.js")>()),
+  isConstrainedProcessLowOnMemory: () => false,
+}));
 // mock-isolation: Exercise the real startup and scheduler lifetimes without SQLite workers.
 vi.mock("../state/openclaw-state-worker-context.js", () => ({
   captureOpenClawStateWorkerContext: () => ({ admission: { assertCurrent() {} } }),
