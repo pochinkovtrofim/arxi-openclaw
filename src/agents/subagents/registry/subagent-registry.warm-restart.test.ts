@@ -72,11 +72,13 @@ describe("subagent registry after an in-place Gateway restart", () => {
       runId,
       childSessionKey,
       generation: 1,
-      createdAt: now - 60_000,
-      startedAt: now - 55_000,
+      // Created after this process started, as a child is after a warm wake: only its
+      // retired lifecycle, not the process start, marks it interrupted.
+      createdAt: now,
+      startedAt: now,
       execution: {
         status: "running",
-        startedAt: now - 55_000,
+        startedAt: now,
         lifecycleGeneration: getAgentEventLifecycleGeneration(),
       },
     });
