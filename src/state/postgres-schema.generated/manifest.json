@@ -513,6 +513,54 @@
       "file": "fragment-worker_session_placement_moves.postgres.sql"
     },
     {
+      "id": "task_flow_history_streams",
+      "tables": [
+        "task_flow_history_streams"
+      ],
+      "indexes": [
+        "idx_task_flow_history_streams_owner"
+      ],
+      "dependencies": [],
+      "activation": "version-additive",
+      "file": "fragment-task_flow_history_streams.postgres.sql"
+    },
+    {
+      "id": "task_flow_history_events",
+      "tables": [
+        "task_flow_history_events"
+      ],
+      "indexes": [
+        "idx_task_flow_history_events_retention"
+      ],
+      "dependencies": [],
+      "activation": "version-additive",
+      "file": "fragment-task_flow_history_events.postgres.sql"
+    },
+    {
+      "id": "task_flow_history_archives",
+      "tables": [
+        "task_flow_history_archives"
+      ],
+      "indexes": [
+        "idx_task_flow_history_archives_owner"
+      ],
+      "dependencies": [],
+      "activation": "version-additive",
+      "file": "fragment-task_flow_history_archives.postgres.sql"
+    },
+    {
+      "id": "task_flow_automation_obligations",
+      "tables": [
+        "task_flow_automation_obligations"
+      ],
+      "indexes": [
+        "idx_task_flow_automation_obligations_job_due"
+      ],
+      "dependencies": [],
+      "activation": "version-additive",
+      "file": "fragment-task_flow_automation_obligations.postgres.sql"
+    },
+    {
       "id": "agent_deletion_journal",
       "tables": [
         "agent_deletion_journal"
