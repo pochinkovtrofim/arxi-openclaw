@@ -10,6 +10,16 @@ import {
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { MemoryIndexManager } from "./manager.js";
 
+// Keep the watcher in this process so its health boundary can be driven; the real worker
+// transport has separate coverage, as in manager.watcher-config.test.ts.
+vi.mock("./local-file-watcher.js", async (original) => {
+  const { MemoryFileWatcher } = await import("./file-watcher.js");
+  return {
+    ...(await original<typeof import("./local-file-watcher.js")>()),
+    LocalMemoryFileWatcher: class extends MemoryFileWatcher {},
+  };
+});
+
 // Upstream's fs-safe observation owns native watching (and falls back to polling on its own);
 // drive its health boundary directly, as manager.watcher-config.test.ts does.
 const observer = await vi.hoisted(async () => {

@@ -77,7 +77,8 @@ it("waits for the conversation to go quiet so one review covers a whole exchange
   // The first turn reaches the threshold; the reply a minute later reads the learned skill.
   turn(10);
   turn(7, { event: { messages: [], success: true, modelIterations: 7 } });
-  expect(delays).toEqual([EXPERIENCE_REVIEW_SESSION_QUIET_MS, EXPERIENCE_REVIEW_SESSION_QUIET_MS]);
+  // Upstream also re-arms a queued review when a later turn ends, before the queue step moves it on.
+  expect(delays).toEqual(Array(3).fill(EXPERIENCE_REVIEW_SESSION_QUIET_MS));
   expect(delays[0]).toBe(5 * 60_000);
 });
 
