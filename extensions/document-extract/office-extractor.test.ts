@@ -26,7 +26,18 @@ async function extractFixture(path: string, mimeType: string, maxChars = 60_000)
   });
 }
 
-describe("bounded local Office extraction through the bundled native binding", () => {
+// RLIMIT_NPROC is not enforced for real UID 0, so the extractor refuses to run there.
+const runsAsRoot = process.getuid?.() === 0;
+
+it.runIf(runsAsRoot)("fails closed as root instead of losing its task budget", async () => {
+  await expect(extractFixture("docx/text.docx", docxMime)).rejects.toMatchObject({
+    code: "unavailable",
+  });
+});
+
+const describeNative = describe.skipIf(runsAsRoot);
+
+describeNative("bounded local Office extraction through the bundled native binding", () => {
   it.each([
     ["doc/text.doc", "application/msword", "# Fixture Document", "| Tall | B2 | C2 |"],
     ["docx/text.docx", docxMime, "# Fixture Document", "Inside the text box."],
