@@ -129,7 +129,8 @@ describe("gateway suspend coordinator", () => {
     expect(isGatewayWorkAdmissionClosed()).toBe(false);
   });
 
-  it("captures the wake requirement only after admitted drain work settles", () => {
+  it("captures the wake requirement only after pending terminal writes settle", () => {
+    // Drain is ready once write custody is empty; running work is left to committed shutdown.
     let queued = 1;
     let nextWakeAtMs = 1_800_000_000_000;
     const inspectWakeRequirement = vi.fn(() => ({
@@ -141,7 +142,7 @@ describe("gateway suspend coordinator", () => {
       drain: true,
       pauseScheduling: vi.fn(),
       resumeScheduling: vi.fn(),
-      inspect: inspectors({ getQueueSize: () => queued }),
+      inspect: inspectors({ getTerminalPersistence: () => queued }),
       inspectWakeRequirement,
       createSuspensionId: () => "suspension-drain-wake",
     });
@@ -161,10 +162,11 @@ describe("gateway suspend coordinator", () => {
   });
 
   describe("external restart handoff", () => {
-    const setup = (draining: boolean) => {
+    // A drain lease is READY with running work admitted; only its write custody holds it back.
+    const setup = (runningWork: boolean) => {
       let now = 1_000;
       let pending = 0;
-      let work = Number(draining);
+      let work = Number(runningWork);
       let current = true;
       const owner = { isCurrent: () => current };
       const params = {
@@ -176,7 +178,7 @@ describe("gateway suspend coordinator", () => {
         nowMs: () => now,
         createSuspensionId: () => "external-lease",
       };
-      expect(prepareGatewaySuspend(params).status).toBe(draining ? "draining" : "ready");
+      expect(prepareGatewaySuspend(params).status).toBe("ready");
       return {
         owner,
         params,
@@ -202,17 +204,17 @@ describe("gateway suspend coordinator", () => {
     };
 
     it.each([false, true])(
-      "consumes one explicit arm without renewing it (draining: %s)",
-      (draining) => {
-        const fixture = setup(draining);
+      "consumes one explicit arm without renewing it (running work: %s)",
+      (runningWork) => {
+        const fixture = setup(runningWork);
         expect(fixture.consume()).toEqual({ ok: true, value: false });
         expect(fixture.arm()).toEqual({
           ok: true,
-          value: { status: "armed", suspensionId: "external-lease", expiresAtMs: 121_000 },
+          value: { status: "armed", suspensionId: "external-lease", expiresAtMs: 1_000 + DRAIN_BUDGET_MS },
         });
         fixture.advance(30_000);
-        expect(prepareGatewaySuspend(fixture.params)).toMatchObject({ expiresAtMs: 121_000 });
-        expect(fixture.arm()).toMatchObject({ ok: true, value: { expiresAtMs: 121_000 } });
+        expect(prepareGatewaySuspend(fixture.params)).toMatchObject({ expiresAtMs: 1_000 + DRAIN_BUDGET_MS });
+        expect(fixture.arm()).toMatchObject({ ok: true, value: { expiresAtMs: 1_000 + DRAIN_BUDGET_MS } });
         expect(fixture.consume()).toEqual({ ok: true, value: true });
         expect(fixture.consume()).toEqual({ ok: true, value: false });
         expect(isGatewayWorkAdmissionClosed()).toBe(true);
@@ -226,7 +228,7 @@ describe("gateway suspend coordinator", () => {
         const fixture = setup(true);
         expect(fixture.arm().ok).toBe(true);
         if (change === "expiry") {
-          fixture.advance(SUSPEND_TTL_MS);
+          fixture.advance(DRAIN_BUDGET_MS);
         }
         if (change === "resume" || change === "replacement") {
           resumeGatewaySuspend("external-lease");
@@ -251,7 +253,7 @@ describe("gateway suspend coordinator", () => {
       },
     );
 
-    it("retains the final-chat inspector after a draining lease becomes READY", () => {
+    it("retains the final-chat inspector after running work finishes on a READY lease", () => {
       const fixture = setup(true);
       fixture.finishWork();
       expect(getGatewaySuspendStatus("external-lease").status).toBe("ready");
