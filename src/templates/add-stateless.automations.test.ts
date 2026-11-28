@@ -210,8 +210,9 @@ it.each(["main", "isolated"] as const)(
           }),
         ]);
         expect(await cron.run(jobs[0]!.id, "force")).toMatchObject({ ran: true });
-        expect(runSessionEvent).toHaveBeenCalledTimes(session === "main" ? 1 : 0);
-        expect(runIsolatedAgentJob).toHaveBeenCalledTimes(session === "isolated" ? 1 : 0);
+        // A declared job runs detached in its named session, never in the turn queue.
+        expect(runSessionEvent).not.toHaveBeenCalled();
+        expect(runIsolatedAgentJob).toHaveBeenCalledTimes(1);
       } finally {
         cron.stop();
         await cron.waitForIdle();
