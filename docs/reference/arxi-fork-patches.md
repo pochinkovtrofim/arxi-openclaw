@@ -12,7 +12,7 @@ title: "Ro fork patch ledger"
 ## Selected upstream
 
 The selected stable base is OpenClaw `v2026.11.10`, exact upstream commit
-`891104d3aa179575da9ed39cf3db1b287ac92759`. This integration starts from Ro
+`6ea542fd97e2876aa4c871ccc494ed5419a03c5c`. This integration starts from Ro
 `62321706f1a1aa457268812eafe5a719bc048761`; its previous stable base was
 `v2026.11.3` (`847611dcaa3bf0e2783335f961dd1fd0580e4d9f`). Dispositions recorded
 for earlier bases below still hold unless a later section revises them.

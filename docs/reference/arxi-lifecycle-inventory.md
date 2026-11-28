@@ -11,7 +11,7 @@ title: "Ro lifecycle producer inventory"
 This is source-level upgrade evidence, not a stable OpenClaw API. Ro consumes
 only the versioned `gateway.suspend.*` protocol. The inventory was last reviewed at
 OpenClaw `v2026.11.10`, exact upstream commit
-`891104d3aa179575da9ed39cf3db1b287ac92759`. Since `v2026.11.3` the producer set
+`6ea542fd97e2876aa4c871ccc494ed5419a03c5c`. Since `v2026.11.3` the producer set
 and the canonical counts are unchanged. Embedded runs, session work admission,
 session mutations, chat runs and queued chat turns are now counted from
 upstream's session controller and its RPC sources instead of the chat abort
