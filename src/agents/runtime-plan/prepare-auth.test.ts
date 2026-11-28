@@ -502,7 +502,7 @@ it.each([
     error = caught;
   }
   expect(error).toMatchObject({ name: "FailoverError" });
-  expect(error).toMatchObject({ code: undefined, resetAtMs: undefined });
+  expect(error).toMatchObject({ code: AUTH_PROFILE_COOLDOWN_ERROR_CODE, resetAtMs: undefined });
 });
 
 it("keeps a pinned pending OAuth fence ahead of siblings", () => {

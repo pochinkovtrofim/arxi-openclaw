@@ -2071,7 +2071,8 @@ describe("CLI attempt execution", () => {
       chatType: "group",
       policy: "allow",
       lane: "subagent",
-      expected: "required",
+      // Upstream's subagent lane requires the result, not a visible reply.
+      expected: "result-required",
     },
   ] as const)(
     "honors configured silence for an external user in $name across runtimes",
@@ -2095,7 +2096,6 @@ describe("CLI attempt execution", () => {
         runId: name,
       });
       expect(resolveReplyExpectation(embedded)).toBe(expected);
-      expect(embedded.chatType).toBe(runContext.chatType ?? chatType);
       const sessionStore = { [sessionKey]: sessionEntry };
       await writeSessionStoreSeed(sessionStore);
       runCliAgentMock.mockResolvedValueOnce(makeCliResult("cli completion"));

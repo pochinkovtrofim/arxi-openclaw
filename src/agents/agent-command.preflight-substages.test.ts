@@ -29,7 +29,7 @@ vi.mock("./command/prepare.js", () => ({
     mocks.clock.tick(30);
     onPhase?.("session_resolve");
     mocks.clock.tick(20);
-    return { agentDir: "/agent" };
+    return { agentDir: "/agent", cfg: { plugins: { enabled: false } }, workspaceDir: "/workspace" };
   },
 }));
 vi.mock("./agent-command-recovery-owner.js", () => ({
