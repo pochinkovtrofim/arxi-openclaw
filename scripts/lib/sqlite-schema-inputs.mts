@@ -202,6 +202,15 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
       "ON secret_store_entries (scope_kind, scope_id, name) WHERE deleted_at_ms IS NULL;",
     ],
     ["update_runs", "ON update_runs(status, created_at_ms DESC, run_id);"],
+    // Fork-declared tables whose first use ensures them through the same markers.
+    [
+      "task_flow_history_streams",
+      "ON task_flow_history_archives(owner_key, archived_at DESC, flow_id);",
+    ],
+    [
+      "task_flow_automation_obligations",
+      "ON task_flow_automation_obligations(cron_store_key, cron_job_id, phase, scheduled_at_ms, flow_id);",
+    ],
   ] as const;
   for (const [table, endMarker] of featureEnds) {
     add(`state-indexed-${table}`, "state", getOpenClawStateFeatureSchemaSql(table, { endMarker }));
