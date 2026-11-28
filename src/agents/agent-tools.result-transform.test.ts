@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  attachInternalToolResultProvenance,
+  getInternalToolResultProvenance,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { initializeGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { bindAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
 import { consumeMcpCodeModeGuestResult, projectMcpCallToolResult } from "./mcp-content.js";
-import {
-  attachInternalToolResultProvenance,
-  getInternalToolResultProvenance,
-} from "../../packages/agent-core/src/internal-hooks.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 afterEach(() => initializeGlobalHookRunner(createMockPluginRegistry([])));

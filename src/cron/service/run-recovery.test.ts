@@ -14,10 +14,10 @@ import { readCronRunHistoryCandidates, readCronRunHistoryRecords } from "../stor
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import { createCronScheduledRunId } from "../store/run-request-id.js";
 import type { CronJob } from "../types.js";
-import { recomputeUnownedCronSchedules } from "./schedule-maintenance.js";
 import { start, stop } from "./ops-lifecycle.js";
 import { recoverCronRuns } from "./run-recovery.js";
 import { makeCronRecoveryState } from "./run-recovery.test-support.js";
+import { recomputeUnownedCronSchedules } from "./schedule-maintenance.js";
 import { createCronServiceState } from "./state.js";
 import { ensureLoaded } from "./store.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";

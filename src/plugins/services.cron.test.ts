@@ -238,9 +238,7 @@ it("preserves native trigger and scheduler state across an in-flight evaluation"
   const run = cron.run(job.id, "force", { evaluateTrigger: true });
   try {
     await evaluationEntered.promise;
-    const beforeMutation = structuredClone(
-      expectDefined(cron.getJob(job.id), "running job").state,
-    );
+    const beforeMutation = structuredClone(expectDefined(cron.getJob(job.id), "running job").state);
     const updated = await service.mutateTriggerState(job.id, {
       key: "arxiInterestPolicies",
       expectedRevision: 0,

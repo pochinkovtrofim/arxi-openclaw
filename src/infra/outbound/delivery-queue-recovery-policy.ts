@@ -1,6 +1,6 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
-import { isDeliveryRecoveryRetryEligible } from "../delivery-recovery.shared.js";
 import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
+import { isDeliveryRecoveryRetryEligible } from "../delivery-recovery.shared.js";
 import {
   FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
   hasActiveDeliveryOwner,

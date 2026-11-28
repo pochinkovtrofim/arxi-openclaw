@@ -45,7 +45,9 @@ async function runUsageCase(
     }
     return {
       payloads: [{ text: "done" }],
-      meta: { agentMeta: { usage, lastCallUsage, ...(diagnosticUsage ? { diagnosticUsage } : {}) } },
+      meta: {
+        agentMeta: { usage, lastCallUsage, ...(diagnosticUsage ? { diagnosticUsage } : {}) },
+      },
     };
   });
   const result = await runCronIsolatedAgentTurn(makeIsolatedAgentParamsFixture());

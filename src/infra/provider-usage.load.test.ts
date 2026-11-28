@@ -305,7 +305,6 @@ describe("provider-usage.load without a login of OpenClaw's own", () => {
       providers: ["anthropic"],
       config: {},
       env: {},
-      fetch: vi.fn(async () => new Response("{}")),
     });
     expect(result.providers).toEqual([
       {
@@ -322,7 +321,6 @@ describe("provider-usage.load without a login of OpenClaw's own", () => {
       providers: ["anthropic"],
       config: {},
       env: {},
-      fetch: vi.fn(async () => new Response("{}")),
     });
     expect(result.providers).toEqual([]);
   });

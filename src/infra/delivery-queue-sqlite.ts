@@ -7,6 +7,7 @@ import {
   nextDeliveryQueueTombstoneExpiryAdmission,
   type FailedDeliveryQueueHealth,
 } from "./delivery-queue-cache.js";
+import type { DeliveryQueueReadMode } from "./delivery-queue-sqlite-bound.js";
 import {
   countPendingDeliveryQueueEntriesInDatabase,
   inspectPendingDeliveryQueueDeferralsInDatabase,
@@ -16,7 +17,6 @@ import {
   type TerminalizePendingDeliveryQueueEntryParams,
   type TerminalizePendingDeliveryQueueEntryResult,
 } from "./delivery-queue-sqlite.kernel.js";
-import type { DeliveryQueueReadMode } from "./delivery-queue-sqlite-bound.js";
 import type { DeliveryQueueEntryState } from "./delivery-queue-sqlite.types.js";
 import {
   captureDeliveryQueueStateContext,

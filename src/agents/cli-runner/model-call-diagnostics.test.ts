@@ -7,15 +7,15 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPrivateData,
 } from "../../infra/diagnostic-events.js";
-import {
-  createDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
-} from "../../infra/diagnostic-trace-context.js";
 import type {
   DiagnosticModelCallCompletedEvent,
   DiagnosticModelCallErrorEvent,
   DiagnosticModelCallStartedEvent,
 } from "../../infra/diagnostic-model-call-types.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
 import type { CliOutput } from "../cli-output-contracts.js";
 import {
   CLI_LANE_QUEUE_STAGE,
@@ -364,7 +364,7 @@ describe("Claude CLI model-call diagnostics", () => {
       });
       const sum = (key: "input" | "output" | "cacheRead" | "total") =>
         (usageOf(done1)?.[key] ?? 0) + (usageOf(done2)?.[key] ?? 0);
-      expect(turn[1]?.usage).toEqual({ input: 40, output: 25, cacheRead: 210, total: 275 });
+      expect(usageOf(turn[1])).toEqual({ input: 40, output: 25, cacheRead: 210, total: 275 });
       expect(sum("input")).toBe(40);
       expect(sum("output")).toBe(25);
       expect(sum("cacheRead")).toBe(210);

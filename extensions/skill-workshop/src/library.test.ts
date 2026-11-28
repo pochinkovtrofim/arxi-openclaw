@@ -145,7 +145,9 @@ it("versions and restores legacy names, including undoing an undo and an archive
   expect(await readLive()).toContain("step 1");
   expect(await lib.listWorkshopChanges("main", { runId: "other-run" })).toEqual([]);
   // A review reads what was already saved from the conversation it reviews.
-  expect((await lib.listWorkshopChanges("main", { sessionKey: "agent:main:main" })).length).toBeGreaterThan(0);
+  expect(
+    (await lib.listWorkshopChanges("main", { sessionKey: "agent:main:main" })).length,
+  ).toBeGreaterThan(0);
   expect(await lib.listWorkshopChanges("main", { sessionKey: "agent:main:other" })).toEqual([]);
   await create("1. Release.", "release");
   await write("references/hosts.md", "staging.example.test\n");

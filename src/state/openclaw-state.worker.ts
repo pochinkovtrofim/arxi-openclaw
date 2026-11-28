@@ -66,7 +66,9 @@ const commandRegistry = createWorkerOperationRegistry<
   // SIGTERM reads restart intent here after an update may have replaced the chunks on disk.
   restartLifecycle: async () => restartLifecycleOperations,
   flows: () =>
-    import("../tasks/task-flow-registry.worker.js").then((loaded) => loaded.taskFlowRegistryOperations),
+    import("../tasks/task-flow-registry.worker.js").then(
+      (loaded) => loaded.taskFlowRegistryOperations,
+    ),
   worktrees: async () => {
     const [templates, reserveCapacity, recoverPending] = await Promise.all([
       import("../agents/worktrees/template-registry.worker.js").then(

@@ -126,9 +126,9 @@ describe("gateway lock namespaces", () => {
       };
       expect(classifyGatewayOwnerProcessNamespace(previousBoot)).toBe("dead");
       // A foreign host still cannot be proven dead.
-      expect(
-        classifyGatewayOwnerProcessNamespace({ ...previousBoot, host: "another-host" }),
-      ).toBe("unknown");
+      expect(classifyGatewayOwnerProcessNamespace({ ...previousBoot, host: "another-host" })).toBe(
+        "unknown",
+      );
     } finally {
       platform.mockRestore();
     }

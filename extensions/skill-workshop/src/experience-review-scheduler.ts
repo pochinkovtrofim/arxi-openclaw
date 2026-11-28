@@ -371,7 +371,10 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
           pendingBySession.delete(oldest[0]);
         }
       }
-      const usedSkills = [...(existing?.candidate.usedSkills ?? []), ...(params.event.skillsUsed ?? [])];
+      const usedSkills = [
+        ...(existing?.candidate.usedSkills ?? []),
+        ...(params.event.skillsUsed ?? []),
+      ];
       const candidate: ExperienceReviewCandidate = {
         ctx: { runId: params.ctx.runId, modelProviderId, modelId },
         config: params.config,

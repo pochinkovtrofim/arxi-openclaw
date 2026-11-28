@@ -18,7 +18,8 @@ function recordStart(event: { ts: number; startedAt?: number }) {
       starts.push(options.startTimeMs);
       return span;
     },
-    trackInternalOrTrustedSpan: (_event: unknown, _metadata: unknown, tracked: typeof span) => tracked,
+    trackInternalOrTrustedSpan: (_event: unknown, _metadata: unknown, tracked: typeof span) =>
+      tracked,
   } as never);
   recorders["model.call.started"](
     {

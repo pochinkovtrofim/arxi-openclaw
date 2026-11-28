@@ -289,11 +289,10 @@ export function createSessionTranscriptActiveContextReader(
       limits && !covered && !("compaction" in options) && options.fromLatestBoundary
         ? options
         : undefined;
-    const resetAfter =
-      latestBoundary
-        ? resolveTranscriptBoundaryWindow(projection, "history", fence?.beforeRawSeq)
-            ?.contextAfterActivePosition
-        : undefined;
+    const resetAfter = latestBoundary
+      ? resolveTranscriptBoundaryWindow(projection, "history", fence?.beforeRawSeq)
+          ?.contextAfterActivePosition
+      : undefined;
     const keepFrom =
       latestBoundary?.keepFromEntryId && window
         ? readActivePositionOfEntry(projection, latestBoundary.keepFromEntryId, fence?.beforeRawSeq)

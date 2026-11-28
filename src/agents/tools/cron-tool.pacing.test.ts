@@ -33,7 +33,9 @@ function registerRun(pacingEnabled: boolean) {
     RUN_ID,
     {
       sessionKey: `agent:main:cron:${JOB_ID}`,
-      cronRunsByJobId: new Map([[JOB_ID, { nextCheckEnabled: pacingEnabled, pacingEnabled, assertCurrent: () => {} }]]),
+      cronRunsByJobId: new Map([
+        [JOB_ID, { nextCheckEnabled: pacingEnabled, pacingEnabled, assertCurrent: () => {} }],
+      ]),
     },
     { trackOwner: true, ownsContext: true },
   );

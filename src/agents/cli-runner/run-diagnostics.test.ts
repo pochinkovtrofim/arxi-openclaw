@@ -140,16 +140,13 @@ describe("Claude CLI run diagnostics", () => {
   it("reports the run's time after its model turn ended as its own stage under the run span", async () => {
     const runId = "settle-run";
     const diagnostics = captureLifecycle(runId);
-    await runClaudeCliAgentTurnWithDiagnostics(
-      { runId, sessionId: "settle-session" },
-      async () => {
-        noteCliTurnEnded(runId, Date.now());
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 30);
-        });
-        return { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
-      },
-    );
+    await runClaudeCliAgentTurnWithDiagnostics({ runId, sessionId: "settle-session" }, async () => {
+      noteCliTurnEnded(runId, Date.now());
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 30);
+      });
+      return { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
+    });
     await waitForDiagnosticEventsDrained();
     // Stage events are dispatched asynchronously, so only membership is fixed.
     const types = diagnostics.events.map(({ event }) => event.type);

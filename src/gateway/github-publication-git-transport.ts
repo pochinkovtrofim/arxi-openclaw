@@ -462,13 +462,11 @@ async function assertGitHubPublicationIndexHasNoFilters(
     ...(
       await resolveGitGlobalAndSystemAttributeFiles((argv) =>
         runPublicationCommand(argv, { cwd }),
-      ).catch(
-        (error: unknown) => {
-          throw error instanceof GitAttributeFilesUnverifiedError
-            ? new Error("GitHub publication workspace attributes could not be verified.")
-            : error;
-        },
-      )
+      ).catch((error: unknown) => {
+        throw error instanceof GitAttributeFilesUnverifiedError
+          ? new Error("GitHub publication workspace attributes could not be verified.")
+          : error;
+      })
     ).map((file) => path.resolve(cwd, file)),
   ];
   for (const file of paths) {

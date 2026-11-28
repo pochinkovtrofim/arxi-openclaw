@@ -263,9 +263,7 @@ function emitAgentHarnessRunCompleted(params: {
   const errorMessage =
     outcome === "error" ? diagnosticErrorMessage(terminal.promptError) : undefined;
   const terminalAssistantText = result.assistantTexts.findLast((text) => text.trim().length > 0);
-  const replyDisposition = isSilentReplyText(terminalAssistantText)
-    ? "silent"
-    : undefined;
+  const replyDisposition = isSilentReplyText(terminalAssistantText) ? "silent" : undefined;
   const harnessContent = agentRunMessageContent(
     undefined,
     result.currentAttemptAssistant ?? result.currentAttemptCompletedAssistant,

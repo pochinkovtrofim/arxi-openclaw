@@ -185,7 +185,9 @@ it("prewarms modules and Memory Core in order without executing requests", async
   expect(mocks.events.indexOf("cli-prepare")).toBeLessThan(mocks.events.indexOf("cli-execute"));
   expect(mocks.events.indexOf("cli-execute")).toBeLessThan(mocks.events.indexOf("agent-events"));
   expect(mocks.events.indexOf("agent-events")).toBeLessThan(mocks.events.indexOf("context-window"));
-  expect(mocks.events.indexOf("context-window")).toBeLessThan(mocks.events.indexOf("memory-search"));
+  expect(mocks.events.indexOf("context-window")).toBeLessThan(
+    mocks.events.indexOf("memory-search"),
+  );
   expect(mocks.events.indexOf("memory-search")).toBeLessThan(mocks.events.indexOf("plugins"));
   expect(mocks.executeRequest).not.toHaveBeenCalled();
   expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledExactlyOnceWith(cfg, {

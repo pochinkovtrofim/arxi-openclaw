@@ -167,16 +167,13 @@ export async function createLlamaCppEmbeddingProvider(
     maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,
     embed: async (input, callOptions) =>
       await schedule.runQuery(
-        async () =>
-          await withFacts(async () => normalize(await embedQuery(input, callOptions))),
+        async () => await withFacts(async () => normalize(await embedQuery(input, callOptions))),
       ),
     embedBatch: async (inputs, callOptions) =>
       await withFacts(
         async () =>
-          await schedule.runIndexBatch(
-            inputs,
-            callOptions?.signal,
-            async (slice) => (await provider.embedBatch(slice, callOptions)).map(normalize),
+          await schedule.runIndexBatch(inputs, callOptions?.signal, async (slice) =>
+            (await provider.embedBatch(slice, callOptions)).map(normalize),
           ),
       ),
     close: provider.close,

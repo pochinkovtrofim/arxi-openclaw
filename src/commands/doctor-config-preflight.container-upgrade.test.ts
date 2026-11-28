@@ -316,12 +316,16 @@ describe("container image replacement Doctor repair and startup readiness", () =
         target.sqlitePath.endsWith(path.join("state", "openclaw.sqlite")),
       );
       expect(
-        (await inspect()).artifacts.every((item) => item.reason === "awaiting-later-completed-update"),
+        (await inspect()).artifacts.every(
+          (item) => item.reason === "awaiting-later-completed-update",
+        ),
       ).toBe(true);
       // An unverified later migration is not proof that the earlier generation is obsolete.
       laterRun("startup-migration-unverified", false);
       expect(
-        (await inspect()).artifacts.every((item) => item.reason === "awaiting-later-completed-update"),
+        (await inspect()).artifacts.every(
+          (item) => item.reason === "awaiting-later-completed-update",
+        ),
       ).toBe(true);
       laterRun("startup-migration-verified", true);
       const preview = await inspect();
@@ -397,7 +401,10 @@ describe("container image replacement Doctor repair and startup readiness", () =
       ).toEqual([]);
       expect(fs.existsSync(databasePath)).toBe(true);
       // The manifest records the disposal, so the missing originals read as retired, not lost.
-      expect((await inspect()).artifacts.map((item) => item.outcome)).toEqual(["disposed", "disposed"]);
+      expect((await inspect()).artifacts.map((item) => item.outcome)).toEqual([
+        "disposed",
+        "disposed",
+      ]);
       await cleanupSessionStateForTest();
       await withAgentDatabaseStartupAdmission(async () => {
         await repairContainerState();

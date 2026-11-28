@@ -1,8 +1,8 @@
 import "./agent.snapshot-mocks.test-support.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserRouteContext } from "../server-context.js";
-import { browserNavigationPolicyForProfile } from "./agent.shared.js";
 import { expectResponse, expectResponseContaining, runRoute } from "./agent-route.test-support.js";
+import { browserNavigationPolicyForProfile } from "./agent.shared.js";
 import {
   captureBrowserOperationTarget,
   resolveOperationTargetOutcome,

@@ -44,11 +44,11 @@ import { filterToolsByMessageProvider } from "./agent-tools.message-provider-pol
 import { applyModelProviderToolPolicy } from "./agent-tools.model-provider-policy.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { CodingToolAssembly } from "./agent-tools.preparation.js";
+import { buildCodingToolHookRequester } from "./agent-tools.requester.js";
 import {
   getActiveAgentRingZeroTools,
   mergeAgentRingZeroTools,
 } from "./agent-tools.ring-zero-context.js";
-import { buildCodingToolHookRequester } from "./agent-tools.requester.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { resolveAutomationsRunScope } from "./automations-run-scope.js";

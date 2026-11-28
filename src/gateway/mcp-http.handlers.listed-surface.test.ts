@@ -9,7 +9,10 @@ function tool(name: string): AnyAgentTool & { execute: Mock<AnyAgentTool["execut
     label: name,
     description: `${name} tool`,
     parameters: { type: "object", properties: {} } as never,
-    execute: vi.fn<AnyAgentTool["execute"]>(async () => ({ content: [{ type: "text", text: `${name} ran` }], details: {} })),
+    execute: vi.fn<AnyAgentTool["execute"]>(async () => ({
+      content: [{ type: "text", text: `${name} ran` }],
+      details: {},
+    })),
   };
 }
 

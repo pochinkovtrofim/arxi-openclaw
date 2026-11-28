@@ -1110,30 +1110,28 @@ it("emits bounded structured events for headless OpenAI device-code login", asyn
     callback?.();
     return true;
   }) as typeof process.stdout.write);
-  const runDeviceCode = vi.fn(
-    async (ctx: Parameters<ProviderPlugin["auth"][number]["run"]>[0]) => {
-      await ctx.prompter.deviceCode?.({
-        title: "OpenAI Codex device code",
-        code: "ABCD-EFGH",
-        expiresInMinutes: 15,
-        message: "Open this URL locally.\nURL: https://auth.openai.com/codex/device",
-      });
-      return {
-        profiles: [
-          {
-            profileId: "openai:user@example.com",
-            credential: {
-              type: "oauth" as const,
-              provider: "openai",
-              access: "access-token",
-              refresh: "refresh-token",
-              expires: Date.now() + 60_000,
-            },
+  const runDeviceCode = vi.fn(async (ctx: Parameters<ProviderPlugin["auth"][number]["run"]>[0]) => {
+    await ctx.prompter.deviceCode?.({
+      title: "OpenAI Codex device code",
+      code: "ABCD-EFGH",
+      expiresInMinutes: 15,
+      message: "Open this URL locally.\nURL: https://auth.openai.com/codex/device",
+    });
+    return {
+      profiles: [
+        {
+          profileId: "openai:user@example.com",
+          credential: {
+            type: "oauth" as const,
+            provider: "openai",
+            access: "access-token",
+            refresh: "refresh-token",
+            expires: Date.now() + 60_000,
           },
-        ],
-      };
-    },
-  );
+        },
+      ],
+    };
+  });
   mocks.resolvePluginProvidersCore.mockReturnValue([
     createProvider("openai", "OpenAI", [
       {

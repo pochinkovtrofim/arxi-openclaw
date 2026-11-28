@@ -321,12 +321,10 @@ describe("suspend wake policy", () => {
   const rejection = 'cron suspendWake "never" requires an every or cron schedule';
 
   it("stores batched on a one-shot and a recurring schedule", () => {
-    expect(createTestJob(input({ suspendWake: "batched" })).suspendWake).toBe(
+    expect(createTestJob(input({ suspendWake: "batched" })).suspendWake).toBe("batched");
+    expect(createTestJob(input({ suspendWake: "batched", schedule: oneShot })).suspendWake).toBe(
       "batched",
     );
-    expect(
-      createTestJob(input({ suspendWake: "batched", schedule: oneShot })).suspendWake,
-    ).toBe("batched");
   });
 
   it("stores never on recurring schedules and leaves the default absent", () => {
@@ -335,9 +333,9 @@ describe("suspend wake policy", () => {
   });
 
   it("rejects never on a one-shot at create and when a schedule change makes it one", () => {
-    expect(() =>
-      createTestJob(input({ suspendWake: "never", schedule: oneShot })),
-    ).toThrow(rejection);
+    expect(() => createTestJob(input({ suspendWake: "never", schedule: oneShot }))).toThrow(
+      rejection,
+    );
     expect(() =>
       applyJobPatch(
         fixtureJob({ suspendWake: "never" }),
@@ -501,4 +499,3 @@ it("keeps a suspendWake never cadence on the timer but off the host wake", () =>
   expect(nextWakeAtMs(serviceState)).toBe(NOW + 60_000);
   expect(nextWakeAtMs(serviceState, { suspendWakeOnly: true })).toBeUndefined();
 });
-

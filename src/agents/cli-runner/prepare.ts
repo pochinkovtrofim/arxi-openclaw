@@ -117,8 +117,8 @@ import { sequenceCliCleanups, throwCliPreparationFailure } from "./cleanup.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-backend-auth-policy.js";
 import { getCliLiveSessionGeneration } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
-import { readCliDaySummaryReplay, rememberCliDaySummaryReplay } from "./day-summary-replay.js";
 import { prepareCliContextEngine } from "./context-engine-turn.js";
+import { readCliDaySummaryReplay, rememberCliDaySummaryReplay } from "./day-summary-replay.js";
 import {
   resolveCliExecutionTarget,
   retainCliPluginExecutionConsumer,

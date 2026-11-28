@@ -100,7 +100,7 @@ export function* iterateMMR<T extends MMRItem>(items: T[], lambda: number): Gene
 // Same value as the Jaccard similarity over the original token sets.
 function sortedJaccard(left: Int32Array, right: Int32Array): number {
   let shared = 0;
-  for (let i = 0, j = 0; i < left.length && j < right.length; ) {
+  for (let i = 0, j = 0; i < left.length && j < right.length;) {
     // SAFETY: the loop condition keeps both indexes inside their arrays.
     const a = left[i]!;
     const b = right[j]!;

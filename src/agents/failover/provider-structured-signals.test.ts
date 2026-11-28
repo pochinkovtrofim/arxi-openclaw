@@ -78,10 +78,7 @@ describe("provider failover hook structured signals", () => {
       },
       rateLimitCopy,
     ],
-    [
-      { errorMessage: undefined, errorType: "invalid_request_error" },
-      renderSchemaRejectionText(),
-    ],
+    [{ errorMessage: undefined, errorType: "invalid_request_error" }, renderSchemaRejectionText()],
     [
       {
         errorMessage: rejection("max_tokens (100) exceeds maximum output tokens (50)"),

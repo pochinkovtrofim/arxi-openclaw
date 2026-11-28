@@ -14,6 +14,7 @@ import {
   openTranscriptExportInSlices,
   readTranscriptExportInSlices,
 } from "./session-accessor.sqlite-export-slices.js";
+import { projectTranscriptWithoutToolPayloadsSql } from "./session-accessor.sqlite-export-slices.js";
 import {
   getSessionKysely,
   resolveSqliteTranscriptReadScope,
@@ -29,7 +30,6 @@ import {
   runWithSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
 import { transcriptEventJsonSql, transcriptEventResetNavigationSql } from "./transcript-payload.js";
-import { projectTranscriptWithoutToolPayloadsSql } from "./session-accessor.sqlite-export-slices.js";
 
 // Memory exports and reset navigation read transcript snapshots without the writable lifecycle.
 

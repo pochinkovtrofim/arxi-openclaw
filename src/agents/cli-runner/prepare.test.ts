@@ -58,12 +58,12 @@ import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
-import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import {
   createReplyOperation,
   type ReplyOperation,
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
+import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import type { SkillLibraryAuthoringCapability } from "../../skills/library/authoring.js";

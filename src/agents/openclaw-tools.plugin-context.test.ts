@@ -22,9 +22,9 @@ function resolve(options: OpenClawPluginToolOptions) {
 }
 
 it("forwards trusted requester sender identity", () => {
-  expect(resolve({ config: {} as never, requesterSenderId: "trusted-sender" }).requesterSenderId).toBe(
-    "trusted-sender",
-  );
+  expect(
+    resolve({ config: {} as never, requesterSenderId: "trusted-sender" }).requesterSenderId,
+  ).toBe("trusted-sender");
 });
 
 it("forwards the trusted owner bit", () => {
@@ -53,7 +53,9 @@ it("preserves a server-owned direct-operator origin", () => {
 });
 
 it("forwards fs policy for plugin tool sandbox enforcement", () => {
-  expect(resolve({ config: {} as never, fsPolicy: { workspaceOnly: true } }).fsPolicy).toStrictEqual({
+  expect(
+    resolve({ config: {} as never, fsPolicy: { workspaceOnly: true } }).fsPolicy,
+  ).toStrictEqual({
     workspaceOnly: true,
   });
 });

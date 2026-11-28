@@ -84,10 +84,7 @@ describe("SQLite reset boundary", () => {
     await testState.cleanup();
   });
 
-  function seedAndReset(
-    events: Record<string, unknown>[],
-    request: SessionResetBoundaryRequest,
-  ) {
+  function seedAndReset(events: Record<string, unknown>[], request: SessionResetBoundaryRequest) {
     const boundary: SessionResetBoundaryWrite = { ...request, cwd: "/w" };
     const scope = resolveSqliteReadScope({ agentId: "main", sessionKey, storePath });
     const options = toDatabaseOptions(scope);
@@ -100,8 +97,10 @@ describe("SQLite reset boundary", () => {
       const before = loadTranscriptEventsFromDatabase(database, sessionId, {
         projection: "reset-boundary",
       });
-      const tracked = trackSqliteStatementExecutions(requireNativeSqliteDatabase(database.db), ["transcript"], (sql) =>
-        /from "transcript_events"/i.test(sql) ? "transcript" : null,
+      const tracked = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database.db),
+        ["transcript"],
+        (sql) => (/from "transcript_events"/i.test(sql) ? "transcript" : null),
       );
       try {
         appendSessionResetBoundary(

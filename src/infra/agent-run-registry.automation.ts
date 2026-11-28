@@ -1,6 +1,6 @@
-import { consumeCronNextCheckProposal as consumeCronNextCheckProposalWithTrigger } from "./agent-run-cron-proposals.js";
 import { parseAutomationResult } from "../cron/automation-result.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
+import { consumeCronNextCheckProposal as consumeCronNextCheckProposalWithTrigger } from "./agent-run-cron-proposals.js";
 import {
   getAgentRunContext,
   getAgentRunContextOwnership,

@@ -1139,7 +1139,9 @@ describe("private diagnostic data", () => {
     });
     await drain();
     const span = (type: string, toolCallId: string) =>
-      events.find((event) => event.type === type && event.toolCallId === toolCallId)?.trace;
+      events.find(
+        (event) => event.type === type && "toolCallId" in event && event.toolCallId === toolCallId,
+      )?.trace;
     for (const toolCallId of ["call-a", "call-b"]) {
       const started = span("tool.execution.started", toolCallId);
       expect(started?.parentSpanId).toBe(scope.spanId);

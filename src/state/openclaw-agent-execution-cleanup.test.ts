@@ -20,8 +20,8 @@ import {
 } from "./openclaw-agent-execution-cleanup.js";
 import type { AgentDatabaseNativeStore } from "./openclaw-agent-execution-contract.js";
 import * as schema from "./openclaw-state-db-schema-policy.js";
-import type { OpenClawStateWorkerCleanupOperations } from "./openclaw-state-worker-contract.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
+import type { OpenClawStateWorkerCleanupOperations } from "./openclaw-state-worker-contract.js";
 
 type CleanupStore = SqliteWorkerStore<
   Pick<OpenClawStateWorkerCleanupOperations, "agentDatabases.releaseExitedLease">

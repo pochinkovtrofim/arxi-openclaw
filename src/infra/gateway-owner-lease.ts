@@ -6,10 +6,10 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
-import { releaseReplayedSelfAgentDatabaseLeasesInDatabase } from "../state/openclaw-agent-db-lease.js";
-import { closeOpenClawStateDatabaseByPath } from "../state/openclaw-state-db-cache.js";
 import { isLiveStateRead } from "../state/artifact-preserving-state-reads.js";
 import { readAgentDatabaseLeaseProvenance } from "../state/openclaw-agent-db-lease-provenance.js";
+import { releaseReplayedSelfAgentDatabaseLeasesInDatabase } from "../state/openclaw-agent-db-lease.js";
+import { closeOpenClawStateDatabaseByPath } from "../state/openclaw-state-db-cache.js";
 import type { OpenClawStateSchemaReadAdmission } from "../state/openclaw-state-db-contract.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import {
@@ -406,7 +406,11 @@ export function acquireGatewayOwnerLease(params: {
       reclaimReplayedSelf: true,
     });
     previousOwner = previous;
-    if (previous && isReplayedSelfOwner(previous) && previous.startedAt === processOwner.startedAt) {
+    if (
+      previous &&
+      isReplayedSelfOwner(previous) &&
+      previous.startedAt === processOwner.startedAt
+    ) {
       releaseReplayedSelfAgentDatabaseLeasesInDatabase(db);
     }
     const now = Date.now();

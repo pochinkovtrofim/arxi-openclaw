@@ -5,10 +5,7 @@ import {
   type ResolvedConversationCapabilityProfile,
 } from "../conversation-capability-profile.js";
 import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.js";
-import {
-  isCoreCodingSurfaceToolName,
-  listCoreToolFactoryDescriptors,
-} from "../core-tool-facts.js";
+import { isCoreCodingSurfaceToolName, listCoreToolFactoryDescriptors } from "../core-tool-facts.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
@@ -216,7 +213,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
   }
   return { params, runtimeToolsAllowPolicy, managedNativeTools };
 }
-
 
 const CODING_SURFACE_TOOLS = listCoreToolFactoryDescriptors()
   .map(({ name }) => ({ name }))

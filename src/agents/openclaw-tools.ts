@@ -101,7 +101,6 @@ import { createVideoGenerateTool } from "./tools/video-generate-tool.js";
 import { createWebFetchTool, createWebSearchTool } from "./tools/web-tools.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
-
 /** The one construction of the ordinary computer tool, so a later rebuild matches it exactly. */
 function createOpenClawComputerTool(options?: OpenClawToolsOptions): AnyAgentTool | null {
   return options?.modelHasVision === false || options?.computerTransport === null

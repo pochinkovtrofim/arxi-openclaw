@@ -713,4 +713,3 @@ it.each(["trigger", "payload"] as const)(
     expect(tool.execute).toHaveBeenCalledTimes(2);
   },
 );
-

@@ -37,9 +37,8 @@ import {
   type TranscriptSourceAuthority,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
-import { parseNavigationRows, readSessionContextSuffix } from "./session-model-context-suffix.js";
-import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
+import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import type {
   SessionContextSeedRequest,
   SessionModelContextLimits,
@@ -53,6 +52,7 @@ import {
   projectPostgresModelContextRowsSql,
 } from "./session-model-context-projection.js";
 import { projectSessionModelContext } from "./session-model-context-read.js";
+import { parseNavigationRows, readSessionContextSuffix } from "./session-model-context-suffix.js";
 import type {
   ContextEntry,
   ModelContextRequest,
@@ -405,61 +405,63 @@ function withTranscriptContextSnapshot<T>(
                 prepared: undefined,
               }
             : readModelContextNavigationPages({
-            database: database.db,
-            sessionId: resolved.sessionId,
-            generation: version.generation,
-            anchorId: through?.entryId,
-            maxEvents: limits?.maxEvents,
-            through: Math.min(
-              version.rawSeq ?? -1,
-              fence ? fence.beforeRawSeq - 1 : Infinity,
-              through?.rawSeq ?? Infinity,
-            ),
-            *readRows(after, end) {
-              const page = base.where("seq", ">", after).where("seq", "<=", end);
-              const query = isPostgresSqlConnection(database.db)
-                ? db
-                    .selectFrom(
-                      projectPostgresModelContextRowsSql(
-                        page.select(["seq", "event_json", "navigation_json"]),
-                      ).as("context"),
-                    )
-                    .selectAll()
-                : page
-                    .select([
-                      "seq",
-                      transcriptEventModelNavigationSql(database.db).as("navigation_json"),
-                      transcriptEventModelBytesSql(database.db, sql.lit(0)).as("model_bytes"),
-                      transcriptEventModelBytesSql(database.db, sql.lit(1)).as("retained_bytes"),
-                    ])
-                    .orderBy("seq", "asc");
-              for (const row of iterateSqliteQuerySync(database.db, query)) {
-                const raw =
-                  "exceptional_json" in row && typeof row.exceptional_json === "string"
-                    ? row.exceptional_json
-                    : null;
-                const bytes = (native: number, omitCheckpoint: boolean) =>
-                  raw === null
-                    ? native
-                    : Buffer.byteLength(
-                        projectModelContextJson(raw, false, omitCheckpoint),
-                        "utf8",
-                      );
-                const navigationJson =
-                  raw === null ? row.navigation_json : projectModelContextJson(raw, true);
-                // SAFETY: SQL preserves entry discriminants; this fresh object has no other owner.
-                const entry = JSON.parse(navigationJson) as ContextEntry;
-                entry.seq = row.seq;
-                yield {
-                  entry,
-                  bytes: bytes(row.model_bytes, false),
-                  withoutCheckpointBytes: bytes(row.retained_bytes, true),
-                  // PostgreSQL rows JSONB cannot decode use the JavaScript projection owner.
-                  ...(raw === null ? {} : { exceptional: true as const }),
-                };
-              }
-            },
-          });
+                database: database.db,
+                sessionId: resolved.sessionId,
+                generation: version.generation,
+                anchorId: through?.entryId,
+                maxEvents: limits?.maxEvents,
+                through: Math.min(
+                  version.rawSeq ?? -1,
+                  fence ? fence.beforeRawSeq - 1 : Infinity,
+                  through?.rawSeq ?? Infinity,
+                ),
+                *readRows(after, end) {
+                  const page = base.where("seq", ">", after).where("seq", "<=", end);
+                  const query = isPostgresSqlConnection(database.db)
+                    ? db
+                        .selectFrom(
+                          projectPostgresModelContextRowsSql(
+                            page.select(["seq", "event_json", "navigation_json"]),
+                          ).as("context"),
+                        )
+                        .selectAll()
+                    : page
+                        .select([
+                          "seq",
+                          transcriptEventModelNavigationSql(database.db).as("navigation_json"),
+                          transcriptEventModelBytesSql(database.db, sql.lit(0)).as("model_bytes"),
+                          transcriptEventModelBytesSql(database.db, sql.lit(1)).as(
+                            "retained_bytes",
+                          ),
+                        ])
+                        .orderBy("seq", "asc");
+                  for (const row of iterateSqliteQuerySync(database.db, query)) {
+                    const raw =
+                      "exceptional_json" in row && typeof row.exceptional_json === "string"
+                        ? row.exceptional_json
+                        : null;
+                    const bytes = (native: number, omitCheckpoint: boolean) =>
+                      raw === null
+                        ? native
+                        : Buffer.byteLength(
+                            projectModelContextJson(raw, false, omitCheckpoint),
+                            "utf8",
+                          );
+                    const navigationJson =
+                      raw === null ? row.navigation_json : projectModelContextJson(raw, true);
+                    // SAFETY: SQL preserves entry discriminants; this fresh object has no other owner.
+                    const entry = JSON.parse(navigationJson) as ContextEntry;
+                    entry.seq = row.seq;
+                    yield {
+                      entry,
+                      bytes: bytes(row.model_bytes, false),
+                      withoutCheckpointBytes: bytes(row.retained_bytes, true),
+                      // PostgreSQL rows JSONB cannot decode use the JavaScript projection owner.
+                      ...(raw === null ? {} : { exceptional: true as const }),
+                    };
+                  }
+                },
+              });
           if (!anchorFound) {
             throw new SessionTranscriptReadFenceError(
               "Completed-turn anchor is outside the admitted context",
@@ -748,9 +750,7 @@ function selectContextSuffixEntries(
     tree.nodes,
   );
   // Rows that continue one another are all on the path; anything else is not this case.
-  return path.length === tail.rows.length && path[0]?.seq === tail.rows[0]?.seq
-    ? path
-    : undefined;
+  return path.length === tail.rows.length && path[0]?.seq === tail.rows[0]?.seq ? path : undefined;
 }
 
 function hydrateContextEntry(eventJson: string, entry: ContextEntry): SessionTreeEntry {

@@ -471,7 +471,9 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
         }),
       );
       expect(sessionManagerMock.openAsync).toHaveBeenCalledOnce();
-      expect(sessionManagerMock.openAsync.mock.calls[0]?.[2]).toEqual(limits ?? { compaction: true });
+      expect(sessionManagerMock.openAsync.mock.calls[0]?.[2]).toEqual(
+        limits ?? { compaction: true },
+      );
     },
   );
 

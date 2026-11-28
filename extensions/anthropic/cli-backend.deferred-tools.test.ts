@@ -37,10 +37,9 @@ describe("Claude CLI deferred OpenClaw tools", () => {
         config: { plugins: { entries: { anthropic: { config } } } },
         agentId: "main",
       });
-    expect(managed({ managedNativeTools: { default: ["Bash"] }, deferredTools: ["theme"] })).toEqual([
-      "Bash",
-      "ToolSearch",
-    ]);
+    expect(
+      managed({ managedNativeTools: { default: ["Bash"] }, deferredTools: ["theme"] }),
+    ).toEqual(["Bash", "ToolSearch"]);
     expect(managed({ managedNativeTools: { default: ["Bash"] } })).toEqual(["Bash"]);
     // The default native WebSearch is a kept native tool, so it brings ToolSearch with it.
     expect(managed({ deferredTools: ["theme"] })).toEqual(["WebSearch", "ToolSearch"]);

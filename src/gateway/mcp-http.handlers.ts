@@ -14,12 +14,12 @@ import {
   resolveImageSanitizationLimits,
 } from "../agents/image-sanitization.js";
 import { formatToolNotAllowedInAutomation } from "../agents/scheduled-tool-policy.js";
-import { sanitizeContentBlocksImages } from "../agents/tool-images.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "../agents/tool-execution-error.js";
+import { sanitizeContentBlocksImages } from "../agents/tool-images.js";
 import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";

@@ -640,7 +640,6 @@ describe("web_fetch SSRF protection", () => {
     }
   });
 
-
   const domainPolicy = { hostnameAllowlist: ["example.com", "*.example.com"] };
   const privateError = /private|internal|blocked/i;
   const domainError =

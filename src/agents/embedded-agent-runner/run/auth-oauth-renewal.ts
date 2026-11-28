@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { Model } from "../../../llm/types.js";
+import { resolveSafeTimeoutDelayMs } from "../../../utils/timer-delay.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { getApiKeyForModelCore, type ResolvedProviderAuth } from "../../model-auth.js";
 import {
@@ -9,7 +10,6 @@ import {
   type RuntimeAuthState,
 } from "./helpers.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
-import { resolveSafeTimeoutDelayMs } from "../../../utils/timer-delay.js";
 
 /**
  * A run resolves its credential once and reuses it for every model call, so an OAuth

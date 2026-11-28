@@ -1751,7 +1751,8 @@ describe("mcp loopback server", () => {
     // same run; a finalize without the context dropped that trust on CLI runs.
     type Execution = { hookContext?: { sessionKey?: string } };
     const trusted = new WeakMap<object, string>();
-    const bound = (execution?: unknown) => (execution as Execution | undefined)?.hookContext?.sessionKey;
+    const bound = (execution?: unknown) =>
+      (execution as Execution | undefined)?.hookContext?.sessionKey;
     const prepare = vi.fn(async (args: unknown, execution?: unknown) => {
       const binding = bound(execution);
       if (binding) {

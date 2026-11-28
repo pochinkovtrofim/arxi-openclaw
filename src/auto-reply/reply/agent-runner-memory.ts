@@ -68,6 +68,7 @@ import {
   buildModelResolveContext,
   resolveRunThinkingLevelForFallbackCandidate,
 } from "./agent-runner-utils.js";
+import { runCliDayCompactionIfDue } from "./cli-day-compaction-run.js";
 import {
   resolveCompactionCompletionNotice,
   type CompactionNoticePhase,
@@ -92,7 +93,6 @@ import {
   settleFailedPreflightCompaction,
   shouldRunPreflightCompaction,
 } from "./memory-flush.js";
-import { runCliDayCompactionIfDue } from "./cli-day-compaction-run.js";
 import { appendPostCompactionRefreshPrompt } from "./post-compaction-context.js";
 import { refreshQueuedFollowupSession, type FollowupRun } from "./queue.js";
 import { startFollowupRunPreAdoptionHeartbeat } from "./queue/lifecycle.js";

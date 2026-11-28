@@ -302,10 +302,7 @@ it.each([
 });
 
 describe("resolveProfilesSubscriptionLimit", () => {
-  const block = (
-    blockedUntil: number,
-    extra: Partial<Stats> = {},
-  ): Stats => ({
+  const block = (blockedUntil: number, extra: Partial<Stats> = {}): Stats => ({
     blockedUntil,
     blockedReason: "subscription_limit",
     blockedSource: "wham",

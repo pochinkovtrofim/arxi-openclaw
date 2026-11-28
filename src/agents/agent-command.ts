@@ -351,7 +351,9 @@ async function agentCommandInternalOwned(
             };
           const isSessionRollover =
             isNewSession && (initialEntry.sessionId !== sessionId || automaticReset !== undefined);
-          const entry = isSessionRollover ? clearRotatedSessionMetadata(initialEntry) : initialEntry;
+          const entry = isSessionRollover
+            ? clearRotatedSessionMetadata(initialEntry)
+            : initialEntry;
           if (automaticReset) {
             entry.lifecycleRevision = randomUUID();
             entry.agentHarnessId = undefined;
@@ -394,7 +396,8 @@ async function agentCommandInternalOwned(
                   current?.lifecycleRevision === automaticReset.expectedLifecycleRevision) &&
                 (current === undefined
                   ? allowCreate
-                  : current.sessionId === (isSessionRollover ? initialEntry.sessionId : sessionId) &&
+                  : current.sessionId ===
+                      (isSessionRollover ? initialEntry.sessionId : sessionId) &&
                     current.lifecycleRevision === initialEntry.lifecycleRevision)
               );
             },

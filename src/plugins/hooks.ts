@@ -505,12 +505,9 @@ export function createHookRunner(
               : selection.invoke(current, invocation.invoke);
           const promise = projected ? handlerPromise.finally(projected.dispose) : handlerPromise;
           try {
-            const outcome = await awaitHook(
-              current,
-              promise,
-              voidHookTimeoutMsByHook[hookName],
-              { unref: optionsValue.unrefTimeout ?? true },
-            );
+            const outcome = await awaitHook(current, promise, voidHookTimeoutMsByHook[hookName], {
+              unref: optionsValue.unrefTimeout ?? true,
+            });
             if (outcome === HOOK_REPLACED) {
               registration = selection.current(hook);
             }

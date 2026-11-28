@@ -100,9 +100,7 @@ describe("Code Mode guest execution", () => {
   });
 
   it("removes shell-computation guidance when a client shadows the shell tool", () => {
-    const { ctx, catalogRef, tools } = createGuestHarness([
-      fakeTool("exec", "Run shell command"),
-    ]);
+    const { ctx, catalogRef, tools } = createGuestHarness([fakeTool("exec", "Run shell command")]);
     const catalogPrompt = () => buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []);
     const exec = tools[0]!;
     const description = exec.description;

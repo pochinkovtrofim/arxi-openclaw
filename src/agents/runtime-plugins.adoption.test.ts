@@ -69,7 +69,9 @@ beforeEach(() => {
   hoisted.adoptRuntimeContextEngineRegistrations.mockImplementation((target) => target);
   hoisted.adoptRuntimeWidgetPresenterRegistrations.mockImplementation((target) => target);
   hoisted.adoptRuntimeToolPolicyRegistrations.mockImplementation((target) => target);
-  hoisted.resolveAgentRuntimePluginSelections.mockImplementation((_config, selections) => selections);
+  hoisted.resolveAgentRuntimePluginSelections.mockImplementation(
+    (_config, selections) => selections,
+  );
   hoisted.resolveAgentRuntimePluginLoadPlan.mockImplementation(({ config }) => ({
     config,
     pluginIds: ["codex", "memory-core"],
