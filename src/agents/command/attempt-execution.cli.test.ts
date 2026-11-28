@@ -2085,7 +2085,8 @@ describe("CLI attempt execution", () => {
         inputProvenance: { kind: "external_user" as const, sourceChannel: "telegram" },
         ...("lane" in testCase ? { lane: testCase.lane } : {}),
       };
-      const sessionKey = `agent:main:arxi:${chatType ?? "group"}:policy-test`;
+      // The key names the conversation the turn is routed to; only the stored entry is stale.
+      const sessionKey = `agent:main:arxi:${("chatType" in runContext ? runContext.chatType : undefined) ?? chatType ?? "group"}:policy-test`;
       const sessionEntry = { ...makeSessionEntry(`session-${name}`), chatType };
       const embedded = await runOpenClawEmbeddedAttemptForTest({
         config: cfg,
@@ -2095,7 +2096,7 @@ describe("CLI attempt execution", () => {
         sessionEntry,
         runId: name,
       });
-      expect(resolveReplyExpectation(embedded), "DBG " + JSON.stringify({ t: (embedded as any).terminalReplyExpectation, mc: (embedded as any).messageChannel, sk: (embedded as any).sessionKey, ct: (embedded as any).chatType, ce: (embedded as any).sessionEntry?.chatType })).toBe(expected);
+      expect(resolveReplyExpectation(embedded)).toBe(expected);
       const sessionStore = { [sessionKey]: sessionEntry };
       await writeSessionStoreSeed(sessionStore);
       runCliAgentMock.mockResolvedValueOnce(makeCliResult("cli completion"));
