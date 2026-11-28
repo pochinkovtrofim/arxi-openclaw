@@ -327,7 +327,7 @@ describe("CronService failure repair", () => {
       { delivery: { ...createTelegramDelivery(), bestEffort: true } },
       [0, 0, 1],
     ],
-    ["alerts disabled", { failureAlert: false }, [0, 0, 1]],
+    ["alerts disabled", { failureAlert: false }, [0, 0, 0]],
   ])(
     "notifies a terminal one-shot script failure: %s",
     (_name, jobOptions, [repairs, alerts, notices], rejectRepair = false) =>
