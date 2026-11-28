@@ -17,7 +17,10 @@ import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.js";
+import {
+  buildSessionResetBoundaryEvent,
+  type SessionResetBoundaryRequest,
+} from "./session-reset-boundary-event.js";
 
 const sessionKey = "agent:main:cron:steward";
 const sessionId = "steward-window";
@@ -83,7 +86,7 @@ describe("SQLite reset boundary", () => {
 
   function seedAndReset(
     events: Record<string, unknown>[],
-    request: Omit<SessionResetBoundaryWrite, "cwd">,
+    request: SessionResetBoundaryRequest,
   ) {
     const boundary: SessionResetBoundaryWrite = { ...request, cwd: "/w" };
     const scope = resolveSqliteReadScope({ agentId: "main", sessionKey, storePath });

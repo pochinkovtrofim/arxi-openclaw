@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { McpToolCatalog, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
+import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 
 const mocks = vi.hoisted(() => {
   const advertised = new Map<string, McpToolCatalog>();

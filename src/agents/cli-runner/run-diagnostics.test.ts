@@ -140,90 +140,74 @@ describe("Claude CLI run diagnostics", () => {
   it("reports the run's time after its model turn ended as its own stage under the run span", async () => {
     const runId = "settle-run";
     const diagnostics = captureLifecycle(runId);
-    try {
-      await runClaudeCliAgentTurnWithDiagnostics(
-        { runId, sessionId: "settle-session" },
-        async () => {
-          noteCliTurnEnded(runId, Date.now());
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, 30);
-          });
-          return { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
-        },
-      );
-      await flushDiagnosticEvents();
-      // Stage events are dispatched asynchronously, so only membership is fixed.
-      const types = diagnostics.events.map(({ event }) => event.type);
-      expect(types.toSorted()).toEqual(
-        [
-          "harness.run.started",
-          "run.started",
-          "context.stages",
-          "run.completed",
-          "harness.run.completed",
-        ].toSorted(),
-      );
-      const run = diagnostics.events.find(({ event }) => event.type === "run.started")?.event;
-      const stage = diagnostics.events.find(({ event }) => event.type === "context.stages")?.event;
-      const [settle] = (
-        stage as { stages: Array<{ name: string; startedAt: number; endedAt: number }> }
-      ).stages;
-      expect(settle?.name).toBe(CLI_RUN_SETTLE_STAGE);
-      expect(settle!.endedAt - settle!.startedAt).toBeGreaterThanOrEqual(25);
-      expect(stage?.trace?.parentSpanId).toBe(run?.trace?.spanId);
-      // The mark is taken once.
-      expect(takeCliTurnEnd(runId)).toBeUndefined();
-    } finally {
-      diagnostics.unsubscribe();
-    }
+    await runClaudeCliAgentTurnWithDiagnostics(
+      { runId, sessionId: "settle-session" },
+      async () => {
+        noteCliTurnEnded(runId, Date.now());
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 30);
+        });
+        return { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
+      },
+    );
+    await waitForDiagnosticEventsDrained();
+    // Stage events are dispatched asynchronously, so only membership is fixed.
+    const types = diagnostics.events.map(({ event }) => event.type);
+    expect(types.toSorted()).toEqual(
+      [
+        "harness.run.started",
+        "run.started",
+        "context.stages",
+        "run.completed",
+        "harness.run.completed",
+      ].toSorted(),
+    );
+    const run = diagnostics.events.find(({ event }) => event.type === "run.started")?.event;
+    const stage = diagnostics.eventOf("context.stages");
+    const [settle] = stage.stages;
+    expect(settle?.name).toBe(CLI_RUN_SETTLE_STAGE);
+    expect(settle!.endedAt - settle!.startedAt).toBeGreaterThanOrEqual(25);
+    expect(stage?.trace?.parentSpanId).toBe(run?.trace?.spanId);
+    // The mark is taken once.
+    expect(takeCliTurnEnd(runId)).toBeUndefined();
   });
 
   it("shows each cleanup step after the model turn inside the settle stage", async () => {
     const runId = "settle-steps-run";
     const diagnostics = captureLifecycle(runId);
-    try {
-      await runClaudeCliAgentTurnWithDiagnostics({ runId, sessionId: "settle-steps" }, async () => {
-        const turnEnd = Date.now();
-        // A step before the turn ended is not part of its settlement.
-        noteCliSettleStep(runId, "cli-outer-resource", turnEnd - 5, turnEnd - 1);
-        noteCliTurnEnded(runId, turnEnd);
-        noteCliSettleStep(runId, "cli-backend-release", turnEnd + 1, turnEnd + 3);
-        noteCliSettleStep(runId, "cli-bundle-mcp-retire", turnEnd + 3, turnEnd + 4);
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 10);
-        });
-        return { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
+    await runClaudeCliAgentTurnWithDiagnostics({ runId, sessionId: "settle-steps" }, async () => {
+      const turnEnd = Date.now();
+      // A step before the turn ended is not part of its settlement.
+      noteCliSettleStep(runId, "cli-outer-resource", turnEnd - 5, turnEnd - 1);
+      noteCliTurnEnded(runId, turnEnd);
+      noteCliSettleStep(runId, "cli-backend-release", turnEnd + 1, turnEnd + 3);
+      noteCliSettleStep(runId, "cli-bundle-mcp-retire", turnEnd + 3, turnEnd + 4);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 10);
       });
-      await flushDiagnosticEvents();
-      const stage = diagnostics.events.find(({ event }) => event.type === "context.stages")?.event;
-      const [settle, ...steps] = (
-        stage as { stages: Array<{ name: string; startedAt: number; endedAt: number }> }
-      ).stages;
-      expect(settle?.name).toBe(CLI_RUN_SETTLE_STAGE);
-      expect(steps.map((step) => [step.name, step.endedAt - step.startedAt])).toEqual([
-        ["cli-run-settle-backend-release", 2],
-        ["cli-run-settle-bundle-mcp-retire", 1],
-      ]);
-      expect(takeCliSettleSteps(runId)).toEqual([]);
-    } finally {
-      diagnostics.unsubscribe();
-    }
+      return { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
+    });
+    await waitForDiagnosticEventsDrained();
+    const stage = diagnostics.eventOf("context.stages");
+    const [settle, ...steps] = stage.stages;
+    expect(settle?.name).toBe(CLI_RUN_SETTLE_STAGE);
+    expect(steps.map((step) => [step.name, step.endedAt - step.startedAt])).toEqual([
+      ["cli-run-settle-backend-release", 2],
+      ["cli-run-settle-bundle-mcp-retire", 1],
+    ]);
+    expect(takeCliSettleSteps(runId)).toEqual([]);
   });
 
   it("ignores a turn mark left before the run started", async () => {
     const runId = "stale-settle-run";
     noteCliTurnEnded(runId, Date.now() - 60_000);
     const diagnostics = captureLifecycle(runId);
-    try {
-      await runClaudeCliAgentTurnWithDiagnostics({ runId, sessionId: "stale" }, async () => ({
-        payloads: [{ text: "done" }],
-        meta: { durationMs: 1 },
-      }));
-      await flushDiagnosticEvents();
-      expect(diagnostics.events.map(({ event }) => event.type)).not.toContain("context.stages");
-    } finally {
-      diagnostics.unsubscribe();
-    }
+    await runClaudeCliAgentTurnWithDiagnostics({ runId, sessionId: "stale" }, async () => ({
+      payloads: [{ text: "done" }],
+      meta: { durationMs: 1 },
+    }));
+    await waitForDiagnosticEventsDrained();
+    expect(diagnostics.events.map(({ event }) => event.type)).not.toContain("context.stages");
   });
 
   it("keeps a bounded number of unclaimed turn marks", () => {

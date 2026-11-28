@@ -105,7 +105,7 @@ describe("prepared runtime tool policy adoption", () => {
     const adopted = adoptRuntimeToolPolicyRegistrations(target, runtime, {
       plugins: {
         entries: {
-          approval: { hooks: { allowConversationAccess: true, allowPromptInjection: false } },
+          approval: { hooks: { allowConversationAccess: true, allowPromptModification: false } },
         },
       },
     });

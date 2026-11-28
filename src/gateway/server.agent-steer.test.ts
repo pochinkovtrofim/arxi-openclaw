@@ -164,7 +164,6 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
         updatedAt: Date.now(),
         agentHarnessId: "openclaw",
         permissionMode: "full",
-        restartRecoveryTerminalRunIds: ["unrelated-completed-source"],
       },
     },
   });

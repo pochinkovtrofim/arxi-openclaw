@@ -7,7 +7,7 @@ import { consumeMcpCodeModeGuestResult, projectMcpCallToolResult } from "./mcp-c
 import {
   attachInternalToolResultProvenance,
   getInternalToolResultProvenance,
-} from "./runtime/internal-hooks.js";
+} from "../../packages/agent-core/src/internal-hooks.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 afterEach(() => initializeGlobalHookRunner(createMockPluginRegistry([])));
@@ -42,7 +42,6 @@ describe("terminal result transformation boundary", () => {
         agentId: "main",
         runId: "transform",
         sessionKey: "private",
-        loopDetection: { enabled: false },
       },
       { emitDiagnostics: false },
     );
@@ -69,7 +68,7 @@ describe("terminal result transformation boundary", () => {
     );
     const wrapped = wrapToolWithBeforeToolCallHook(
       source,
-      { runId: "revoked", loopDetection: { enabled: false } },
+      { runId: "revoked" },
       { emitDiagnostics: false },
     );
     await expect(wrapped.execute("call", {})).rejects.toThrow("revoked");
@@ -104,7 +103,7 @@ describe("terminal result transformation boundary", () => {
     );
     const wrapped = wrapToolWithBeforeToolCallHook(
       source,
-      { runId: "mcp", loopDetection: { enabled: false } },
+      { runId: "mcp" },
       { emitDiagnostics: false },
     );
     const result = await wrapped.execute("mcp-call", {});

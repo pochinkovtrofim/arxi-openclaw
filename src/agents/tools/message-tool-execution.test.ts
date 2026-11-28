@@ -898,18 +898,10 @@ describe("host-admitted current message actions", () => {
     const handleAction = vi.fn(async (_ctx: ChannelMessageActionContext) =>
       jsonResult({ ok: true }),
     );
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "workspace",
-          source: "test",
-          plugin: {
-            ...workspaceTestPlugin,
-            actions: { describeMessageTool: () => ({ actions: ["react"] }), handleAction },
-          } satisfies ChannelPlugin,
-        },
-      ]),
-    );
+    registerMessageChannel({
+      ...workspaceTestPlugin,
+      actions: { describeMessageTool: () => ({ actions: ["react"] }), handleAction },
+    } satisfies ChannelPlugin);
     const identity = {
       agentId: "main",
       runId: "admitted-run",
@@ -941,7 +933,6 @@ describe("host-admitted current message actions", () => {
         currentChannelId: "C123",
         currentMessageId: "4242",
         messageActionTurnCapability: capability,
-        ...secretDeps,
       });
       await tool.execute("react-call", { action: "react", emoji: "👍" });
       const ctx = handleAction.mock.calls[0]?.[0];

@@ -11,6 +11,11 @@ import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import type {
+  DiagnosticModelCallCompletedEvent,
+  DiagnosticModelCallErrorEvent,
+  DiagnosticModelCallStartedEvent,
+} from "../../infra/diagnostic-model-call-types.js";
 import type { CliOutput } from "../cli-output-contracts.js";
 import {
   CLI_LANE_QUEUE_STAGE,
@@ -24,6 +29,19 @@ vi.mock("./cli-live-session-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./cli-live-session-registry.js")>()),
   getCliLiveSessionStartReason: () => startReason.value,
 }));
+
+type ModelCallEvent =
+  | DiagnosticModelCallStartedEvent
+  | DiagnosticModelCallCompletedEvent
+  | DiagnosticModelCallErrorEvent;
+const isModelCallEvent = (event: DiagnosticEventPayload): event is ModelCallEvent =>
+  event.type.startsWith("model.call.");
+const isRequestCompleted = (
+  event: DiagnosticEventPayload,
+): event is DiagnosticModelCallCompletedEvent =>
+  event.type === "model.call.completed" && event.observationUnit === "request";
+const usageOf = (event: ModelCallEvent | undefined) =>
+  event?.type === "model.call.started" ? undefined : event?.usage;
 
 const CONTENT_LIMIT_BYTES = 128 * 1024;
 
@@ -294,7 +312,8 @@ describe("Claude CLI model-call diagnostics", () => {
       await waitForDiagnosticEventsDrained();
 
       const modelEvents = events.filter(
-        (event) => event.type === "model.call.started" || event.type === "model.call.completed",
+        (event): event is DiagnosticModelCallStartedEvent | DiagnosticModelCallCompletedEvent =>
+          event.type === "model.call.started" || event.type === "model.call.completed",
       );
       const turn = modelEvents.filter((event) => event.observationUnit === "turn");
       const steps = modelEvents.filter((event) => event.observationUnit === "request");
@@ -344,7 +363,7 @@ describe("Claude CLI model-call diagnostics", () => {
         usage: { input: 30, output: 5, cacheRead: 110, total: 145 },
       });
       const sum = (key: "input" | "output" | "cacheRead" | "total") =>
-        (done1?.usage?.[key] ?? 0) + (done2?.usage?.[key] ?? 0);
+        (usageOf(done1)?.[key] ?? 0) + (usageOf(done2)?.[key] ?? 0);
       expect(turn[1]?.usage).toEqual({ input: 40, output: 25, cacheRead: 210, total: 275 });
       expect(sum("input")).toBe(40);
       expect(sum("output")).toBe(25);
@@ -415,9 +434,7 @@ describe("Claude CLI model-call diagnostics", () => {
       diagnostics.observeStep({ kind: "message_stop" });
       diagnostics.emitCompleted({ text: "x" } as CliOutput);
       await waitForDiagnosticEventsDrained();
-      const done = events.filter(
-        (event) => event.type === "model.call.completed" && event.observationUnit === "request",
-      );
+      const done = events.filter(isRequestCompleted);
       expect(done.map((event) => event.usage)).toEqual([
         { input: 2, output: 40, cacheRead: 0, cacheWrite: 158_721, total: 158_763 },
         { input: 2, output: 7, cacheRead: 0, cacheWrite: 158_721, total: 158_730 },
@@ -453,7 +470,7 @@ describe("Claude CLI model-call diagnostics", () => {
       failed.diagnostics.emitError(new Error("again"));
       await waitForDiagnosticEventsDrained();
       const failedTypes = failed.events
-        .filter((event) => event.type.startsWith("model.call."))
+        .filter(isModelCallEvent)
         .map((event) => `${event.observationUnit}:${event.type}`);
       expect(failedTypes).toEqual([
         "turn:model.call.started",
@@ -471,7 +488,7 @@ describe("Claude CLI model-call diagnostics", () => {
       await waitForDiagnosticEventsDrained();
       expect(
         completed.events
-          .filter((event) => event.type.startsWith("model.call."))
+          .filter(isModelCallEvent)
           .map((event) => `${event.observationUnit}:${event.type}`),
       ).toEqual([
         "turn:model.call.started",

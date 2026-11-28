@@ -39,7 +39,7 @@ describe("Gateway MCP loopback deferred tools", () => {
       ["sessions_spawn", { "anthropic/alwaysLoad": false }],
       ["google_workspace__google_artifact_get", { "anthropic/alwaysLoad": false }],
     ]);
-    expect(listed[1]).toMatchObject(buildMcpToolSchema([tools[1]])[0]);
+    expect(listed[1]).toMatchObject(buildMcpToolSchema([tools[1]!])[0]!);
   });
 
   it("still runs a deferred tool once Claude loads it", async () => {

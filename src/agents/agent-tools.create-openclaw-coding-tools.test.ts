@@ -357,7 +357,7 @@ describe("createOpenClawCodingTools", () => {
     await expectOwnerGated(tools, "gateway");
     await expectOwnerGated(tools, "nodes");
     await expectOwnerGated(tools, "openclaw");
-    expect(latestCreateOpenClawToolsOptions().cronSelfRemoveOnlyJobId).toBe("cron-current");
+    expect(lastCoreOptions().cronSelfRemoveOnlyJobId).toBe("cron-current");
 
     await expectOwnerGated(
       createOpenClawCodingTools({ trigger: "cron", senderIsOwner: false }),

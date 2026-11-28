@@ -3,7 +3,6 @@ import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-
 import {
   formatBillingErrorMessage,
   renderExternalRunFailureText,
-  renderHeartbeatRunFailureCopy,
   renderRateLimitOrOverloadedCopy,
 } from "../agents/failover/user-copy.js";
 import { formatTransportErrorCopy } from "../shared/assistant-error-format.js";
@@ -55,7 +54,6 @@ it("passes classified presentation facts without provider diagnostics", () => {
       raw: `quota resets in 10 min: ${secret}`,
     }),
   ).toBe("safe copy");
-  expect(renderHeartbeatRunFailureCopy(secret)).toBe("safe copy");
   expect(
     renderAssistantRequestFailureCopy({
       provider: secret,
@@ -67,7 +65,6 @@ it("passes classified presentation facts without provider diagnostics", () => {
   expect(handler.mock.calls.map(([event]) => event)).toEqual([
     { code: "billing" },
     { code: "rate_limit" },
-    { code: "heartbeat_failure" },
     { code: "assistant_request_failure", reason: "auth" },
   ]);
 });

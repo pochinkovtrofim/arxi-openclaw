@@ -890,9 +890,9 @@ it("re-admits a deferred agent after an in-process restart stops its pending ins
     }
   }
   const workerPath = paths[1]!;
-  const pause = pauseIntegrityInspections({
+  const pause = pauseIntegrityInspection({
     root: resolveStateDir(env),
-    paths: [workerPath],
+    pathname: workerPath,
   });
   Object.assign(env, pause.env);
   let server: Awaited<ReturnType<typeof startTestGatewayServer>> | undefined;
@@ -906,7 +906,7 @@ it("re-admits a deferred agent after an in-process restart stops its pending ins
         auth: { mode: "none" },
       });
       await server.startupSettled;
-      await vi.waitFor(() => expect(fs.existsSync(pause.enteredPaths[0]!)).toBe(true));
+      await vi.waitFor(() => expect(fs.existsSync(pause.enteredPath)).toBe(true));
       const abandoned = readAgentDatabaseAdmissionRefusal("worker", { env });
       expect(abandoned).toMatchObject({ code: "agent-database-inspection-pending" });
 

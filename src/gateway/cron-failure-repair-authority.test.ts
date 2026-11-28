@@ -23,9 +23,7 @@ function admit(
     request: {} as AgentRunRequest,
     client: createSyntheticPluginRuntimeClient({ cronFailureRepairJobId: "job-1" }),
     inputProvenance: provenance,
-    hasRestoredCronContinuation: false,
     isOneShotModelRun: false,
-    isRestartRecoveryResumeRun: false,
     ...overrides,
   });
 }

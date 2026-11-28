@@ -7,7 +7,7 @@ import {
 import { createComputerTool } from "../agents/tools/computer-tool.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import {
-  McpLoopbackToolCache as ToolCache,
+  McpLoopbackToolCache,
   resolveMcpLoopbackPolicyTools as resolvePolicy,
   resolveMcpLoopbackScopedTools as resolveExact,
 } from "./mcp-http.runtime.js";
@@ -62,7 +62,7 @@ function computerNode(nodeId: string, actions: string[]) {
 }
 
 function readComputerActions(
-  resolved: Awaited<ReturnType<ToolCache["resolve"]>>,
+  resolved: Awaited<ReturnType<McpLoopbackToolCache["resolve"]>>,
 ): string[] | undefined {
   const computer = resolved.toolSchema.find((tool) => tool.name === "computer");
   expect(computer).toBeDefined();
@@ -174,9 +174,9 @@ describe("a grant that lists more than it may call", () => {
 });
 
 describe("McpLoopbackToolCache", () => {
-  let cache: ToolCache;
+  let cache: McpLoopbackToolCache;
   beforeEach(() => {
-    cache = new ToolCache();
+    cache = new McpLoopbackToolCache();
   });
   it("does not let a source-less cached list hide a later admitted writer", async () => {
     const params = scopeParams({ toolsAllow: ["sessions"] });
@@ -365,7 +365,7 @@ describe("MCP loopback Computer Use schema", () => {
         throw new Error("node inventory must not be queried");
       });
 
-      const resolved = await new ToolCache().resolve(
+      const resolved = await new McpLoopbackToolCache().resolve(
         scopeParams({
           ...policy,
           sessionKey: "agent:main:main",
@@ -380,7 +380,7 @@ describe("MCP loopback Computer Use schema", () => {
   );
 
   it("unions approved actions across distinct paired node identities", async () => {
-    const cache = new ToolCache();
+    const cache = new McpLoopbackToolCache();
     const scope = scopeParams({
       cfg: { tools: { allow: ["computer"] } },
       sessionKey: "agent:main:main",

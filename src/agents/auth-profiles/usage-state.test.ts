@@ -1,9 +1,9 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createAuthProfileUsageStore as makeStore } from "./credential-fixtures.test-support.js";
-import type { ProfileUsageStats as Stats } from "./types.js";
+import type { AuthProfileStore, ProfileUsageStats as Stats } from "./types.js";
 import {
   clearExpiredCooldowns,
   resetAuthProfileFailureState,
@@ -304,21 +304,21 @@ it.each([
 describe("resolveProfilesSubscriptionLimit", () => {
   const block = (
     blockedUntil: number,
-    extra: Partial<ProfileUsageStats> = {},
-  ): ProfileUsageStats => ({
+    extra: Partial<Stats> = {},
+  ): Stats => ({
     blockedUntil,
     blockedReason: "subscription_limit",
     blockedSource: "wham",
     ...extra,
   });
-  const store = (usageStats: Record<string, ProfileUsageStats>): AuthProfileStore => ({
+  const store = (usageStats: Record<string, Stats>): AuthProfileStore => ({
     version: 1,
     profiles: Object.fromEntries(
       Object.keys(usageStats).map((id) => [id, { type: "api_key", provider: "openai", key: "k" }]),
     ),
     usageStats,
   });
-  const resolve = (usageStats: Record<string, ProfileUsageStats>, forModel?: string) =>
+  const resolve = (usageStats: Record<string, Stats>, forModel?: string) =>
     resolveProfilesSubscriptionLimit(store(usageStats), Object.keys(usageStats), forModel, now);
 
   it("names the earliest reset when every profile's plan is used up", () => {

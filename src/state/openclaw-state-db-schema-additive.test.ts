@@ -138,7 +138,7 @@ it("installs additive DDL on the write runner's connection and rolls it back the
 it("installs task-flow Automation obligations as same-version additive schema", () => {
   const database = new DatabaseSync(":memory:");
   try {
-    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};`);
+    database.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
     ensureTaskFlowAutomationObligationSchema(database);
     expect(
       database
@@ -146,7 +146,7 @@ it("installs task-flow Automation obligations as same-version additive schema", 
         .get("task_flow_automation_obligations"),
     ).toEqual({ name: "task_flow_automation_obligations" });
     expect(database.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: SCHEMA_VERSION,
     });
     expect(
       getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false }),
@@ -190,7 +190,7 @@ it("lazily adds allowed_hosts to a v6 secret store without changing user_version
 it("installs task-flow history as same-version additive schema for candidate reopen", () => {
   const database = new DatabaseSync(":memory:");
   try {
-    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};`);
+    database.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
     ensureTaskFlowHistorySchema(database);
 
     expect(
@@ -207,7 +207,7 @@ it("installs task-flow history as same-version additive schema for candidate reo
       "task_flow_history_streams",
     ]);
     expect(database.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: SCHEMA_VERSION,
     });
     // The normal same-version runtime projection omits feature-local tables, so
     // a previous reader accepts a database after the candidate has enabled history.

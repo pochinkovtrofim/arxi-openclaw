@@ -363,7 +363,7 @@ it.each(["commit", "rollback"] as const)(
     const kept = hookCron;
     assert(kept);
     const firstList = vi.spyOn(first, "list").mockResolvedValue([]);
-    expect(() => hookGetter()).toThrow("no longer active");
+    expect(() => hookGetter!()).toThrow("no longer active");
     await expect(Promise.resolve().then(() => kept.list())).rejects.toThrow("no longer active");
     expect(firstList).not.toHaveBeenCalled();
     const stale = serviceGetter();

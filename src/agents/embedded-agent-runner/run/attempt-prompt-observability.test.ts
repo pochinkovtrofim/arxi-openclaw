@@ -86,8 +86,8 @@ describe("observeEmbeddedAttemptPrompt", () => {
       timedOut: true,
     });
 
-    observeEmbeddedAttemptPrompt(createInput());
-    observeEmbeddedAttemptPrompt(createInput());
+    observe();
+    observe();
 
     expect(hoisted.emitTrustedDiagnosticEvent).toHaveBeenNthCalledWith(
       1,

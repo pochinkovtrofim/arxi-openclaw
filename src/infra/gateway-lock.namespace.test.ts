@@ -118,22 +118,16 @@ describe("gateway lock namespaces", () => {
       // The clone keeps this process's boot and PID namespace; only its host is new.
       expect(readGatewayLockProcessNamespace()).toEqual({ ...namespace, host: "owner-clone" });
       expect(boot).not.toHaveBeenCalled();
-      // The owner's preceding Gateway ran on that host in another boot. Its fresh
-      // heartbeat must not keep it foreign: a different boot on this host is dead.
+      // The owner's preceding Gateway ran on that host in another boot: dead.
       const previousBoot = {
         ...namespace,
         host: "owner-clone",
         identity: "fedcba98-7654-3210-fedc-ba9876543210",
       };
+      expect(classifyGatewayOwnerProcessNamespace(previousBoot)).toBe("dead");
+      // A foreign host still cannot be proven dead.
       expect(
-        classifyGatewayOwnerProcessNamespace(previousBoot, { readHeartbeatAt: () => Date.now() }),
-      ).toBe("dead");
-      // A foreign host with a fresh heartbeat still cannot be proven dead.
-      expect(
-        classifyGatewayOwnerProcessNamespace(
-          { ...previousBoot, host: "another-host" },
-          { readHeartbeatAt: () => Date.now() },
-        ),
+        classifyGatewayOwnerProcessNamespace({ ...previousBoot, host: "another-host" }),
       ).toBe("unknown");
     } finally {
       platform.mockRestore();

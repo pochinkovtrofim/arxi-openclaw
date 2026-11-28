@@ -55,7 +55,10 @@ vi.mock("./mcp-oauth.js", () => ({
   startMcpOAuthAuthorization: startAuthorization,
 }));
 
+const created: Array<Parameters<CreateSessionMcpRuntime>[0]> = [];
+
 function createTestRuntime(params: Parameters<CreateSessionMcpRuntime>[0]) {
+  created.push(params);
   const catalog = params.includeServerNames?.has("calendar")
     ? fixtureCatalog("calendar", [{ toolName: "events", fallbackDescription: "List events" }], 1)
     : { version: 1, generatedAt: 1, servers: {}, tools: [] };
@@ -68,6 +71,7 @@ describe("requester MCP connect runtime", () => {
   let manager: ReturnType<typeof createSessionMcpRuntimeManager>;
 
   beforeEach(() => {
+    created.length = 0;
     oauthStatus.mockReset().mockResolvedValue([{ state: "unauthenticated" }]);
     startAuthorization.mockReset().mockResolvedValue({ status: "redirect", authorizationUrl });
     manager = createSessionMcpRuntimeManager({ createRuntime: createTestRuntime });

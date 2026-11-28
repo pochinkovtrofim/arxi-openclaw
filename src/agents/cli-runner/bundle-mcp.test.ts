@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { McpServerConfig } from "../../config/types.mcp.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -313,6 +313,10 @@ describe("prepareCliBundleMcpConfig", () => {
 });
 
 type SearchConfig = NonNullable<NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["search"]>;
+const searchCleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  await Promise.all(searchCleanups.splice(0).map((cleanup) => cleanup()));
+});
 
 async function prepareSearchConfig(
   mode: "claude-config-file" | "codex-config-overrides",
@@ -330,6 +334,9 @@ async function prepareSearchConfig(
     },
     env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: "" },
   });
+  if (prepared.cleanup) {
+    searchCleanups.push(prepared.cleanup);
+  }
   return prepared;
 }
 

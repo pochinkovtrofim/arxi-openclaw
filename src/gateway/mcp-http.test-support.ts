@@ -79,7 +79,8 @@ export function scopedToolFixture<T>(tools: T[], workspaceDir: string) {
   return {
     agentId: "main",
     workspaceDir,
-    captureFinalCronCreatorTools: undefined,
+    rebuildWithPairedComputerUse: undefined,
+    captureFinalCallableTools: () => {},
     tools,
   };
 }

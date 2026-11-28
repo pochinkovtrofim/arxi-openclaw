@@ -221,7 +221,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible gate", () => {
 
   it("preserves host-owned Owner and cron provenance for CLI prompt hooks", async () => {
     const chatId = `telegram-private:axi_${"a".repeat(32)}:123`;
-    await runGate({
+    await runDispatch({
       trigger: "user",
       senderId: "owner-123",
       senderIsOwner: true,
@@ -240,7 +240,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible gate", () => {
       inputProvenance: { kind: "external_user", sourceChannel: "telegram" },
     });
 
-    await runGate({
+    await runDispatch({
       trigger: "cron",
       sessionKey: "agent:main:cron:arxi-proactive-steward",
       inputProvenance: {

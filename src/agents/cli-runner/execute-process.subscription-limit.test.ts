@@ -8,7 +8,11 @@ import { FailoverError } from "../failover-error.js";
 import { claudeSubscriptionLimitError } from "./execute-process.js";
 
 const claude = {
-  backend: { command: "claude", output: "jsonl" as const, jsonlDialect: "claude-stream-json" },
+  backend: {
+    command: "claude",
+    output: "jsonl" as const,
+    jsonlDialect: "claude-stream-json" as const,
+  },
   context: { backendResolved: { id: "claude-cli" } },
 };
 const failure = () =>

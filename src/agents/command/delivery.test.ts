@@ -287,12 +287,12 @@ describe("deliverAgentCommandResult payload normalization", () => {
   });
 
   it("carries the gateway-owned delivery purpose through durable final delivery", async () => {
-    await deliverAgentCommandResultForTest({
+    await deliverForTest({
       opts: { nativeDeliveryPurpose: "direct_owner_reply" },
       payloads: [{ text: "final answer" }],
     });
 
-    expect(latestOutboundDeliveryArgs().nativeDeliveryPurpose).toBe("direct_owner_reply");
+    expect(outboundArgs().nativeDeliveryPurpose).toBe("direct_owner_reply");
   });
 
   it("keeps runtime error payloads out of a host-owned turn that delivers authored output only", async () => {

@@ -106,6 +106,7 @@ async function plan(
         runId: attempt.runId,
         approvalReviewerDeviceId: undefined,
         channelId: undefined,
+        requester: undefined,
         trace: { traceId: "1234567890abcdef1234567890abcdef" },
         onToolOutcome: undefined,
         allocateToolOutcomeOrdinal: undefined,

@@ -1751,15 +1751,15 @@ describe("mcp loopback server", () => {
     // same run; a finalize without the context dropped that trust on CLI runs.
     type Execution = { hookContext?: { sessionKey?: string } };
     const trusted = new WeakMap<object, string>();
-    const bound = (execution?: Execution) => execution?.hookContext?.sessionKey;
-    const prepare = vi.fn(async (args: unknown, execution?: Execution) => {
+    const bound = (execution?: unknown) => (execution as Execution | undefined)?.hookContext?.sessionKey;
+    const prepare = vi.fn(async (args: unknown, execution?: unknown) => {
       const binding = bound(execution);
       if (binding) {
         trusted.set(args as object, binding);
       }
       return args;
     });
-    const finalize = vi.fn((args: unknown, prior: unknown, execution?: Execution) => {
+    const finalize = vi.fn((args: unknown, prior: unknown, execution?: unknown) => {
       const old = trusted.get(prior as object);
       trusted.delete(prior as object);
       const binding = bound(execution);

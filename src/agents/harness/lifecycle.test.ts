@@ -423,7 +423,7 @@ describe("AgentHarness lifecycle runner", () => {
     const diagnostics = captureDiagnosticEvents();
     try {
       await runAgentHarnessLifecycleAttempt(harness, params);
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }

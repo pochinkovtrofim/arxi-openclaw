@@ -353,6 +353,7 @@ describe("failover-error", () => {
       soonestCooldownExpiry: null,
       rateLimitRetriesExhausted: 2,
       resetAtMs: 1_800_000_000_000,
+      rateLimitResetAt: 1_800_000_060_000,
       // Every fact a producer can set: a new field fails this type until the
       // enrichment below copies it (a dropped resetAtMs hid a used-up plan).
     } satisfies Required<Omit<ConstructorParameters<typeof FailoverError>[1], "authMode" | "code">>;

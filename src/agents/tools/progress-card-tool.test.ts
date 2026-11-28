@@ -128,10 +128,10 @@ describe("progress_card tool", () => {
       text: `Progress card updated (rev 1, 0/1 done). Now: "${"a".repeat(118)}😀…". This is the last step.`,
     },
   ])("digest $name", async ({ steps, text }) => {
-    const callGateway = vi.fn().mockResolvedValueOnce({
+    vi.spyOn(gateway, "callInProcessGatewayTool").mockResolvedValueOnce({
       card: { sessionKey: "agent:main:main", steps, revision: 1, updatedAt: 1 },
     });
-    const tool = createProgressCardTool({ agentSessionKey: "agent:main:main", callGateway });
+    const tool = createProgressCardTool({ agentSessionKey: "agent:main:main" });
 
     const result = await tool.execute("call-digest", { plan: steps });
     expect(result.content[0]).toEqual({ type: "text", text });

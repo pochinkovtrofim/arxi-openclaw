@@ -76,14 +76,14 @@ describe("MCP resolver ownership", () => {
   });
 
   it("retains the explicit background-run authorization contract", () => {
-    const { pluginRegistry, apiFor } = createRegistryHarness();
+    const { registry, apiFor } = fixture();
     apiFor("host-boundary").registerMcpServerConnectionResolver({
       serverName: "host-workspace",
       requiresRequesterIdentity: false,
       resolve: async () => null,
     });
 
-    expect(pluginRegistry.registry.mcpServerConnectionResolvers[0]?.resolver).toMatchObject({
+    expect(registry.mcpServerConnectionResolvers[0]?.resolver).toMatchObject({
       serverName: "host-workspace",
       requiresRequesterIdentity: false,
     });

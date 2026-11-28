@@ -172,8 +172,8 @@ describe("startup checkpoints as run_admission steps", () => {
       "src/agents/embedded-agent-runner/run/runtime-preparation.ts",
     ].map((file) => readFileSync(path.join(root, file), "utf8"));
     const marked = sources.flatMap((source) =>
-      [...source.matchAll(/(?:startupStages\.mark|markStartupStage)\("([a-z-]+)"\)/gu)].map(
-        (match) => match[1],
+      [...source.matchAll(/(?:startupStages\.mark|markStartupStage)\("([a-z-]+)"\)/gu)].flatMap(
+        (match) => match[1] ?? [],
       ),
     );
     expect(marked.length).toBeGreaterThan(5);

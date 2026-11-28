@@ -68,6 +68,14 @@ function latestStreamableTransportOptions(): StreamableTransportOptions {
   return streamableTransportConstructorMock.mock.calls.at(-1)![1]!;
 }
 
+function latestStreamableFetch() {
+  const { fetch } = latestStreamableTransportOptions();
+  if (!fetch) {
+    throw new Error("The streamable transport has no fetch");
+  }
+  return fetch;
+}
+
 function runtimeFetchCall(index: number) {
   return runtimeFetchMock.mock.calls[index]!;
 }

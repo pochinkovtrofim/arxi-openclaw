@@ -9,10 +9,11 @@ import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 
 describe("prepareClaudeCliSkillsPlugin", () => {
   const tempRoot = createSuiteTempRootTracker({ prefix: "openclaw-claude-skills-test-" });
+  let base: string;
   let pluginTempRoot: string;
   let skillsSnapshot: SkillSnapshot;
   beforeEach(async () => {
-    const base = await tempRoot.setup();
+    base = await tempRoot.setup();
     pluginTempRoot = path.join(base, "tmp");
     const skillDir = path.join(base, "source", "demo");
     const skillFile = path.join(skillDir, "SKILL.md");

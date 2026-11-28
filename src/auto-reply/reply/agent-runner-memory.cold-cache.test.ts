@@ -98,7 +98,6 @@ async function runAfterIdle(params: {
     },
     sessionKey: "main",
     storePath: path.join(followupRun.run.workspaceDir, "sessions.json"),
-    isHeartbeat: false,
     coldCacheAhead: params.coldCacheAhead,
     cfg: withTestModelContextTokens({
       cfg,

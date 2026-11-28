@@ -97,6 +97,11 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
     }
     return id;
   }
+  async function enqueueFailed() {
+    const id = await enqueue();
+    await failDelivery(id, NO_LISTENER_ERROR, tmpDir);
+    return id;
+  }
   function blockDelivery(
     matches: (entry: Parameters<DeliverFn>[0]) => boolean = () => true,
     observe: (entry: Parameters<DeliverFn>[0]) => void = () => {},

@@ -65,7 +65,6 @@ function run(opts: Partial<AgentCommandGatewayIngressOpts>) {
       } as AgentCommandGatewayIngressOpts,
       {} as never,
       undefined,
-      {},
     ),
   );
 }

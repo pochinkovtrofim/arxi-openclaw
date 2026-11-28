@@ -15,9 +15,14 @@ import { forceFullGc } from "../../../test-utils/retention.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
+  makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { normalizeUsage } from "../../usage.js";
+import { createUsageAccumulator } from "../usage-accumulator.js";
 import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
+import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
 import {
+  disabledCompactionRuntime,
   emptyLengthScenario,
   outputLimitDetails,
   outputLimitScenario,

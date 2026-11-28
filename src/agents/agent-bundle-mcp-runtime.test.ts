@@ -1568,7 +1568,7 @@ describe("requester-scoped MCP connection resolution", () => {
         },
       },
     ]);
-    const manager = createSessionMcpRuntimeManager({
+    const manager = createManagerFixture({
       createRuntime: (params) =>
         makeManagedRuntime(
           params,

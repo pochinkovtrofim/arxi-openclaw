@@ -73,7 +73,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       spanId: "0123456789abcdef",
       traceFlags: "01",
     };
-    await resolveAgentHarnessBeforePromptBuildResult({
+    await buildBase({
       prompt: "hello",
       messages: [{ role: "user", content: "earlier" }],
       developerInstructions: "base",
@@ -104,7 +104,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
   });
 
   it("reports context.assembled even when no prompt hooks are registered", async () => {
-    await resolveAgentHarnessBeforePromptBuildResult({
+    await buildBase({
       prompt: "hello",
       messages: async () => [],
       developerInstructions: "base",

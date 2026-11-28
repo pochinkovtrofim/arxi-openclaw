@@ -1078,7 +1078,7 @@ describe("private diagnostic data", () => {
   });
 
   it("never lets a tool execution event carry the enclosing scope's own span", async () => {
-    const events: DiagnosticEventPayload[] = [];
+    const events: Event[] = [];
     onTrusted((event) => events.push(event), {
       include: ["tool.execution.started", "tool.execution.completed", "run.started"],
     });
@@ -1119,7 +1119,7 @@ describe("private diagnostic data", () => {
   });
 
   it("puts the start and the terminal of one guarded tool call on one span", async () => {
-    const events: DiagnosticEventPayload[] = [];
+    const events: Event[] = [];
     onTrusted((event) => events.push(event), {
       include: ["tool.execution.started", "tool.execution.completed"],
     });
