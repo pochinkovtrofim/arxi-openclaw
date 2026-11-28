@@ -305,8 +305,11 @@ export function applyJobResult(
         consecutiveErrors: job.state.consecutiveErrors ?? 0,
         terminalOneShot: true,
         failureNotificationDetail: result.failureNotificationDetail,
-        // Disabling the job is new information even when a prior alert was suppressed.
-        notify: failureNotification !== "queued" && !opts.replay,
+        // Disabling the job is new information even when a prior alert was suppressed,
+        // unless the job opted out of failure alerts: it finished its only run, the
+        // disabled row is its owner's to reconcile, and a re-enable would rerun a past
+        // occurrence.
+        notify: failureNotification !== "queued" && !opts.replay && job.failureAlert !== false,
         deferredNotifications: opts.deferredNotifications,
       });
     }

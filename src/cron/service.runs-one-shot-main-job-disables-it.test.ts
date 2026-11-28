@@ -160,11 +160,7 @@ it.each([
       }),
     });
     const job = await f.cron.add(
-      mainJob({
-        ...origin,
-        failureAlert: false,
-        schedule: { kind: "at", at: new Date(1).toISOString() },
-      }),
+      mainJob({ ...origin, schedule: { kind: "at", at: new Date(1).toISOString() } }),
     );
     await f.cron.run(job.id, "force");
     expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
@@ -182,6 +178,37 @@ it.each([
       autoDisabled: { reason: "consecutive-failures", consecutiveErrors: 1 },
     });
     expect(f.history(job.id)).toMatchObject([{ status: "error", completionStatus: "failed" }]);
+  },
+);
+
+it.each([
+  ["main-session", mainJob],
+  ["isolated", isolatedJob],
+] as const)(
+  "disables a failed %s one-shot that opted out of failure alerts without waking anyone",
+  async (_name, job) => {
+    await using f = await fixture({
+      runSessionEvent: async () => ({
+        status: "error",
+        error: "session admission refused",
+        executionStarted: false,
+      }),
+      runIsolatedAgentJob: async () => ({ status: "error", error: "invalid automation configuration" }),
+    });
+    // Its owner reconciles the disabled row; a re-enable would rerun a past occurrence.
+    const quiet = await f.cron.add(
+      job({ failureAlert: false, schedule: { kind: "at", at: new Date(1).toISOString() } }),
+    );
+    await f.cron.run(quiet.id, "force");
+    expect(f.cron.getJob(quiet.id)).toMatchObject({
+      enabled: false,
+      state: {
+        lastRunStatus: "error",
+        autoDisabled: { reason: "consecutive-failures", consecutiveErrors: 1 },
+      },
+    });
+    expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
+    expect(f.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   },
 );
 
