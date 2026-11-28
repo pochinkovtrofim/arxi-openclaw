@@ -706,11 +706,22 @@ it("keeps the newest request when an oversized result sits inside the latest tur
       expect(selected.slice(4)).toEqual(full.slice(4));
       expect(Buffer.byteLength(JSON.stringify(selected))).toBeLessThanOrEqual(limits.maxBytes);
 
+      // Upstream's in-turn retry selection keeps the request beside the frames that fit,
+      // so the guarantee holds without a refusal; a bound below the request still refuses.
+      const retried = SessionManager.openModelContext(scope, {
+        limits: { maxBytes: 4096, maxEvents: 16, latestTurn: "required" },
+      }).buildSessionContext().messages;
+      expect(
+        retried.some(
+          (message) =>
+            message.role === "user" && JSON.stringify(message).includes("newest request"),
+        ),
+      ).toBe(true);
       expect(() =>
         SessionManager.openModelContext(scope, {
-          limits: { maxBytes: 4096, maxEvents: 16, latestTurn: "required" },
+          limits: { maxBytes: 64, maxEvents: 16, latestTurn: "required" },
         }),
-      ).toThrow(/Newest session turn cannot fit/u);
+      ).toThrow(RangeError);
     });
   });
 });

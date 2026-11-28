@@ -255,7 +255,7 @@ describe("embedded compaction recovery authority", () => {
 
       await fixture.recover("overflow");
 
-      expect(limits).toEqual({ maxBytes: 1_600_000, maxEvents: 10_000 });
+      expect(limits).toEqual({ maxBytes: 16 * 1024 * 1024, maxEvents: 10_000 });
     },
   );
 

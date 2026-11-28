@@ -203,8 +203,11 @@ export function resolveAuthProfileDatabasePath(agentDir: string): string {
 }
 
 /** Resolves the durable agent owner expected for an auth-profile database. */
-export function resolveAuthProfileDatabaseOwnerId(agentDir: string): string {
-  const target = resolveAuthProfileDatabaseOptions(agentDir);
+export function resolveAuthProfileDatabaseOwnerId(
+  agentDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const target = resolveAuthProfileDatabaseOptions(agentDir, env);
   if (target.kind !== "agent") {
     throw new Error("agent auth database unexpectedly resolved to shared state");
   }

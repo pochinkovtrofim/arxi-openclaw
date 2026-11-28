@@ -109,7 +109,8 @@ async function readSourceSnapshot(params: {
       ({ db }) => readSharedAuthLegacyRowsFromDatabase(db),
       {
         agentId:
-          params.ownerId ?? resolveAuthProfileDatabaseOwnerId(path.dirname(params.sourcePath)),
+          params.ownerId ??
+          resolveAuthProfileDatabaseOwnerId(path.dirname(params.sourcePath), params.env),
         path: params.sourcePath,
         env: params.env,
       },
@@ -452,7 +453,8 @@ async function cleanupSourceRows(params: {
       },
       {
         agentId:
-          params.ownerId ?? resolveAuthProfileDatabaseOwnerId(path.dirname(params.sourcePath)),
+          params.ownerId ??
+          resolveAuthProfileDatabaseOwnerId(path.dirname(params.sourcePath), params.env),
         path: params.sourcePath,
         env: params.env,
       },
