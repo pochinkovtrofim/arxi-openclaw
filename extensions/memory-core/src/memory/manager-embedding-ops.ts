@@ -60,7 +60,11 @@ import type {
 import { logMemoryVectorDegradedWrite } from "./manager-vector-warning.js";
 import { resolveMemoryPathClassification } from "./memory-path-provenance.js";
 import { EMBEDDING_TIMEOUTS_MS, runEmbeddingOperationWithTimeout } from "./paused-deadline.js";
-import { readCachedQueryEmbedding, writeCachedQueryEmbedding } from "./query-embedding-cache.js";
+import {
+  queryEmbeddingCacheKey,
+  readCachedQueryEmbedding,
+  writeCachedQueryEmbedding,
+} from "./query-embedding-cache.js";
 
 const EMBEDDING_BATCH_MAX_TOKENS = 8000;
 const SOURCE_PUBLICATION_MAX_FILES = 8;
@@ -392,7 +396,8 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     if (!provider) {
       throw new Error("Cannot embed query in FTS-only mode (no embedding provider)");
     }
-    const cached = readCachedQueryEmbedding(provider, text);
+    const cacheKey = queryEmbeddingCacheKey(this.settings, text);
+    const cached = readCachedQueryEmbedding(provider, cacheKey);
     if (cached) {
       return cached;
     }
@@ -404,7 +409,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         signal,
         deadlineControl,
       );
-      writeCachedQueryEmbedding(provider, text, vector);
+      writeCachedQueryEmbedding(provider, cacheKey, vector);
       return [...vector];
     } catch (err) {
       throw createMemoryEmbeddingOperationError({

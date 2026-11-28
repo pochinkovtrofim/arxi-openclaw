@@ -34,7 +34,7 @@ import { applyRetrievalRanking, prepareActiveProjectKeys } from "./project-ranki
 import { applyTemporalDecayToHybridResults } from "./temporal-decay.js";
 
 const SEARCH_CANDIDATE_UNIVERSE = 200;
-import { forgetCachedQueryEmbedding } from "./query-embedding-cache.js";
+import { forgetCachedQueryEmbedding, queryEmbeddingCacheKey } from "./query-embedding-cache.js";
 
 const log = createSubsystemLogger("memory");
 type MemoryIndexSearchOptions = NonNullable<Parameters<MemorySearchManager["search"]>[1]>;
@@ -501,7 +501,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             );
             const dimensions = indexState.meta?.vectorDims;
             if (dimensions !== undefined && queryVec.length !== dimensions) {
-              forgetCachedQueryEmbedding(semanticProvider, normalizedQuery);
+              forgetCachedQueryEmbedding(
+                semanticProvider,
+                queryEmbeddingCacheKey(this.settings, normalizedQuery),
+              );
               throw createMemoryEmbeddingOperationError({
                 operation: "query",
                 providerId: semanticProvider.id,
