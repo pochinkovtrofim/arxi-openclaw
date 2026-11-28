@@ -112,7 +112,9 @@ Upstream now owns these, so the fork code is removed:
   covers fresh-context Automations and cross-session prefix reuse.
 - Restart-recovery takeover and delivery receipts (#189 and the `agent.steer`
   receipt gate): upstream deleted that machinery and settles interrupted runs
-  and subagents itself.
+  and subagents itself. Upstream recognises an interrupted subagent only by
+  process start; Ro also settles one owned by a retired Gateway lifecycle,
+  since a warm wake restarts the Gateway inside the same process (#190).
 - The Codex client-version runtime (see Selected upstream).
 - Heartbeat failure copy and heartbeat runner deltas: heartbeat is folded into
   Automations; silence is `NO_REPLY`.

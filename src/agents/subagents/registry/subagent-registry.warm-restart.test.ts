@@ -91,11 +91,14 @@ describe("subagent registry after an in-place Gateway restart", () => {
     await registry.testing.sweepOnceForTests();
     await fixture.settle();
 
-    // The second start restores what the store holds, as a fresh process would. What
-    // becomes of an interrupted run is upstream's to settle (it removed the fork's
-    // restart-recovery takeover), so only the restore is pinned here.
+    // A child left running by the retired lifecycle is settled or dispatched again, never
+    // left running for a requester that waits on it (#190).
     const restored = subagentRuns.get(runId);
     expect(restored).toBeDefined();
     expect(restored?.childSessionKey).toBe(childSessionKey);
+    const dispatchedAgent = vi
+      .mocked(callGateway)
+      .mock.calls.some(([request]) => request.method === "agent");
+    expect(dispatchedAgent || restored?.execution.status !== "running").toBe(true);
   });
 });

@@ -2085,8 +2085,8 @@ describe("CLI attempt execution", () => {
         inputProvenance: { kind: "external_user" as const, sourceChannel: "telegram" },
         ...("lane" in testCase ? { lane: testCase.lane } : {}),
       };
-      // The key names the conversation the turn is routed to; only the stored entry is stale.
-      const sessionKey = `agent:main:arxi:${("chatType" in runContext ? runContext.chatType : undefined) ?? chatType ?? "group"}:policy-test`;
+      // The key may still name an earlier chat; the routed run context decides.
+      const sessionKey = `agent:main:arxi:${chatType ?? "group"}:policy-test`;
       const sessionEntry = { ...makeSessionEntry(`session-${name}`), chatType };
       const embedded = await runOpenClawEmbeddedAttemptForTest({
         config: cfg,

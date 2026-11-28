@@ -1,4 +1,5 @@
 import { isTerminalSessionStatus } from "../../../config/sessions/types.js";
+import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -130,6 +131,11 @@ export async function settleUnreachableYieldedSubagentRun(params: {
 const SUBAGENT_RESTART_INTERRUPTED_ERROR =
   "The Gateway stopped before this subagent finished. Its run did not survive the restart; inspect its saved work before retrying.";
 
+function ownedByRetiredLifecycle(entry: SubagentRunRecord): boolean {
+  const generation = entry.execution.lifecycleGeneration;
+  return typeof generation === "string" && !isAgentEventLifecycleGenerationCurrent(generation);
+}
+
 /**
  * Settles a running row hydrated from an earlier Gateway process. Restore retires its
  * completion authority and no process reconstructs child execution, so without a
@@ -151,8 +157,10 @@ export async function settleRestartInterruptedSubagentRun(params: {
     isYieldedSubagentRun(entry) ||
     // Fresh requester custody owns the notice; the retired process cannot send it.
     (subagentRuns.isCompletionAuthorityRetired(entry) && entry.expectsCompletionMessage === true) ||
-    // Only an earlier process could have owned this execution; this process never did.
-    !(entry.createdAt < processStartedAt) ||
+    // Only an earlier process or lifecycle could have owned this execution. A warm wake
+    // restarts the Gateway inside the same process, so a run created after the process
+    // started but owned by a retired lifecycle is interrupted too.
+    !(entry.createdAt < processStartedAt || ownedByRetiredLifecycle(entry)) ||
     isSubagentRunLive(entry) ||
     isSubagentRunQueued(entry)
   ) {
