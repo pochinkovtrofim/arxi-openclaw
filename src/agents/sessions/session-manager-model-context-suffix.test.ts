@@ -74,6 +74,7 @@ function expectSameContext(scope: SessionTranscriptRuntimeTarget): number {
   const before = suffix.wholeScans;
   expect(JSON.parse(read())).toStrictEqual(JSON.parse(whole));
   expect(read()).toBe(whole);
+  console.log("DBGSUFFIX", JSON.stringify({ scans: suffix.wholeScans - before, rows: suffix.rowsRead }));
   return LIMITS.length + 1 - (suffix.wholeScans - before) / 2;
 }
 

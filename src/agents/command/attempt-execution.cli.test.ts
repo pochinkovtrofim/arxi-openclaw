@@ -2095,7 +2095,7 @@ describe("CLI attempt execution", () => {
         sessionEntry,
         runId: name,
       });
-      expect(resolveReplyExpectation(embedded)).toBe(expected);
+      expect(resolveReplyExpectation(embedded), "DBG " + JSON.stringify({ t: (embedded as any).terminalReplyExpectation, mc: (embedded as any).messageChannel, sk: (embedded as any).sessionKey, ct: (embedded as any).chatType, ce: (embedded as any).sessionEntry?.chatType })).toBe(expected);
       const sessionStore = { [sessionKey]: sessionEntry };
       await writeSessionStoreSeed(sessionStore);
       runCliAgentMock.mockResolvedValueOnce(makeCliResult("cli completion"));
