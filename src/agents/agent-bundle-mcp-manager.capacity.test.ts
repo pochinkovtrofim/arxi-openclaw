@@ -298,19 +298,21 @@ describe("MCP capacity catalog continuity", () => {
     });
   });
 
-  it("rejects the old publication handle when a live runtime changes agent binding", async () => {
+  it("keeps a runtime per agent, so another agent never rebinds the first one's handle", async () => {
+    // The fork keys requester runtimes by agent identity: a different agent gets its
+    // own runtime instead of rebinding a live one (upstream's shared-key rebinding).
     await withRequester(async () => {
       const { manager } = setup();
       const first = (await manager.acquireRequesterScoped(mixedParams))!;
       const catalog = await first.runtime.getCatalog();
-      const rebound = (await manager.acquireRequesterScoped({ ...mixedParams, agentId: "other" }))!;
-      expect(rebound.runtime).toBe(first.runtime);
+      const other = (await manager.acquireRequesterScoped({ ...mixedParams, agentId: "other" }))!;
+      expect(other.runtime).not.toBe(first.runtime);
+      manager.rememberAdvertisedScopedCatalog(other, await other.runtime.getCatalog());
+      expect(manager.getAdvertisedScopedCatalog(params.sessionId)?.tools).toHaveLength(1);
       manager.rememberAdvertisedScopedCatalog(first, catalog);
-      expect(manager.getAdvertisedScopedCatalog(params.sessionId)).toBeNull();
-      manager.rememberAdvertisedScopedCatalog(rebound, await rebound.runtime.getCatalog());
       expect(manager.getAdvertisedScopedCatalog(params.sessionId)?.tools).toHaveLength(1);
       first.releaseLease();
-      rebound.releaseLease();
+      other.releaseLease();
     });
   });
 
