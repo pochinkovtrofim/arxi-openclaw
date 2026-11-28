@@ -770,8 +770,8 @@ same child result after the parent replies.
 
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
-- Managed Codex app-server `0.159.3` or newer. The plugin ships
-  `@openai/codex` `0.159.3` and uses a newer stable `codex` from `PATH` only
+- Managed Codex app-server `0.172.0` or newer. The plugin ships
+  `@openai/codex` `0.172.0` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
   [Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned
@@ -788,7 +788,7 @@ For auth precedence, environment isolation, custom app-server commands,
 model discovery, and the full config field list, see
 [Codex harness reference](/plugins/codex-harness-reference).
 
-The packaged 0.159.3 `model/list` snapshot includes GPT-6 Astra, GPT-6.1 Sol,
+The packaged 0.172.0 `model/list` snapshot includes GPT-6 Astra, GPT-6.1 Sol,
 GPT-6 Sol and Luna, GPT-5.6 Sol, Terra, and Luna, and GPT-5.5, all with text
 and image input. Astra, Sol, and Terra report `low`, `medium`, `high`, `xhigh`,
 `max`, and `ultra`; Luna reports `low` through `max`; GPT-5.5 reports `low`
