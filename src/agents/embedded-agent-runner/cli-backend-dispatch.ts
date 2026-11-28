@@ -198,9 +198,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       expectedLifecycleRevision,
       expectedWriterRunId,
       chatType: params.chatType,
-      // Preserve the host-owned identity and provenance consumed by CLI
-      // before_prompt_build hooks. The embedded path receives these fields
-      // directly; dropping them here silently disables Owner source packets.
       chatId: params.chatId,
       currentChannelId: params.currentChannelId,
       channelContext: params.channelContext,
@@ -239,6 +236,8 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       // The requester and policy the embedded run would check its tools against.
       ...(policySessionKey ? { runtimePolicySessionKey: policySessionKey } : {}),
       ...(policySessionEntry ? { sessionEntry: policySessionEntry } : {}),
+      // Host-owned identity and provenance consumed by CLI before_prompt_build hooks;
+      // dropping them silently disables Owner source packets.
       agentAccountId: params.agentAccountId,
       groupId: params.groupId,
       groupChannel: params.groupChannel,

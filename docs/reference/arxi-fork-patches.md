@@ -126,6 +126,9 @@ Upstream now owns these, so the fork code is removed:
 - Code Mode store replay fast path, resized-image cache, tool loop detection,
   the worker prompt-cache key, Doctor capture retirement at capture time and
   the trigger-script busy cap: upstream replaced or removed each.
+- The fork's three Gateway close-ordering tests left with upstream's deleted
+  `src/gateway/server-close.test.ts`; the fork had no source change there and
+  upstream's `server-close.ts` closes agent databases itself.
 
 Moved onto new upstream seams:
 

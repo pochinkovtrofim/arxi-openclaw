@@ -180,7 +180,7 @@ const FAILOVER_REASON_BASE_COPY = {
     ),
   route_unavailable: () =>
     renderUserMessage(
-      { code: "model_unavailable" },
+      { code: "provider_internal" },
       "The provider cannot serve this model right now. Choose another model.",
     ),
   timeout: () => renderUserMessage({ code: "timeout" }, "LLM request timed out."),
