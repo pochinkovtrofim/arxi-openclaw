@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createGatewayActiveWorkSnapshot } from "./gateway-active-work.js";
 
-const ARXI_LIFECYCLE_REVIEWED_UPSTREAM_COMMIT = "847611dcaa3bf0e2783335f961dd1fd0580e4d9f";
+const ARXI_LIFECYCLE_REVIEWED_UPSTREAM_COMMIT = "891104d3aa179575da9ed39cf3db1b287ac92759";
 
 const GATEWAY_LIFECYCLE_ACTIVE_PRODUCERS = [
   { id: "command-queue", countKey: "queueSize" },

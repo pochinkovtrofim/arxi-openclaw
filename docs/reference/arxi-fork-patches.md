@@ -11,16 +11,16 @@ title: "Ro fork patch ledger"
 
 ## Selected upstream
 
-The selected stable base is OpenClaw `v2026.11.3`, exact upstream commit
-`847611dcaa3bf0e2783335f961dd1fd0580e4d9f`. This integration starts from Ro
-`0e4df60e239da985060630cc79fe0374cf199172`; its previous stable base was
-`v2026.10.9` (`8b18b5578f66eab1501cba4cef2310d88bfb9a41`). Dispositions recorded
+The selected stable base is OpenClaw `v2026.11.10`, exact upstream commit
+`891104d3aa179575da9ed39cf3db1b287ac92759`. This integration starts from Ro
+`62321706f1a1aa457268812eafe5a719bc048761`; its previous stable base was
+`v2026.11.3` (`847611dcaa3bf0e2783335f961dd1fd0580e4d9f`). Dispositions recorded
 for earlier bases below still hold unless a later section revises them.
 
-The managed Codex app-server remains pinned to `@openai/codex@0.159.3`.
-The release's `0.164.0` pin does not replace the already deployed managed
-runtime; `0.159.3` is also the client-version fallback of
-`resolveOpenAICodexModelsEndpoint`. Upstream's supported floor stays `0.149.0`.
+The managed Codex app-server follows the release's `@openai/codex@0.172.0`.
+Upstream now lists ChatGPT models as the OpenClaw release, so an older managed
+binary would be offered models it cannot run; the fork's client-version
+fallback is gone with that change.
 The managed llama.cpp server stays on `b11146`, ahead of the release's
 `b10809`; its archives carry no `sizeBytes` until `b11146` sizes are recorded. Deployment is established by Ops artifact/golden and activation receipts,
 not by this source ledger.
@@ -100,6 +100,45 @@ or runtime layers merely because they existed in the previous history.
   `service-diagnostics` seam.
 - Fork product-copy codes render upstream's revised failure wording; the new
   `media_invalid_reference` code covers upstream's invalid media reference.
+
+## Redesigned for v2026.11.10
+
+Upstream now owns these, so the fork code is removed:
+
+- System prompt and tool-list pinning (`pinsSystemPrompt`): upstream pins both
+  on every route.
+- The Anthropic per-request session-suffix cache marker (#168, #169): upstream
+  marks the session-shared system blocks on a session's opening request, which
+  covers fresh-context Automations and cross-session prefix reuse.
+- Restart-recovery takeover and delivery receipts (#189 and the `agent.steer`
+  receipt gate): upstream deleted that machinery and settles interrupted runs
+  and subagents itself.
+- The Codex client-version runtime (see Selected upstream).
+- Heartbeat failure copy and heartbeat runner deltas: heartbeat is folded into
+  Automations; silence is `NO_REPLY`.
+- The Automation failure-repair follow-up turn and escalation: upstream sends
+  one repair request to the owner conversation and repeats at most daily. Ro
+  keeps owner-conversation routing, product copy and immediate repair for
+  failures the agent reported.
+- Memory search-time background sync for a degraded watcher and the interval
+  sync: upstream removed search-started sync. Ro keeps periodic sync, backoff
+  rebuild and recovery diagnostics.
+- Code Mode store replay fast path, resized-image cache, tool loop detection,
+  the worker prompt-cache key, Doctor capture retirement at capture time and
+  the trigger-script busy cap: upstream replaced or removed each.
+
+Moved onto new upstream seams:
+
+- Skill Workshop's quiet review and its review-model map moved with upstream to
+  the `skill-workshop` plugin (`plugins.entries.skill-workshop.config`).
+- Task-flow snapshot handlers moved from the removed state worker runtime into
+  `src/tasks/task-flow-registry.worker.ts`.
+- Declared `session:` jobs keep their detached background run in
+  `src/cron/service/timer-session-route.ts`.
+- Office document extraction keeps the generic document extractors; upstream
+  inlined only PDF extraction.
+- Owner-account routing for scheduled jobs (#210) now gates upstream's
+  configured-transport auth instead of the removed legacy-cron check.
 
 ## Redesigned for v2026.11.3
 
