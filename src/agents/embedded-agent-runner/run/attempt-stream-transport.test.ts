@@ -142,10 +142,11 @@ describe("prepareEmbeddedAttemptTransport prompt cache writes", () => {
     configureAiTransportHost({
       ...previousHost,
       buildModelFetch: () => async (_input, init) => {
-        if (typeof init?.body !== "string") {
+        // The transport sends its encoded request body as bytes.
+        if (!(init?.body instanceof Uint8Array)) {
           throw new Error("expected a JSON Anthropic request body");
         }
-        payloads.push(init.body);
+        payloads.push(new TextDecoder().decode(init.body));
         return createAnthropicResponse(anthropicEvents);
       },
     });
@@ -186,10 +187,11 @@ describe("prepareEmbeddedAttemptTransport prompt cache writes", () => {
     configureAiTransportHost({
       ...previousHost,
       buildModelFetch: () => async (_input, init) => {
-        if (typeof init?.body !== "string") {
+        // The transport sends its encoded request body as bytes.
+        if (!(init?.body instanceof Uint8Array)) {
           throw new Error("expected a JSON Anthropic request body");
         }
-        payloads.push(init.body);
+        payloads.push(new TextDecoder().decode(init.body));
         return createAnthropicResponse(anthropicEvents);
       },
     });
@@ -242,10 +244,11 @@ describe("prepareEmbeddedAttemptTransport prompt cache writes", () => {
     configureAiTransportHost({
       ...previousHost,
       buildModelFetch: () => async (_input, init) => {
-        if (typeof init?.body !== "string") {
+        // The transport sends its encoded request body as bytes.
+        if (!(init?.body instanceof Uint8Array)) {
           throw new Error("expected a JSON Anthropic request body");
         }
-        payloads.push(init.body);
+        payloads.push(new TextDecoder().decode(init.body));
         return createAnthropicResponse(anthropicEvents);
       },
     });
