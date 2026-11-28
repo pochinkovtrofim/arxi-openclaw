@@ -14,7 +14,6 @@ import {
   replyRunRegistry,
 } from "../../auto-reply/reply/reply-run-registry.js";
 import { getRuntimeConfig } from "../../config/io.js";
-import { resolveRestartRecoverySteeringBlockReason } from "../../config/sessions/restart-recovery-receipt.js";
 import {
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
@@ -156,14 +155,6 @@ async function steer(
   // the same session never absorbs the Owner's message.
   if (target.runId !== request.expectedRunId) {
     return notSteerable("run_mismatch", { activeRunId: target.runId });
-  }
-  const blockReason = resolveRestartRecoverySteeringBlockReason(
-    loaded.entry,
-    sessionId,
-    normalizeOptionalString(target.sourceTurnId) ?? target.runId,
-  );
-  if (blockReason) {
-    return notSteerable(blockReason, { activeRunId: target.runId });
   }
   // The follow-up continues the turn under that turn's own authority: the host
   // admitted both messages for the same requester and conversation, and the

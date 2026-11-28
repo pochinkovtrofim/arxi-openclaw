@@ -222,6 +222,11 @@ export function isAgentWaitParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").AgentWaitParamsSchema
 >;
+export function isAgentSteerParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").AgentSteerParamsSchema
+>;
 export function isAgentsListParams(
   value: unknown,
 ): value is import("typebox").Static<
