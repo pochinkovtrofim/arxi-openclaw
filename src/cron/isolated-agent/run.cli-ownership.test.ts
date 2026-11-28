@@ -73,6 +73,7 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
     harness.runCliAgentMock.mockImplementationOnce(async (params) => {
       expect(params.diagnosticOwner).toMatchObject({ sessionId, generation: expect.anything() });
       // Native cron provenance reaches the executing CLI agent.
+      console.log("DBGPROV", JSON.stringify({ p: params.inputProvenance, runId: params.runId, sk: params.sessionKey }));
       expect(params.inputProvenance).toMatchObject({
         kind: "internal_system",
         sourceTool: "cron",
