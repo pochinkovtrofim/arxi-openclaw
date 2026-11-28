@@ -1,5 +1,6 @@
 import type { AgentMessage, SessionTreeEntry } from "@openclaw/agent-core";
 import { sql } from "kysely";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
   iterateSessionContextEntries,
   iterateSessionContextMessages,
@@ -749,6 +750,16 @@ function selectContextSuffixEntries(
     }),
     tree.nodes,
   );
+  // A placement marker names background results by id, wherever they sit on the path;
+  // the window cannot vouch for them, so the whole session is read.
+  if (
+    path.some(
+      (entry) =>
+        entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    )
+  ) {
+    return undefined;
+  }
   // Rows that continue one another are all on the path; anything else is not this case.
   return path.length === tail.rows.length && path[0]?.seq === tail.rows[0]?.seq ? path : undefined;
 }
