@@ -66,7 +66,7 @@ export function jsonTool(name: string, value: unknown, description = name): AnyA
 }
 
 export function expectCompleted(result: unknown, value: unknown): void {
-  expect(result).toMatchObject({ status: "completed", value });
+  expect(result, "DEBUGRESULT " + JSON.stringify(result)).toMatchObject({ status: "completed", value });
 }
 
 export function expectFailure(

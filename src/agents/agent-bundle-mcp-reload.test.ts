@@ -321,6 +321,10 @@ it("rotates one requester's changed server while retaining sibling connections a
     const before = await probeConnections(alice, bob);
     generation++;
     clock.setTime(clock.clock.now() + 300_000);
+    // Past the window a turn is served by the installed runtime and the re-resolution
+    // runs behind it on the runtime key's queue; the next acquisition sees its result.
+    await manager.getOrCreate(aliceParams);
+    await manager.getOrCreate(bobParams);
     const nextAlice = await manager.getOrCreate(aliceParams);
     const nextBob = await manager.getOrCreate(bobParams);
     const after = await probeConnections(nextAlice, nextBob);
