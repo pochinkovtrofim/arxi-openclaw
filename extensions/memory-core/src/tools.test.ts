@@ -522,7 +522,12 @@ describe("memory_search diagnostics", () => {
           embedQueryMs: Date.now() - startedAt - 4,
           syncWaitMs: 0,
         }));
-        return await new Promise(() => {});
+        // The deadline aborts the search and waits for it to settle, as a real search does.
+        return await new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => reject(new Error("embedding query aborted")), {
+            once: true,
+          });
+        });
       });
       diagnosticMocks.emitTrusted.mockClear();
       const tool = createMemorySearchToolOrThrow();

@@ -528,6 +528,8 @@ describe("Codex app-server native code mode config", () => {
   });
 
   it("keeps credential collection out of transcript-bearing developer instructions", () => {
+    // The owner channel carries its own key-handling flow; this pins the generic guidance.
+    vi.stubEnv("ARXI_CHANNEL_TARGET", undefined);
     const instructions = buildDeveloperInstructions({
       provider: "codex",
       modelId: "gpt-5.6-luna",
@@ -596,18 +598,14 @@ describe("Codex app-server native code mode config", () => {
       ],
     });
 
-    expect(instructions).toContain("Use Codex native `spawn_agent` for Codex subagents");
-    // Codex defers native collab tools behind tool_search or code mode; the
-    // instructions must teach both retrieval paths or models fall back to the
-    // always-direct sessions_spawn.
-    expect(instructions).toContain("Use `tool_search` to find a tool that is not listed");
+    // Upstream's wording: native `spawn_agent` is primary, and `sessions_spawn` is for new
+    // delegated work that needs OpenClaw tools.
+    expect(instructions).toContain("Use Codex native `spawn_agent` for work that only needs");
+    expect(instructions).toContain("native collaboration tools may be deferred");
     expect(instructions).toContain(
-      "if `tool_search` is not directly callable, use `exec` to filter `ALL_TOOLS` by name and description",
+      "For new delegated work that needs OpenClaw tools, use `sessions_spawn` from the start.",
     );
-    expect(instructions).toContain("call the matching entry through `tools`");
-    expect(instructions).toContain(
-      "Use OpenClaw `sessions_spawn` only for OpenClaw or ACP delegation, never as a substitute for `spawn_agent` on internal legwork.",
-    );
+    expect(instructions).toContain("Do not respawn existing work to switch tool routes.");
   });
 
   it("never advertises unavailable delegation or session tools", () => {
@@ -773,8 +771,9 @@ describe("Codex app-server native code mode config", () => {
         expect(request.config?.["features.code_mode_only"]).toBe(
           nativeCodeModeOnlyEnabled && !restricted,
         );
+        // A restricted harness policy has no deferred tools to search for.
         expect(request.developerInstructions?.includes("`tool_search`")).toBe(
-          !nativeCodeModeOnlyEnabled,
+          !nativeCodeModeOnlyEnabled && !restricted,
         );
       }
     },
