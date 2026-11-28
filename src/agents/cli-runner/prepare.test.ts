@@ -1478,6 +1478,7 @@ describe("prepareCliRunContext", () => {
       runId: "run-test",
       messageChannel: "telegram",
       messageProvider: "acp",
+      currentChannelId: "123456",
       config: {
         ...createCliBackendConfig(),
       },

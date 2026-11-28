@@ -973,7 +973,10 @@ describe("Gateway owner lease", () => {
   it("preserves a slow live owner after the lease deadline instead of declaring it stale", async () => {
     await using owner = fixture();
     const { env } = owner;
+    // Another live process: a record naming this process is covered by the replay cases.
     seedOwner(env, {
+      pid: process.ppid,
+      startedAt: pidAlive.getFileLockProcessStartTime(process.ppid),
       expiresAt: Date.now() - 1,
       heartbeatAt: Date.now() - GATEWAY_OWNER_HEARTBEAT_STALE_MS - 1,
       processNamespace: readGatewayLockProcessNamespace(),
