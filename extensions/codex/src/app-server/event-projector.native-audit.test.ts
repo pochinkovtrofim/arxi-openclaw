@@ -208,7 +208,8 @@ describe("CodexAppServerEventProjector native tool audit projection", () => {
     expect(toolResult.isError).toBe(false);
     const toolResultPayload = requireRecord(toolResult.result, "tool result payload");
     expect(toolResultPayload.exitCode).toBe(0);
-    expect(toolResultPayload.durationMs).toBe(42);
+    // Command results carry the native item's status and duration under details.
+    expect(requireRecord(toolResultPayload.details, "tool result details").durationMs).toBe(42);
     const toolDiagnosticEvents = scopedDiagnosticEvents.filter(
       (
         event,

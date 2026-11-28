@@ -127,8 +127,11 @@ it("does not attach a large MCP catalog to reads and signs only the concrete add
     },
   });
 
-  expect(identities[0]).not.toHaveProperty("cronToolsAllowCapture");
-  expect(identities[0]).not.toHaveProperty("cronMcpToolBindings");
+  // The caller context keeps unset keys as undefined; a read carries no capture or catalog.
+  expect(identities[0]).toMatchObject({
+    cronToolsAllowCapture: undefined,
+    cronMcpToolBindings: undefined,
+  });
   expect(identities[1]).toMatchObject({
     cronToolsAllowCapture: "final-executable-surface",
     cronMcpToolBindings: [
