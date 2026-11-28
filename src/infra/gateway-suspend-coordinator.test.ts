@@ -210,11 +210,20 @@ describe("gateway suspend coordinator", () => {
         expect(fixture.consume()).toEqual({ ok: true, value: false });
         expect(fixture.arm()).toEqual({
           ok: true,
-          value: { status: "armed", suspensionId: "external-lease", expiresAtMs: 1_000 + DRAIN_BUDGET_MS },
+          value: {
+            status: "armed",
+            suspensionId: "external-lease",
+            expiresAtMs: 1_000 + DRAIN_BUDGET_MS,
+          },
         });
         fixture.advance(30_000);
-        expect(prepareGatewaySuspend(fixture.params)).toMatchObject({ expiresAtMs: 1_000 + DRAIN_BUDGET_MS });
-        expect(fixture.arm()).toMatchObject({ ok: true, value: { expiresAtMs: 1_000 + DRAIN_BUDGET_MS } });
+        expect(prepareGatewaySuspend(fixture.params)).toMatchObject({
+          expiresAtMs: 1_000 + DRAIN_BUDGET_MS,
+        });
+        expect(fixture.arm()).toMatchObject({
+          ok: true,
+          value: { expiresAtMs: 1_000 + DRAIN_BUDGET_MS },
+        });
         expect(fixture.consume()).toEqual({ ok: true, value: true });
         expect(fixture.consume()).toEqual({ ok: true, value: false });
         expect(isGatewayWorkAdmissionClosed()).toBe(true);

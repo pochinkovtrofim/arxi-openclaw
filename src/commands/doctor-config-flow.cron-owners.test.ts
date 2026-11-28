@@ -319,7 +319,9 @@ it("retires cron backups superseded by a verified Doctor run", async () => {
       retireSupersededCronDoctorBackups({ env: process.env, runStartedAtMs, assertCurrent }),
     ).toEqual({ retired: [older[1]], warnings: [] });
     expect(assertCurrent).toHaveBeenCalledTimes(2);
-    expect((await cronDoctorBackups()).toSorted()).toEqual([unrelated, linked, ...staged].toSorted());
+    expect((await cronDoctorBackups()).toSorted()).toEqual(
+      [unrelated, linked, ...staged].toSorted(),
+    );
   });
 });
 
