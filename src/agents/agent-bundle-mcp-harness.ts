@@ -101,13 +101,10 @@ function buildMcpNameAllocations(
   });
 }
 
+// The runtime owns idempotent disposal: every repeated call must still join its
+// captured native cleanup and report that cleanup's failure, so no flag here.
 function createHarnessDisposer(runtime: Pick<StaticHarnessMcpTools, "dispose"> | undefined) {
-  let disposed = false;
   return async () => {
-    if (disposed) {
-      return;
-    }
-    disposed = true;
     await runtime?.dispose();
   };
 }
@@ -517,12 +514,15 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
 
     const hasRequester = normalizeOptionalString(params.requesterSenderId) !== undefined;
     const advertisedBase = getAdvertisedScopedMcpCatalog(params.sessionId) ?? liveCatalog;
-    // Senderless turns list the same sign-in tools a requester sees, but an
-    // empty senderless catalog stays "no scoped MCP" as before.
-    const senderlessCatalog =
-      !advertisedBase && !hasRequester ? buildSenderlessConnectCatalog(params) : undefined;
+    // Senderless turns list the same sign-in tools a requester sees, even when
+    // the remembered catalog came from a requester run that held its own connect
+    // entries. An empty senderless catalog stays "no scoped MCP" as before.
+    const senderlessCatalog = hasRequester ? undefined : buildSenderlessConnectCatalog(params);
+    const connect =
+      scopedRuntime?.requesterConnect ??
+      (senderlessCatalog ? { catalog: senderlessCatalog } : undefined);
     const advertisedCatalog = advertisedBase
-      ? mergeMcpConnectCatalog(advertisedBase, scopedRuntime?.requesterConnect)
+      ? mergeMcpConnectCatalog(advertisedBase, connect)
       : senderlessCatalog && senderlessCatalog.tools.length > 0
         ? senderlessCatalog
         : undefined;

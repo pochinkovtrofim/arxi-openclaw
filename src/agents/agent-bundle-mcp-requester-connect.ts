@@ -174,7 +174,7 @@ export async function createRequesterMcpConnect(params: {
 /** Adds transient connect entries only for servers absent from the live catalog. */
 export function mergeMcpConnectCatalog(
   liveCatalog: McpToolCatalog,
-  requesterConnect?: RequesterMcpConnect,
+  requesterConnect?: Pick<RequesterMcpConnect, "catalog">,
 ): McpToolCatalog {
   const connectCatalog = requesterConnect?.catalog;
   if (!connectCatalog) {
