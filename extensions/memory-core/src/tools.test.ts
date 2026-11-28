@@ -512,7 +512,7 @@ describe("memory_search diagnostics", () => {
     expect(JSON.stringify(result.details)).not.toContain("timing");
   });
 
-  it("attributes a deadline expiry to the phase still running and marks cooldown calls phase-free", async () => {
+  it("attributes a deadline expiry to the phase still running", async () => {
     vi.useFakeTimers();
     try {
       setMemorySearchImpl(async (opts) => {
@@ -536,8 +536,6 @@ describe("memory_search diagnostics", () => {
       await vi.advanceTimersByTimeAsync(1);
       const result = await resultPromise;
       expect(result.details).toMatchObject({ timedOut: true });
-      const cooldown = await tool.execute("diagnostic-cooldown", { query: "hello again" });
-      expect(cooldown.details).toMatchObject({ unavailable: true });
 
       const events = diagnosticMocks.emitTrusted.mock.calls
         .map((call) => call[0] as { type?: string })
@@ -553,6 +551,31 @@ describe("memory_search diagnostics", () => {
           embedQueryMs: 29_996,
           syncWaitMs: 0,
         },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("marks a call answered from the failure cooldown phase-free", async () => {
+    // An expired deadline leaves no cooldown (the next call may retry at once), so a failure is the cooldown's cause.
+    vi.useFakeTimers();
+    try {
+      setMemorySearchImpl(async () => {
+        throw new Error("index unavailable");
+      });
+      diagnosticMocks.emitTrusted.mockClear();
+      const tool = createMemorySearchToolOrThrow();
+      const failed = await tool.execute("diagnostic-failure", { query: "hello" });
+      expect(failed.details).toMatchObject({ unavailable: true });
+      const cooldown = await tool.execute("diagnostic-cooldown", { query: "hello again" });
+      expect(cooldown.details).toMatchObject({ unavailable: true });
+
+      const events = diagnosticMocks.emitTrusted.mock.calls
+        .map((call) => call[0] as { type?: string; toolCallId?: string })
+        .filter((event) => event.type === "memory.search.completed");
+      expect(events).toEqual([
+        expect.objectContaining({ toolCallId: "diagnostic-failure", outcome: "unavailable" }),
         {
           type: "memory.search.completed",
           toolCallId: "diagnostic-cooldown",

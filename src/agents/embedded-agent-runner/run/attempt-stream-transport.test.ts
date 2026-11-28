@@ -14,6 +14,14 @@ import type { StreamFn } from "../../runtime/index.js";
 import { testing as extraParamsTesting } from "../extra-params.test-support.js";
 import { prepareEmbeddedAttemptTransport } from "./attempt-stream-settle.js";
 
+const registerProviderStreamForModel = vi.hoisted(() => vi.fn());
+
+// These cases run the Anthropic transport itself, not a provider plugin's stream.
+vi.mock("../../provider-stream.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../provider-stream.js")>()),
+  registerProviderStreamForModel,
+}));
+
 type PrepareTransportInput = Parameters<typeof prepareEmbeddedAttemptTransport>[0];
 const admittedRunContext = {
   operationalRunInstance: createOperationalRunInstanceRef("test-run"),
@@ -104,6 +112,7 @@ describe("prepareEmbeddedAttemptTransport prompt cache writes", () => {
   });
   afterEach(() => {
     extraParamsTesting.resetProviderRuntimeDepsForTest();
+    registerProviderStreamForModel.mockReset();
   });
 
   it.each([

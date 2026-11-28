@@ -590,6 +590,8 @@ describe("web_fetch SSRF protection", () => {
   });
 
   async function captureFetchError(url: string) {
+    // A fetch provider would answer in place of the refusal; these cases are the ones none rescues.
+    resolveWebFetchDefinitionMock.mockReturnValue(null);
     return await createFetchTool({ firecrawl: { enabled: false } })
       ?.execute?.("call", { url })
       .then(
