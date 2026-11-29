@@ -158,6 +158,12 @@ describe("gateway lock namespaces", () => {
           processNamespace: { ...namespace, pidNsInode: "1" },
         }),
       ).toBe("unknown");
+      expect(
+        classifyGatewayLockProcessNamespace({
+          ...own,
+          processNamespace: { ...namespace, identity: "fedcba98-7654-3210-fedc-ba9876543210" },
+        }),
+      ).toBe("unknown");
     } finally {
       platform.mockRestore();
     }
