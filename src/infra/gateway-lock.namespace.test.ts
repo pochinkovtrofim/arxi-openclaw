@@ -13,6 +13,7 @@ import * as processIdentity from "../shared/pid-alive.js";
 import * as machineIdentity from "./current-machine-identity.js";
 import { mockLinuxNamespace } from "./gateway-lock-namespace.test-support.js";
 import {
+  classifyGatewayLockProcessNamespace,
   classifyGatewayOwnerProcessNamespace,
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
   parseGatewayLockPayload,
@@ -129,6 +130,34 @@ describe("gateway lock namespaces", () => {
       expect(classifyGatewayOwnerProcessNamespace({ ...previousBoot, host: "another-host" })).toBe(
         "unknown",
       );
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it("keeps this process's own lock after a snapshot clone renames its host", async () => {
+    const env = await makeEnv();
+    const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const startTime = 4242;
+    vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(startTime);
+    vi.spyOn(os, "hostname").mockReturnValue("owner-clone");
+    try {
+      const own = { pid: process.pid, startTime, processNamespace: namespace };
+      // Written before the rename, under the golden's host: still this process.
+      expect(classifyGatewayLockProcessNamespace(own)).toBe("same");
+      // Another process, or this PID with another start, keeps the host check.
+      expect(classifyGatewayLockProcessNamespace({ ...own, pid: process.pid + 1 })).toBe("unknown");
+      expect(classifyGatewayLockProcessNamespace({ ...own, startTime: startTime + 1 })).toBe(
+        "unknown",
+      );
+      // Another PID namespace or boot is never this process.
+      expect(
+        classifyGatewayLockProcessNamespace({
+          ...own,
+          processNamespace: { ...namespace, pidNsInode: "1" },
+        }),
+      ).toBe("unknown");
     } finally {
       platform.mockRestore();
     }
