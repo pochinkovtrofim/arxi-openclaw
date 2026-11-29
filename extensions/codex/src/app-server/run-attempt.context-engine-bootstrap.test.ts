@@ -33,6 +33,7 @@ import {
   runCodexAppServerAttempt,
   writeCodexAppServerBinding,
 } from "./run-attempt.context-engine.test-support.js";
+import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
 import { withoutCodexTurnContextHandoffs } from "./test-support.js";
 
 function requestMethodsExcludingSkillDiscovery(harness: {
@@ -63,12 +64,11 @@ async function createSqliteParams(
     storePath,
   };
   const message = userMessage("hello", Date.now());
-  params.userTurnTranscriptRecorder = {
+  params.userTurnTranscriptRecorder = createSteeringRecorder(
     message,
-    resolveMessage: async () => message,
-    markRuntimePersisted() {},
-    getAdmissionReceipt: () => undefined,
-  } as EmbeddedRunAttemptParams["userTurnTranscriptRecorder"];
+    async () => undefined,
+    () => false,
+  );
   return params;
 }
 
@@ -234,9 +234,8 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
     }
     recorder.markRuntimePersistencePending = vi.fn();
     recorder.markRuntimePersisted = vi.fn();
-    recorder.markSentToProvider = vi.fn(() => {
-      throw new Error("admission is not available before Codex turn/start");
-    });
+    const markSentToProvider = vi.fn();
+    recorder.markSentToProvider = markSentToProvider;
     const harness = createStartedThreadHarness(async (method) => {
       if (method === "turn/start") {
         await harness.notify({
@@ -265,8 +264,10 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
       "Codex attempt completed before delivering its buffered async item",
     );
     expect(params.onBlockReply).toHaveBeenCalledOnce();
-    expect(recorder.markSentToProvider).not.toHaveBeenCalled();
+    // Submission is acknowledged only after the accepted prompt is committed.
+    expect(recorder.markSentToProvider).toHaveBeenCalledOnce();
     expect(recorder.markRuntimePersisted).toHaveBeenCalledOnce();
+    expect(recorder.markRuntimePersisted).toHaveBeenCalledBefore(markSentToProvider);
     expect(beforeMessageWrite).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.objectContaining({ role: "user" }) }),
       { agentId: "main", sessionKey: params.sessionKey },
