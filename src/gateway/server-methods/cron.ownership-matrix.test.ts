@@ -279,6 +279,7 @@ describe("cron ownership access matrix", () => {
               agentRuntimeIdentity: {
                 ...identity,
                 cronToolsAllowCapture: caller.cronToolsAllowCapture,
+                cronExecToolTarget: caller.cronExecToolTarget,
                 cronManagementGrant: caller.cronManagementGrant,
               },
             },
