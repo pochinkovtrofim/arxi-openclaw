@@ -238,7 +238,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             agentId: opts.agentId,
           })
         : undefined;
-      const creatorExecToolTarget = resolveCronCreatorExecToolTarget(opts?.creatorToolAllowlist);
       const callerIdentity =
         callerAgentId && opts?.agentSessionKey?.trim()
           ? {
@@ -248,14 +247,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               ...(assertCurrentRun ? { receiptAuthority: assertCurrentRun } : {}),
               ...(readCronSelfRemoveOnlyJobId(opts)
                 ? { cronSelfManagementJobId: readCronSelfRemoveOnlyJobId(opts) }
-                : {}),
-              // The saved execution class survives an edit only when the gateway sees the capture.
-              ...(opts?.creatorToolAllowlistCaptureRef?.value?.version === 1 &&
-              opts.creatorToolAllowlistCaptureRef.value.source === "final-executable-surface"
-                ? {
-                    cronToolsAllowCapture: "final-executable-surface" as const,
-                    ...(creatorExecToolTarget ? { cronExecToolTarget: creatorExecToolTarget } : {}),
-                  }
                 : {}),
             }
           : undefined;
@@ -698,9 +689,23 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                     },
                   }),
                 );
-              return patch.enabled === false
-                ? await update(await readTargetRevision(id))
-                : await update();
+              const write = async () =>
+                patch.enabled === false
+                  ? await update(await readTargetRevision(id))
+                  : await update();
+              // An admin edit has no creator authority to sign, but the Gateway must still
+              // see this turn's capture, or it drops the job's saved requester provenance
+              // and the job runs as the operator's. Reads stay capture-free.
+              const capture = opts?.creatorToolAllowlistCaptureRef?.value;
+              return !creatorOptions &&
+                callerIdentity &&
+                capture?.version === 1 &&
+                capture.source === "final-executable-surface"
+                ? await withGatewayToolCallerIdentity(
+                    { ...callerIdentity, cronToolsAllowCapture: "final-executable-surface" },
+                    write,
+                  )
+                : await write();
             }
             case "run": {
               const id = requireCronJobIdParam(params);
