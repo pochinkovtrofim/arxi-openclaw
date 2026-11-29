@@ -196,8 +196,13 @@ it.each([
       runIsolatedAgentJob: async () => ({ status: "error", error: "invalid automation configuration" }),
     });
     // Its owner reconciles the disabled row; a re-enable would rerun a past occurrence.
+    // The same routable origin as the notified case above: only the opt-out differs.
     const quiet = await f.cron.add(
-      job({ failureAlert: false, schedule: { kind: "at", at: new Date(1).toISOString() } }),
+      job({
+        owner: { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" },
+        failureAlert: false,
+        schedule: { kind: "at", at: new Date(1).toISOString() },
+      }),
     );
     await f.cron.run(quiet.id, "force");
     expect(f.cron.getJob(quiet.id)).toMatchObject({
