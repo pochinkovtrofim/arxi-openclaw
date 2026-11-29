@@ -689,9 +689,29 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                     },
                   }),
                 );
-              return patch.enabled === false
-                ? await update(await readTargetRevision(id))
-                : await update();
+              const write = async () =>
+                patch.enabled === false
+                  ? await update(await readTargetRevision(id))
+                  : await update();
+              // An admin edit has no creator authority to sign, but the Gateway must still
+              // see this turn's capture and exec pin, as upstream sends them, or it drops the
+              // job's saved requester provenance and the job runs as the operator's. Read
+              // actions stay capture-free.
+              const capture = opts?.creatorToolAllowlistCaptureRef?.value;
+              const execTarget = resolveCronCreatorExecToolTarget(opts?.creatorToolAllowlist);
+              return !creatorOptions &&
+                callerIdentity &&
+                capture?.version === 1 &&
+                capture.source === "final-executable-surface"
+                ? await withGatewayToolCallerIdentity(
+                    {
+                      ...callerIdentity,
+                      cronToolsAllowCapture: "final-executable-surface",
+                      ...(execTarget ? { cronExecToolTarget: execTarget } : {}),
+                    },
+                    write,
+                  )
+                : await write();
             }
             case "run": {
               const id = requireCronJobIdParam(params);
