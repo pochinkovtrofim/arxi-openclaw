@@ -146,10 +146,9 @@ it.each([
   },
 );
 
-it.each([
-  ["legacy session", { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" }],
-  ["owner session", { owner: { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" } }],
-] as const)(
+// An owned job without the opt-out gets a repair turn instead of this notice
+// (service.failure-repair.test.ts).
+it.each([["legacy session", { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" }]] as const)(
   "notifies the %s after refusing a main-session event without enqueuing a replay",
   async (_name, origin) => {
     await using f = await fixture({
@@ -160,11 +159,7 @@ it.each([
       }),
     });
     const job = await f.cron.add(
-      mainJob({
-        ...origin,
-        failureAlert: false,
-        schedule: { kind: "at", at: new Date(1).toISOString() },
-      }),
+      mainJob({ ...origin, schedule: { kind: "at", at: new Date(1).toISOString() } }),
     );
     await f.cron.run(job.id, "force");
     expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
@@ -182,6 +177,42 @@ it.each([
       autoDisabled: { reason: "consecutive-failures", consecutiveErrors: 1 },
     });
     expect(f.history(job.id)).toMatchObject([{ status: "error", completionStatus: "failed" }]);
+  },
+);
+
+it.each([
+  ["main-session", mainJob],
+  ["isolated", isolatedJob],
+] as const)(
+  "disables a failed %s one-shot that opted out of failure alerts without waking anyone",
+  async (_name, job) => {
+    await using f = await fixture({
+      runSessionEvent: async () => ({
+        status: "error",
+        error: "session admission refused",
+        executionStarted: false,
+      }),
+      runIsolatedAgentJob: async () => ({ status: "error", error: "invalid automation configuration" }),
+    });
+    // Its owner reconciles the disabled row; a re-enable would rerun a past occurrence.
+    // The same routable origin as the notified case above: only the opt-out differs.
+    const quiet = await f.cron.add(
+      job({
+        owner: { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" },
+        failureAlert: false,
+        schedule: { kind: "at", at: new Date(1).toISOString() },
+      }),
+    );
+    await f.cron.run(quiet.id, "force");
+    expect(f.cron.getJob(quiet.id)).toMatchObject({
+      enabled: false,
+      state: {
+        lastRunStatus: "error",
+        autoDisabled: { reason: "consecutive-failures", consecutiveErrors: 1 },
+      },
+    });
+    expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
+    expect(f.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   },
 );
 

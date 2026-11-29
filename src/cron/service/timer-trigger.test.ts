@@ -53,7 +53,7 @@ async function executeAndApply(job: ReturnType<typeof makeJob>, deps: Partial<Cr
 
 describe("resolveTransientCronRetryDecision", () => {
   it.each([false, true])(
-    "disables an invalid-target one-shot with a visible reason (alert route: %s)",
+    "disables an invalid-target one-shot, with a visible reason unless it opted out of alerts (alert route: %s)",
     async (route) => {
       const job = makeJob("at");
       job.sessionTarget = "main";
@@ -70,6 +70,11 @@ describe("resolveTransientCronRetryDecision", () => {
       expect(job.enabled).toBe(false);
       expect(job.state.nextRunAtMs).toBeUndefined();
       expect(job.state.lastError).toBe("Automation has no valid session destination");
+      if (!route) {
+        // A one-shot that opted out of failure alerts is its owner's to reconcile.
+        expect(notifications).toHaveLength(0);
+        return;
+      }
       expect(notifications).toHaveLength(1);
       const notice = notifications[0];
       const text =
