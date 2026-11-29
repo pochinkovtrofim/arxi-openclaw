@@ -172,7 +172,9 @@ it("checks an overdue listening Gateway from another process without copying sha
         NODE_DISABLE_COMPILE_CACHE: "1",
         TSX_DISABLE_CACHE: "1",
       },
-      20_000,
+      // A cold tsx child takes 6 s alone and 17-24 s beside a full parallel suite;
+      // the assertion is what it observes, not how fast it compiles.
+      90_000,
       { signal },
     );
     expect(result, result.stderr).toMatchObject({ error: undefined, status: 0 });
