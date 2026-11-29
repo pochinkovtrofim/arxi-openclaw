@@ -11,31 +11,32 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronSuspendWakeSnapshot } from "../../cron/service-contract.js";
 import { inspectPendingDeliveryQueueDeferrals } from "../../infra/delivery-queue-sqlite.js";
 import {
-  armGatewaySuspendHandoff,
+  requestGatewaySuspendHandoff,
   getGatewaySuspendStatus,
   prepareGatewaySuspend,
   resumeGatewaySuspend,
 } from "../../infra/gateway-suspend-coordinator.js";
 import { getNextDeferredOutboundDeliveryAtMs } from "../../infra/outbound/delivery-queue-deferred-wake.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../../infra/outbound/delivery-queue-namespaces.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { suspendMemorySearchManagersCore } from "../../plugins/memory-runtime.js";
 import { closeIdleOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { closeIdleOpenClawAgentDatabaseExecutions } from "../../state/openclaw-agent-execution.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { createGatewayServerActiveWorkInspectors } from "../server-active-work.js";
+import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestContext } from "./shared-types.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
+
+const suspendLog = createSubsystemLogger("gateway/suspension");
+
+function callerDescription(client: GatewayClient | null) {
+  return JSON.stringify({ client: client?.connect.client.id, connection: client?.connId });
+}
 
 function invalidParams(method: string) {
   return errorShape(ErrorCodes.INVALID_REQUEST, `invalid ${method} params`);
-}
-
-function schedulerRecoveryError(retryAfterMs: number) {
-  return errorShape(ErrorCodes.UNAVAILABLE, "gateway scheduler recovery is pending", {
-    retryable: true,
-    retryAfterMs,
-    details: { reason: "scheduler-resume-failed" },
-  });
 }
 
 function outboundRollbackPreflightError() {
@@ -86,8 +87,6 @@ function respondSuspendStatus(
         details: { reason: "gateway-suspension-conflict", expiresAtMs: result.expiresAtMs },
       }),
     );
-  } else if (result.status === "recovering") {
-    respond(false, undefined, schedulerRecoveryError(result.retryAfterMs));
   } else {
     if (result.status === "draining") {
       context.logGateway.info(
@@ -156,7 +155,8 @@ async function closeIdleAgentDatabasesForSuspend(context: GatewayRequestContext)
 }
 
 export const suspendHandlers: GatewayRequestHandlers = {
-  "gateway.suspend.handoff": ({ respond, params, context }) => {
+  "gateway.suspend.handoff": async (options) => {
+    const { respond, params, context, client } = options;
     if (!validateGatewaySuspendHandoffParams(params)) {
       respond(false, undefined, invalidParams("gateway.suspend.handoff"));
       return;
@@ -165,34 +165,33 @@ export const suspendHandlers: GatewayRequestHandlers = {
       params.target.pid !== process.pid ||
       params.target.processInstanceId !== getGatewayProcessInstanceId()
     ) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, "gateway process changed after preflight"),
-      );
+      respondError(respond, ErrorCodes.UNAVAILABLE, "gateway process changed after preflight");
       return;
     }
     const owner = context.hostLifecycle?.externalRestart;
     if (!owner) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, "gateway host does not own process exit"),
-      );
+      respondError(respond, ErrorCodes.UNAVAILABLE, "gateway host does not own process exit");
       return;
     }
-    const result = armGatewaySuspendHandoff({
+    const result = await requestGatewaySuspendHandoff({
       suspensionId: params.suspensionId.trim(),
       owner,
       commit: params.commit,
+      assertCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
     });
     if (!result.ok) {
-      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, result.error));
+      context.logGateway.warn(`gateway.suspend.handoff refused: ${result.error.message}`);
+      respondError(respond, ErrorCodes.UNAVAILABLE, result.error.message, {
+        details: result.error.details,
+      });
       return;
     }
+    suspendLog.info(
+      `gateway.suspend.handoff leaseId=${JSON.stringify(params.suspensionId)} caller=${callerDescription(client)} result=${result.value.status}`,
+    );
     respond(true, result.value);
   },
-  "gateway.suspend.prepare": async ({ respond, params, context }) => {
+  "gateway.suspend.prepare": async ({ respond, params, context, client }) => {
     if (!validateGatewaySuspendPrepareParams(params)) {
       respond(false, undefined, invalidParams("gateway.suspend.prepare"));
       return;
@@ -200,6 +199,7 @@ export const suspendHandlers: GatewayRequestHandlers = {
     const requestId = params.requestId.trim();
     const result = prepareGatewaySuspend({
       requestId,
+      caller: `gateway.suspend.prepare ${callerDescription(client)}`,
       terminalPolicy: params.terminalPolicy ?? "preserve",
       ...(params.drain === true ? { drain: true } : {}),
       pauseScheduling: () => context.cron.pauseScheduling(),
@@ -255,7 +255,7 @@ export const suspendHandlers: GatewayRequestHandlers = {
     }
     respondSuspendStatus(result, context, respond, "a different gateway suspension is prepared");
   },
-  "gateway.suspend.resume": async ({ respond, params, context }) => {
+  "gateway.suspend.resume": async ({ respond, params, client, context }) => {
     if (!validateGatewaySuspendResumeParams(params)) {
       respond(false, undefined, invalidParams("gateway.suspend.resume"));
       return;
@@ -264,24 +264,15 @@ export const suspendHandlers: GatewayRequestHandlers = {
     const result = resumeGatewaySuspend(suspensionId);
     if (!result.ok) {
       if (result.reason === "gateway-restarting") {
-        respond(
-          false,
-          undefined,
-          errorShape(ErrorCodes.UNAVAILABLE, "gateway shutdown is committed"),
-        );
+        respondError(respond, ErrorCodes.UNAVAILABLE, "gateway shutdown is committed");
         return;
       }
-      if (result.reason === "scheduler-resume-failed") {
-        respond(false, undefined, schedulerRecoveryError(result.retryAfterMs));
-        return;
-      }
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.INVALID_REQUEST, "gateway suspension id does not match"),
-      );
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "gateway suspension id does not match");
       return;
     }
+    suspendLog.info(
+      `gateway.suspend.resume leaseId=${JSON.stringify(suspensionId)} caller=${callerDescription(client)} resumed=${result.resumed}`,
+    );
     context.cron.releaseStartHold?.();
     respond(true, result);
   },

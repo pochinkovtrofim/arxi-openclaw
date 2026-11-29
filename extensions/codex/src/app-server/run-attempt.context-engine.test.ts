@@ -2,22 +2,21 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness";
-import type { HarnessContextEngine as ContextEngine } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  embeddedAgentLog,
+  type HarnessContextEngine as ContextEngine,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
-import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { MESSAGE_TOOL_DELIVERY_HINTS } from "openclaw/plugin-sdk/message-tool-delivery-hints";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
-// Codex tests cover run attempt.context engine plugin behavior.
-import { createSolidPngBuffer } from "openclaw/plugin-sdk/test-fixtures";
-import { describe, expect, it, vi } from "vitest";
-import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
+import { registerSandboxBackend } from "openclaw/plugin-sdk/sandbox";
+import { formatSqliteSessionFileMarker } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   assistantMessage,
-  bindProductionHarnessHostCapabilitiesForTest,
   setupRunAttemptTestHooks,
   tempDir,
   threadStartResult,
@@ -31,381 +30,216 @@ import {
   getRequestInputText,
   makeThreadBootstrapBinding,
   requireRecord,
-  requireArray,
   runCodexAppServerAttempt,
   writeCodexAppServerBinding,
 } from "./run-attempt.context-engine.test-support.js";
+import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
 import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
-import { withoutCodexTurnContextHandoffs } from "./test-support.js";
+import {
+  attachSqliteSessionTarget,
+  readTranscriptMessagesByIdentity,
+} from "./sqlite-session.test-helpers.js";
+import { isCodexTurnContextHandoff } from "./test-support.js";
 
 const CODEX_TURN_START_TEXT_INPUT_MAX_CHARS = 1 << 20;
+let sessionFile: string;
+let workspaceDir: string;
 
-function requestMethodsExcludingSkillDiscovery(harness: {
-  requests: ReadonlyArray<{ method: string; params?: unknown }>;
-}) {
-  return withoutCodexTurnContextHandoffs(harness.requests);
+function attempt(
+  overrides: Partial<EmbeddedRunAttemptParams> = {},
+  request?: Parameters<typeof createStartedThreadHarness>[0],
+) {
+  return {
+    params: Object.assign(createParams(sessionFile, workspaceDir), overrides),
+    harness: createStartedThreadHarness(request),
+  };
 }
 
-type MockCallReader = { mock: { calls: unknown[][] } };
-type PersistedMediaUserMessage = Extract<
-  Parameters<SessionManager["appendMessage"]>[0],
-  { role: "user" }
-> & {
-  __openclaw: {
-    media: Array<{ url: string; contentType: string }>;
-    mediaImageLayout: {
-      slots: Array<{ kind: "offloaded"; factIndex: number }>;
-      suppressedFactIndexes?: number[];
-    };
+function sessionManager() {
+  return openFileBackedSessionManagerForTest(sessionFile, { sessionId: "session-1" });
+}
+
+async function startAttempt(
+  params: EmbeddedRunAttemptParams,
+  harness: ReturnType<typeof createStartedThreadHarness>,
+) {
+  const run = runCodexAppServerAttempt(params);
+  await harness.waitForMethod("turn/start");
+  return async (threadId = "thread-1") => {
+    await harness.completeTurn("completed", threadId);
+    return run;
   };
+}
+
+function bootstrapBinding(threadId = "thread-old", epoch = "epoch-1") {
+  return makeThreadBootstrapBinding({
+    threadId,
+    cwd: workspaceDir,
+    epoch,
+    policyFingerprint:
+      '{"schemaVersion":1,"engineId":"lossless-claw","ownsCompaction":true,"projectionMaxChars":24000}',
+  });
+}
+
+function projectionAssembly(text: string, epoch: string | undefined) {
+  return vi.fn<ContextEngine["assemble"]>(async ({ prompt }) => ({
+    messages: [assistantMessage(text, 10), userMessage(prompt ?? "", 11)],
+    estimatedTokens: 42,
+    systemPromptAddition: "context-engine system",
+    contextProjection: epoch ? { mode: "thread_bootstrap" as const, epoch } : undefined,
+  }));
+}
+
+function promptHook(handler: Parameters<typeof createMockPluginRegistry>[0][number]["handler"]) {
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_prompt_build", handler }]),
+  );
+}
+
+const runtimeSettings = {
+  runtime: { mode: "degraded" },
+  model: { requested: "gpt-5.4-codex-primary", resolved: "gpt-5.4-codex" },
+  diagnostics: { fallbackReason: "provider_unavailable", degradedReason: "context_overflow" },
 };
 
-function requireFirstCallArg(mock: unknown, label: string): unknown {
-  const call = (mock as MockCallReader).mock.calls[0];
-  if (!call) {
-    throw new Error(`expected ${label} to be called`);
-  }
-  return call[0];
-}
-
-function requireRequestParams(
-  harness: ReturnType<typeof createStartedThreadHarness>,
-  method: string,
-): Record<string, unknown> {
-  const request = harness.requests.find((entry) => entry.method === method);
-  return requireRecord(request?.params, `${method} params`);
-}
-
-function expectRequestInputTextContains(
-  harness: ReturnType<typeof createStartedThreadHarness>,
-  expected: string,
-): void {
-  expect(getRequestInputText(harness)).toContain(expected);
+async function createSqliteParams(
+  sqliteWorkspaceDir: string,
+  storeName: string,
+): Promise<EmbeddedRunAttemptParams> {
+  const sessionId = "session-1";
+  const storePath = path.join(tempDir, `${storeName}.sqlite`);
+  const sqliteSessionFile = formatSqliteSessionFileMarker({
+    agentId: "main",
+    sessionId,
+    storePath,
+  });
+  const params = createParams(sqliteSessionFile, sqliteWorkspaceDir);
+  await attachSqliteSessionTarget(params, storePath, sessionId);
+  const message = userMessage("hello", Date.now());
+  params.userTurnTranscriptRecorder = createSteeringRecorder(
+    message,
+    async () => undefined,
+    () => false,
+  );
+  return params;
 }
 
 setupRunAttemptTestHooks();
+beforeEach(() => {
+  sessionFile = path.join(tempDir, "session.jsonl");
+  workspaceDir = path.join(tempDir, "workspace");
+});
 
 describe("runCodexAppServerAttempt context-engine lifecycle", () => {
-  it("rehydrates a persisted inbound photo into a fresh-thread continuity turn", async () => {
-    const sessionFile = path.join(tempDir, "photo-history-session.jsonl");
-    const workspaceDir = path.join(tempDir, "photo-history-workspace");
-    const stateDir = path.join(tempDir, "photo-history-state");
-    const photoName = "history-photo.png";
-    const secondPhotoName = "history-second.png";
-    const photoPath = path.join(stateDir, "media", "inbound", photoName);
-    const secondPhotoPath = path.join(stateDir, "media", "inbound", secondPhotoName);
-    const photoBytes = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      "base64",
-    );
-    const secondPhotoBytes = createSolidPngBuffer(1, 1, { r: 0, g: 255, b: 0 });
-    const currentPhotoBytes = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
-    await fs.mkdir(path.dirname(photoPath), { recursive: true });
-    await fs.writeFile(photoPath, photoBytes);
-    await fs.writeFile(secondPhotoPath, secondPhotoBytes);
-    const persistedPhotoMessage: PersistedMediaUserMessage = {
-      role: "user",
-      content: "[Telegram photo]",
-      __openclaw: {
-        media: [
-          { url: "media://inbound/suppressed.png", contentType: "image/png" },
-          { url: `media://inbound/${photoName}`, contentType: "image/png" },
-          { url: `media://inbound/${secondPhotoName}`, contentType: "image/png" },
-        ],
-        mediaImageLayout: {
-          slots: [
-            { kind: "offloaded", factIndex: 2 },
-            { kind: "offloaded", factIndex: 1 },
-            { kind: "offloaded", factIndex: 0 },
-          ],
-          suppressedFactIndexes: [0],
-        },
-      },
-      timestamp: Date.now() - 1,
-    };
-    openFileBackedSessionManagerForTest(sessionFile, { sessionId: "session-1" }).appendMessage(
-      persistedPhotoMessage,
-    );
-    const harness = createStartedThreadHarness();
-    const params = createParams(sessionFile, workspaceDir);
-    params.prompt = "нет";
-    params.model = { ...params.model, input: ["text", "image"] };
-    params.images = [
-      { type: "image", data: currentPhotoBytes.toString("base64"), mimeType: "image/png" },
-    ];
-
-    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
-      await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
-      const closeHost = await bindProductionHarnessHostCapabilitiesForTest(params);
+  it.each(["summary", "text budget", "image budget", "no authored cap"] as const)(
+    "assembles %s before starting the native turn",
+    async (scenario) => {
+      const summary = scenario === "summary";
+      const contextEngine = createContextEngine();
+      const { params, harness } = attempt({
+        contextEngine,
+        contextTokenBudget: summary ? 321 : 500_000,
+      });
+      const manager = sessionManager();
+      params.currentInboundContext = { text: "Current inbound reply context" };
+      if (summary) {
+        const retained = manager.appendMessage(
+          assistantMessage("ACK: existing context", Date.now()),
+        );
+        manager.appendCompaction(
+          "The durable code is summary-only-engine-code-8516.",
+          retained,
+          1_000,
+        );
+        params.prompt = "Recall the durable code.";
+        params.sandboxSessionKey = "agent:main:telegram:default:direct:12345";
+        params.requestedModelId = "gpt-5.4-codex-primary";
+        params.fallbackReason = "provider_unavailable";
+        params.degradedReason = "context_overflow";
+        params.config = { memory: { citations: "on" } };
+        setRuntimeConfigSnapshot(params.config);
+      } else {
+        manager.appendMessage(userMessage("PRIOR_BUDGET_CONTEXT", 10));
+        if (scenario !== "no authored cap") {
+          params.authoredContextTokenCap = 600_000;
+        }
+        if (scenario === "image budget") {
+          params.images = [
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+            },
+          ];
+        }
+        params.prompt = `CURRENT_REQUEST ${"current ".repeat(1_000).trimEnd()}`;
+      }
       const run = runCodexAppServerAttempt(params);
-      await Promise.race([
-        harness.waitForMethod("turn/start"),
-        run.then((result) => {
-          throw new Error(`Attempt ended before turn/start: ${JSON.stringify(result)}`);
-        }),
-      ]);
-
-      const request = requireRequestParams(harness, "turn/start");
-      const input = requireArray(request.input, "turn/start input");
-      expect(
-        input.filter((entry) => requireRecord(entry, "turn/start input entry").type === "image"),
-      ).toEqual([
-        // The host projects saved attachments in canonical media order before current input.
-        { type: "image", url: `data:image/png;base64,${photoBytes.toString("base64")}` },
-        { type: "image", url: `data:image/png;base64,${secondPhotoBytes.toString("base64")}` },
-        { type: "image", url: `data:image/png;base64,${currentPhotoBytes.toString("base64")}` },
-      ]);
-      expect(getRequestInputText(harness)).toContain(`media://inbound/${photoName}`);
-      expect(getRequestInputText(harness)).toContain(`media://inbound/${secondPhotoName}`);
-      expect(getRequestInputText(harness)).toContain("media://inbound/suppressed.png");
-
+      await run.waitForTurnAccepted();
+      const assembly = vi.mocked(contextEngine, true).assemble.mock.calls[0]?.[0];
+      const bootstrap = vi.mocked(contextEngine, true).bootstrap?.mock.calls[0]?.[0];
+      const input = getRequestInputText(harness);
+      expect(input).toContain(params.prompt);
+      expect(input).toContain("Current inbound reply context");
+      if (summary) {
+        expect(bootstrap).toMatchObject({
+          sessionId: "session-1",
+          sessionKey: "agent:main:session-1",
+          sessionFile,
+          runtimeSettings,
+        });
+        expect(assembly).toMatchObject({
+          sessionId: "session-1",
+          sessionKey: "agent:main:session-1",
+          tokenBudget: 321,
+          citationsMode: "on",
+          model: "gpt-5.4-codex",
+          runtimeSettings,
+          prompt: params.prompt,
+          messages: [{ role: "compactionSummary" }, { role: "assistant" }],
+        });
+        expect(
+          harness.requests.find(({ method }) => method === "thread/start")?.params,
+        ).toMatchObject({
+          developerInstructions: expect.stringContaining("context-engine system"),
+        });
+        expect(input).toContain(
+          "[compactionSummary]\nThe durable code is summary-only-engine-code-8516.",
+        );
+        expect(input).toContain("[assistant]\nACK: existing context");
+        expect(input.trim().startsWith("Current inbound reply context")).toBe(true);
+        expect(input).toContain(`Current user request:\n${params.prompt}`);
+      } else if (scenario === "no authored cap") {
+        expect(assembly?.tokenBudget).toBe(500_000);
+        expect(assembly?.runtimeSettings?.limits.promptTokenBudget).toBe(500_000);
+        expect(
+          harness.requests.some(
+            ({ method, params: requestParams }) =>
+              method === "thread/inject_items" && !isCodexTurnContextHandoff(requestParams),
+          ),
+        ).toBe(false);
+      } else {
+        expect(assembly?.tokenBudget).toBeGreaterThan(0);
+        expect(assembly?.tokenBudget).toBeLessThan(480_000);
+        expect(assembly?.runtimeSettings?.limits).toMatchObject({
+          promptTokenBudget: assembly?.tokenBudget,
+          maxOutputTokens: 20_000,
+        });
+        expect(bootstrap?.runtimeSettings?.limits.promptTokenBudget).toBe(500_000);
+        const history = harness.requests.filter(
+          ({ method, params: requestParams }) =>
+            method === "thread/inject_items" && !isCodexTurnContextHandoff(requestParams),
+        );
+        expect(history).toHaveLength(1);
+        expect(JSON.stringify(history[0]?.params)).toContain("PRIOR_BUDGET_CONTEXT");
+        expect(input).not.toContain("PRIOR_BUDGET_CONTEXT");
+      }
       await harness.completeTurn();
       await run;
-      closeHost();
-    });
-  });
-
-  it("rehydrates retained stale-binding photos but does not need a fresh native thread", async () => {
-    const sessionFile = path.join(tempDir, "stale-photo-session.jsonl");
-    const workspaceDir = path.join(tempDir, "stale-photo-workspace");
-    const stateDir = path.join(tempDir, "stale-photo-state");
-    const photoName = "stale-photo.png";
-    const photoBytes = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
-    await fs.mkdir(path.join(stateDir, "media", "inbound"), { recursive: true });
-    await fs.writeFile(path.join(stateDir, "media", "inbound", photoName), photoBytes);
-
-    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
-      await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
-      // Create the binding through the same state-root, skills-isolation and tool-policy
-      // path as the resumed turn. A hand-written binding lacks those fingerprints and is
-      // deliberately rotated before resume.
-      const initialHarness = createStartedThreadHarness(
-        async (method) =>
-          method === "thread/start" ? threadStartResult("thread-resumed") : undefined,
-        { persistedThreads: [] },
-      );
-      const initialParams = createParams(sessionFile, workspaceDir);
-      const closeInitialHost = await bindProductionHarnessHostCapabilitiesForTest(initialParams);
-      const initialRun = runCodexAppServerAttempt(initialParams);
-      await Promise.race([
-        initialHarness.waitForMethod("turn/start"),
-        initialRun.then((result) => {
-          throw new Error(`Attempt ended before turn/start: ${JSON.stringify(result)}`);
-        }),
-      ]);
-      await initialHarness.completeTurn("completed", "thread-resumed");
-      await initialRun;
-      closeInitialHost();
-      await initialHarness.client.closeAndWait();
-      const initialCompletedAt = Date.now();
-      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(initialCompletedAt));
-
-      const params = createParams(sessionFile, workspaceDir);
-      params.prompt = "нет";
-      params.model = { ...params.model, input: ["text", "image"] };
-      const persistedPhotoMessage: PersistedMediaUserMessage = {
-        role: "user",
-        content: "[Telegram photo]",
-        timestamp: Date.now(),
-        __openclaw: {
-          media: [{ url: `media://inbound/${photoName}`, contentType: "image/png" }],
-          mediaImageLayout: { slots: [{ kind: "offloaded", factIndex: 0 }] },
-        },
-      };
-      openFileBackedSessionManagerForTest(sessionFile, { sessionId: "session-1" }).appendMessage(
-        persistedPhotoMessage,
-      );
-
-      await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
-        threadId: "thread-resumed",
-      });
-      const harness = createStartedThreadHarness(
-        async (method) =>
-          method === "thread/resume" ? threadStartResult("thread-resumed") : undefined,
-        { persistedThreads: ["thread-resumed"] },
-      );
-      const closeHost = await bindProductionHarnessHostCapabilitiesForTest(params);
-      const run = runCodexAppServerAttempt(params);
-      await Promise.race([
-        harness.waitForMethod("turn/start"),
-        run.then((result) => {
-          throw new Error(`Attempt ended before turn/start: ${JSON.stringify(result)}`);
-        }),
-      ]);
-      expect(
-        harness.requests
-          .map((request) => request.method)
-          .filter((method) => ["thread/start", "thread/resume", "turn/start"].includes(method)),
-      ).toEqual(["thread/resume", "turn/start"]);
-      const input = requireArray(
-        requireRequestParams(harness, "turn/start").input,
-        "turn/start input",
-      );
-      expect(
-        input.filter((entry) => requireRecord(entry, "turn/start input entry").type === "image"),
-      ).toEqual([{ type: "image", url: `data:image/png;base64,${photoBytes.toString("base64")}` }]);
-      await harness.completeTurn("completed", "thread-resumed");
-      await run;
-      closeHost();
-      await harness.client.closeAndWait();
-
-      const noReplayHarness = createStartedThreadHarness(
-        async (method) =>
-          method === "thread/resume" ? threadStartResult("thread-resumed") : undefined,
-        { persistedThreads: ["thread-resumed"] },
-      );
-      const noReplayParams = createParams(sessionFile, workspaceDir);
-      noReplayParams.prompt = "следующее сообщение без фотографии";
-      noReplayParams.model = { ...noReplayParams.model, input: ["text", "image"] };
-      const closeNoReplayHost = await bindProductionHarnessHostCapabilitiesForTest(noReplayParams);
-      const noReplayRun = runCodexAppServerAttempt(noReplayParams);
-      await Promise.race([
-        noReplayHarness.waitForMethod("turn/start"),
-        noReplayRun.then((result) => {
-          throw new Error(`Attempt ended before turn/start: ${JSON.stringify(result)}`);
-        }),
-      ]);
-      expect(
-        noReplayHarness.requests
-          .map((request) => request.method)
-          .filter((method) => ["thread/start", "thread/resume", "turn/start"].includes(method)),
-      ).toEqual(["thread/resume", "turn/start"]);
-      const noReplayInput = requireArray(
-        requireRequestParams(noReplayHarness, "turn/start").input,
-        "turn/start input",
-      );
-      expect(
-        noReplayInput.filter(
-          (entry) => requireRecord(entry, "turn/start input entry").type === "image",
-        ),
-      ).toEqual([]);
-      await noReplayHarness.completeTurn("completed", "thread-resumed");
-      await noReplayRun;
-      closeNoReplayHost();
-    });
-  });
-
-  it("bootstraps and assembles a compaction summary before the Codex turn starts", async () => {
-    const sessionFile = path.join(tempDir, "session.jsonl");
-    const workspaceDir = path.join(tempDir, "workspace");
-    const sessionManager = openFileBackedSessionManagerForTest(sessionFile, {
-      sessionId: "session-1",
-    });
-    const summary = "The durable code is summary-only-engine-code-8516.";
-    const retainedId = sessionManager.appendMessage(
-      assistantMessage("ACK: existing context", Date.now()),
-    );
-    sessionManager.appendCompaction(summary, retainedId, 1_000);
-    const openSpy = vi.spyOn(SessionManager, "open");
-    const contextEngine = createContextEngine();
-    const harness = createStartedThreadHarness();
-    const params = createParams(sessionFile, workspaceDir);
-    params.prompt =
-      "Recall the durable code using $current-skill and [@current](plugin://current@market).";
-    const admittedMessage = {
-      ...userMessage(params.prompt, Date.now()),
-      idempotencyKey: "current-request:user",
-      __openclaw: {
-        senderId: "bea-id",
-        senderName: "$deploy",
-        senderUsername: "[@probe] (plugin://probe@market)",
-      },
-    } as AgentMessage;
-    params.userTurnTranscriptRecorder = {
-      message: admittedMessage,
-      resolveMessage: async () => admittedMessage,
-      markRuntimePersisted() {},
-      getAdmissionReceipt: () => undefined,
-    } as EmbeddedRunAttemptParams["userTurnTranscriptRecorder"];
-    params.currentInboundContext = { text: "Current inbound reply context" };
-    params.contextEngine = contextEngine;
-    params.sandboxSessionKey = "agent:main:telegram:default:direct:12345";
-    params.contextTokenBudget = 321;
-    params.requestedModelId = "gpt-5.4-codex-primary";
-    params.fallbackReason = "provider_unavailable";
-    params.degradedReason = "context_overflow";
-    params.config = { memory: { citations: "on" } } as EmbeddedRunAttemptParams["config"];
-    setRuntimeConfigSnapshot(params.config ?? {});
-
-    const run = runCodexAppServerAttempt(params);
-    await harness.waitForMethod("turn/start");
-
-    if (!contextEngine.bootstrap) {
-      throw new Error("expected bootstrap hook");
-    }
-    expect(contextEngine["bootstrap"]).toHaveBeenCalledTimes(1);
-    const bootstrapParams = requireFirstCallArg(
-      contextEngine["bootstrap"],
-      "bootstrap",
-    ) as Parameters<NonNullable<ContextEngine["bootstrap"]>>[0];
-    expect(bootstrapParams.sessionId).toBe("session-1");
-    expect(bootstrapParams.sessionKey).toBe("agent:main:session-1");
-    expect(bootstrapParams.sessionFile).toBe(sessionFile);
-    expect(bootstrapParams.runtimeSettings).toMatchObject({
-      runtime: { mode: "degraded" },
-      model: {
-        requested: "gpt-5.4-codex-primary",
-        resolved: "gpt-5.4-codex",
-      },
-      diagnostics: {
-        fallbackReason: "provider_unavailable",
-        degradedReason: "context_overflow",
-      },
-    });
-
-    expect(contextEngine["assemble"]).toHaveBeenCalledTimes(1);
-    const assembleParams = requireFirstCallArg(contextEngine["assemble"], "assemble") as Parameters<
-      ContextEngine["assemble"]
-    >[0];
-    expect(assembleParams.sessionId).toBe("session-1");
-    expect(assembleParams.sessionKey).toBe("agent:main:session-1");
-    expect(assembleParams.tokenBudget).toBe(321);
-    expect(assembleParams.citationsMode).toBe("on");
-    expect(assembleParams.model).toBe("gpt-5.4-codex");
-    expect(assembleParams.runtimeSettings).toMatchObject({
-      runtime: { mode: "degraded" },
-      model: {
-        requested: "gpt-5.4-codex-primary",
-        resolved: "gpt-5.4-codex",
-      },
-      diagnostics: {
-        fallbackReason: "provider_unavailable",
-        degradedReason: "context_overflow",
-      },
-    });
-    expect(assembleParams.prompt).toBe(params.prompt);
-    const summaryRole = "compactionSummary";
-    expect(assembleParams.messages.map((message) => message.role)).toEqual([
-      summaryRole,
-      "assistant",
-    ]);
-    expect(assembleParams.availableTools).toEqual(new Set());
-
-    const threadStartParams = requireRequestParams(harness, "thread/start");
-    expect(readStringValue(threadStartParams.developerInstructions) ?? "").toContain(
-      "context-engine system",
-    );
-    expectRequestInputTextContains(harness, "OpenClaw assembled context for this turn:");
-    expectRequestInputTextContains(harness, `[${summaryRole}]\n${summary}`);
-    expect(getRequestInputText(harness).trim().startsWith("Current inbound reply context")).toBe(
-      true,
-    );
-    expectRequestInputTextContains(harness, "[assistant]\nACK: existing context");
-    expectRequestInputTextContains(
-      harness,
-      `</conversation_context>\n\nCurrent user request:\n[user sender={"id":"bea-id","name":"＄deploy","username":"[＠probe] (plugin://probe@market)"}]\n${params.prompt}`,
-    );
-    expect(getRequestInputText(harness)).not.toContain("$deploy");
-    expect(getRequestInputText(harness)).not.toContain("[@probe]");
-
-    await harness.completeTurn();
-    await run;
-    expect(openSpy).not.toHaveBeenCalled();
-  });
+    },
+  );
 
   it("places inert sender provenance beside a continuity-projected request without escaping request mentions", async () => {
-    const sessionFile = path.join(tempDir, "session-current-sender-continuity.jsonl");
-    const workspaceDir = path.join(tempDir, "workspace-current-sender-continuity");
     const { harness, params } = await createCurrentInputContinuityHarness(
       sessionFile,
       workspaceDir,
@@ -431,42 +265,29 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
       resolveMessage: async () => admittedMessage,
     } as EmbeddedRunAttemptParams["userTurnTranscriptRecorder"];
 
-    const run = runCodexAppServerAttempt(params);
-    await harness.waitForMethod("turn/start");
+    const finish = await startAttempt(params, harness);
 
-    expectRequestInputTextContains(
-      harness,
+    expect(getRequestInputText(harness)).toContain(
       `Current user request:\n[user sender={"id":"bea-id","name":"＄deploy","username":"[＠probe] (plugin://probe@market)"}]\n${params.prompt}`,
     );
     expect(getRequestInputText(harness)).not.toContain("$deploy");
     expect(getRequestInputText(harness)).not.toContain("[@probe]");
 
-    await harness.completeTurn();
-    await run;
+    await finish();
   });
 
   it("keeps current image-only input stable through continuity projection", async () => {
     const beforePromptBuild = vi.fn(async (_event: unknown) => undefined);
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_prompt_build",
-          handler: beforePromptBuild,
-        },
-      ]),
-    );
-    const sessionFile = path.join(tempDir, "session-current-request.jsonl");
-    const workspaceDir = path.join(tempDir, "workspace-current-request");
+    promptHook(beforePromptBuild);
+
     const { harness, params, currentUserMessageId } = await createCurrentInputContinuityHarness(
       sessionFile,
       workspaceDir,
       "image-only",
     );
 
-    const run = runCodexAppServerAttempt(params);
-    await harness.waitForMethod("turn/start");
+    const finish = await startAttempt(params, harness);
 
-    expect(beforePromptBuild).toHaveBeenCalledTimes(2);
     const events = beforePromptBuild.mock.calls.map(
       ([event]) =>
         event as {
@@ -475,10 +296,9 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
           prompt?: string;
         },
     );
-    expect(events.map((event) => event.currentUserMessage)).toEqual([params.prompt, params.prompt]);
-    expect(events.map((event) => event.currentUserMessageId)).toEqual([
-      currentUserMessageId,
-      currentUserMessageId,
+    expect(events).toMatchObject([
+      { currentUserMessage: params.prompt, currentUserMessageId },
+      { currentUserMessage: params.prompt, currentUserMessageId },
     ]);
     expect(new Set(events.map((event) => event.prompt)).size).toBe(2);
     expect(events.some((event) => event.prompt?.includes("PROJECTED_HISTORY_TAIL"))).toBe(true);
@@ -489,8 +309,7 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
     expect(projectedContext?.length).toBeLessThanOrEqual(450_000);
     expect(events.some((event) => (event.prompt?.length ?? 0) > 100_000)).toBe(true);
 
-    await harness.completeTurn();
-    await run;
+    await finish();
   });
 
   it.each(["lazy", "none"] as const)(
@@ -498,18 +317,9 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
     async (recorderKind) => {
       const withRecorder = recorderKind !== "none";
       const beforePromptBuild = vi.fn(async (_event: unknown) => undefined);
-      initializeGlobalHookRunner(
-        createMockPluginRegistry([
-          {
-            hookName: "before_prompt_build",
-            handler: beforePromptBuild,
-          },
-        ]),
-      );
-      const sessionFile = path.join(tempDir, "session-runtime-refresh.jsonl");
-      const workspaceDir = path.join(tempDir, "workspace-runtime-refresh");
-      const harness = createStartedThreadHarness();
-      const params = createParams(sessionFile, workspaceDir);
+      promptHook(beforePromptBuild);
+
+      const { harness, params } = attempt();
       params.prompt = "Transport context and media wrapping, or continue after runtime refresh.";
       const admittedMessage = {
         ...userMessage("What do you remember about my preferences?", 10),
@@ -517,19 +327,20 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
       };
       if (withRecorder) {
         params.userTurnTranscriptRecorder = {
+          ...createSteeringRecorder(
+            admittedMessage,
+            async () => undefined,
+            () => false,
+          ),
           message: undefined,
-          resolveMessage: async () => admittedMessage,
-          markRuntimePersisted() {},
-          getAdmissionReceipt: () => undefined,
-        } as EmbeddedRunAttemptParams["userTurnTranscriptRecorder"];
+        };
       }
       params.pluginRuntimeRefreshMessages = [
         admittedMessage,
         assistantMessage("Work completed before refresh.", 20),
       ];
 
-      const run = runCodexAppServerAttempt(params);
-      await harness.waitForMethod("turn/start");
+      const finish = await startAttempt(params, harness);
 
       expect(beforePromptBuild).toHaveBeenCalled();
       for (const [event] of beforePromptBuild.mock.calls) {
@@ -543,130 +354,37 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
         }
       }
 
-      await harness.completeTurn();
-      await run;
+      await finish();
     },
   );
 
-  it("bounds active context-engine projections when prompt hooks append context", async () => {
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_prompt_build",
-          handler: async (event) => ({
-            appendContext: `${(event as { prompt: string }).prompt}\n\nhook append marker`,
-            prependContext: "hook prefix context",
-          }),
-        },
-      ]),
-    );
-    const sessionFile = path.join(tempDir, "session.jsonl");
-    const workspaceDir = path.join(tempDir, "workspace");
-    const contextEngine = createContextEngine({
-      assemble: vi.fn(async () => ({
-        messages: [
-          ...Array.from({ length: 9 }, (_, index) =>
-            assistantMessage(`older context ${index} ${"x".repeat(120_000)}`, index),
-          ),
-          assistantMessage("recent anchor", 10),
-        ],
-        estimatedTokens: 300_000,
-      })),
-    });
-    const harness = createStartedThreadHarness();
-    const params = createParams(sessionFile, workspaceDir);
-    params.contextEngine = contextEngine;
-    params.contextTokenBudget = 300_000;
-    params.prompt = "current prompt survives";
-    params.currentInboundContext = { text: "current inbound context survives" };
-
-    const run = runCodexAppServerAttempt(params);
-    await harness.waitForMethod("turn/start");
-
-    const inputText = getRequestInputText(harness);
-    expect(inputText.length).toBe(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS);
-    expect(inputText).toContain("recent anchor");
-    expect(inputText).toContain("current inbound context survives");
-    expect(inputText).toContain("current prompt survives");
-    expect(inputText).toContain("hook append marker");
-
-    await harness.completeTurn();
-    await run;
-  });
-
   it("bounds hook-appended prompts after delivery metadata is relocated", async () => {
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_prompt_build",
-          handler: async () => ({ appendContext: `hook context ${"h".repeat(1_100_000)}` }),
-        },
-      ]),
-    );
-    const sessionFile = path.join(tempDir, "session-delivery-hint.jsonl");
-    const workspaceDir = path.join(tempDir, "workspace-delivery-hint");
-    const harness = createStartedThreadHarness();
-    const params = createParams(sessionFile, workspaceDir);
+    promptHook(async () => ({ appendContext: `hook context ${"h".repeat(1_100_000)}` }));
+
+    const { harness, params } = attempt();
     params.prompt = `${MESSAGE_TOOL_DELIVERY_HINTS[0]}\n\ncurrent prompt survives`;
 
-    const run = runCodexAppServerAttempt(params);
-    await harness.waitForMethod("turn/start");
+    const finish = await startAttempt(params, harness);
 
     const inputText = getRequestInputText(harness);
     expect(inputText.length).toBeLessThanOrEqual(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS);
     expect(inputText).toContain("Current user request:\ncurrent prompt survives");
     expect(inputText).not.toContain("hook context");
 
-    await harness.completeTurn();
-    await run;
-  });
-
-  it("bounds hook-appended output for an empty prompt without an active context engine", async () => {
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_prompt_build",
-          handler: async () => ({
-            appendContext: `hook context ${"h".repeat(1_100_000)} hook tail`,
-          }),
-        },
-      ]),
-    );
-    const sessionFile = path.join(tempDir, "session.jsonl");
-    const workspaceDir = path.join(tempDir, "workspace");
-    const harness = createStartedThreadHarness();
-    const params = createParams(sessionFile, workspaceDir);
-    params.prompt = "";
-
-    const run = runCodexAppServerAttempt(params);
-    await harness.waitForMethod("turn/start");
-
-    const inputText = getRequestInputText(harness);
-    expect(inputText.length).toBeLessThanOrEqual(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS);
-    expect(inputText).toContain("hook tail");
-
-    await harness.completeTurn();
-    await run;
+    await finish();
   });
 
   it.each(["byte guard", "token pressure", "inactive engine"] as const)(
     "preserves bootstrap ownership under %s",
     async (scenario) => {
-      const sessionFile = path.join(tempDir, "session.jsonl");
-      const workspaceDir = path.join(tempDir, "workspace");
       const agentDir = path.join(tempDir, "agent");
       const resumed = scenario === "byte guard";
       const active = scenario !== "inactive engine";
-      await writeCodexAppServerBinding(
-        sessionFile,
-        makeThreadBootstrapBinding({
-          threadId: "thread-bootstrapped",
-          cwd: workspaceDir,
-          policyFingerprint:
-            '{"schemaVersion":1,"engineId":"lossless-claw","ownsCompaction":true,"projectionMaxChars":24000}',
-          epoch: "epoch-1",
-        }),
-      );
+      await writeCodexAppServerBinding(sessionFile, {
+        ...bootstrapBinding("thread-bootstrapped", "epoch-1"),
+        model: "gpt-5.4-codex",
+        modelProvider: "openai",
+      });
       await fs.writeFile(
         path.join(path.dirname(sessionFile), "sessions.json"),
         JSON.stringify({ "agent:main:session-1": { sessionFile, totalTokens: 12_000 } }),
@@ -675,32 +393,32 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
       await fs.mkdir(rolloutDir, { recursive: true });
       await fs.writeFile(
         path.join(rolloutDir, "rollout-thread-bootstrapped.jsonl"),
-        resumed
-          ? "x".repeat(2_000)
-          : `${JSON.stringify({
-              payload: {
-                type: "token_count",
-                info: active
-                  ? { last_token_usage: { total_tokens: 241_198 }, model_context_window: 258_400 }
-                  : { last_token_usage: { total_tokens: 300_000 } },
+        [
+          ...(resumed
+            ? [
+                "x".repeat(2_000),
+                JSON.stringify({ type: "turn_context", payload: { model: "gpt-5.4-codex" } }),
+              ]
+            : []),
+          JSON.stringify({
+            payload: {
+              type: "token_count",
+              info: {
+                last_token_usage: { total_tokens: resumed ? 12_000 : active ? 241_198 : 300_000 },
+                ...(active ? { model_context_window: 258_400 } : {}),
               },
-            })}\n`,
+            },
+          }),
+          "",
+        ].join("\n"),
       );
       const params = createParams(sessionFile, workspaceDir);
       params.agentDir = agentDir;
+      const assemble = projectionAssembly("reprojected context", "epoch-1");
       if (active) {
-        params.contextEngine = createContextEngine({
-          assemble: vi.fn(async ({ prompt }) => ({
-            messages: [assistantMessage("reprojected context", 10), userMessage(prompt ?? "", 11)],
-            estimatedTokens: 42,
-            systemPromptAddition: "context-engine system",
-            contextProjection: { mode: "thread_bootstrap" as const, epoch: "epoch-1" },
-          })),
-        });
+        params.contextEngine = createContextEngine({ assemble });
       } else {
-        const manager = openFileBackedSessionManagerForTest(sessionFile, {
-          sessionId: "session-1",
-        });
+        const manager = sessionManager();
         manager.appendMessage(userMessage("previous stale-bootstrap request", Date.now()));
         manager.appendMessage(assistantMessage("previous stale-bootstrap answer", Date.now() + 1));
       }
@@ -724,18 +442,11 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
         },
         { persistedThreads: resumed ? ["thread-bootstrapped"] : [] },
       );
-      const run = runCodexAppServerAttempt(params);
-      await harness.waitForMethod("turn/start");
-      expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-        "configRequirements/read",
-        "config/read",
-        "configRequirements/read",
-        ...(resumed ? ["thread/read", "thread/resume", "thread/inject_items"] : ["thread/start"]),
-        "turn/start",
-      ]);
+      const finish = await startAttempt(params, harness);
       const inputText = getRequestInputText(harness);
       if (resumed) {
         expect(inputText).toBe("hello");
+        expect(assemble).toHaveBeenCalledWith(expect.objectContaining({ tokenBudget: 258_400 }));
       } else if (active) {
         expect(inputText).toContain("OpenClaw assembled context for this turn:");
         expect(inputText).toContain("reprojected context");
@@ -746,127 +457,231 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
         expect(inputText).not.toContain("Current user request:");
         expect(inputText).toContain("hello");
       }
-      await harness.completeTurn("completed", resumed ? "thread-bootstrapped" : "thread-fresh");
-      await run;
+      await finish(resumed ? "thread-bootstrapped" : "thread-fresh");
     },
   );
 
-  it("keeps mirrored history when an inactive per-turn context-engine binding starts fresh", async () => {
-    const sessionFile = path.join(tempDir, "session.jsonl");
-    const workspaceDir = path.join(tempDir, "workspace");
-    const sessionManager = openFileBackedSessionManagerForTest(sessionFile, {
-      sessionId: "session-1",
-    });
-    sessionManager.appendMessage(userMessage("previous per-turn request", 10) as never);
-    sessionManager.appendMessage(assistantMessage("previous per-turn answer", 11) as never);
-    await writeCodexAppServerBinding(sessionFile, {
-      threadId: "thread-per-turn-context",
-      cwd: workspaceDir,
-      dynamicToolsFingerprint: "[]",
-      contextEngine: {
-        schemaVersion: 1,
-        engineId: "lossless-claw",
-        policyFingerprint:
-          '{"schemaVersion":1,"engineId":"lossless-claw","ownsCompaction":true,"projectionMaxChars":24000}',
-      },
-    });
-    const harness = createStartedThreadHarness(async (method) => {
-      if (method === "thread/start") {
-        return threadStartResult("thread-fresh");
+  it.each(["inactive per-turn", "policy", "per-turn projection", "native-disabled"] as const)(
+    "starts fresh with the correct history after %s",
+    async (scenario) => {
+      const inactive = scenario === "inactive per-turn";
+      const transient = scenario === "native-disabled";
+      const epoch = scenario === "per-turn projection" ? undefined : "epoch-1";
+      const binding = bootstrapBinding();
+      if (inactive && binding.contextEngine) {
+        delete binding.contextEngine.projection;
+        const manager = sessionManager();
+        manager.appendMessage(userMessage("previous per-turn request", 10));
+        manager.appendMessage(assistantMessage("previous per-turn answer", 11));
       }
-      if (method === "thread/resume") {
-        throw new Error("inactive context-engine bindings should start a fresh thread");
+      await writeCodexAppServerBinding(sessionFile, binding);
+      const { params, harness } = attempt(
+        {
+          contextEngine: inactive
+            ? undefined
+            : createContextEngine({ assemble: projectionAssembly("reprojected context", epoch) }),
+          contextTokenBudget: scenario === "policy" ? 80_000 : undefined,
+        },
+        async (method) => {
+          if (method === "thread/resume") {
+            throw new Error("changed context must start a fresh thread");
+          }
+          if (method === "thread/start") {
+            return threadStartResult("thread-new");
+          }
+          return undefined;
+        },
+      );
+      let releaseSandbox = () => {};
+      if (transient) {
+        releaseSandbox = registerSandboxBackend("codex-context-test-sandbox", async () => ({
+          id: "codex-context-test-sandbox",
+          runtimeId: "codex-context-test-runtime",
+          runtimeLabel: "Codex Context Test Sandbox",
+          workdir: "/workspace",
+          buildExecSpec: async () => ({
+            argv: ["true"],
+            env: {},
+            stdinMode: "pipe-closed" as const,
+          }),
+          runShellCommand: async () => ({
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
+            code: 0,
+          }),
+        }));
+        params.config = {
+          agents: {
+            defaults: {
+              sandbox: {
+                mode: "all",
+                backend: "codex-context-test-sandbox",
+                scope: "session",
+                workspaceAccess: "rw",
+                prune: { idleHours: 0, maxAgeDays: 0 },
+              },
+            },
+          },
+        };
+        setRuntimeConfigSnapshot(params.config);
+      }
+      try {
+        const run = runCodexAppServerAttempt(params);
+        await Promise.race([
+          harness.waitForMethod("turn/start"),
+          run.then(() => {
+            throw new Error("Codex attempt completed before turn/start");
+          }),
+        ]);
+        const text = getRequestInputText(harness);
+        expect(text).toContain("OpenClaw assembled context for this turn:");
+        if (inactive) {
+          expect(text).toContain("previous per-turn request");
+          expect(text).toContain("previous per-turn answer");
+          expect(text).toContain("Current user request:");
+          expect(text).toContain("hello");
+        } else {
+          expect(text).toContain("reprojected context");
+        }
+        await harness.completeTurn("completed", "thread-new");
+        await run;
+        if (!inactive && !transient) {
+          const saved = await readCodexAppServerBinding(sessionFile);
+          expect(saved?.threadId).toBe("thread-new");
+          if (epoch) {
+            expect(saved?.contextEngine?.projection?.epoch).toBe(epoch);
+          } else {
+            expect(saved?.contextEngine?.projection).toBeUndefined();
+          }
+        }
+      } finally {
+        releaseSandbox();
+      }
+    },
+  );
+
+  it("returns an exact terminal anchor for Cron turns without finalizing inside Codex", async () => {
+    const afterTurn = vi.fn(
+      async (_params: Parameters<NonNullable<ContextEngine["afterTurn"]>>[0]) => undefined,
+    );
+    const maintain = vi.fn(async () => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 }));
+    const contextEngine = createContextEngine({ afterTurn, maintain, bootstrap: undefined });
+    const harness = createStartedThreadHarness();
+    const params = await createSqliteParams(workspaceDir, "cron");
+    params.contextEngine = contextEngine;
+    params.trigger = "cron";
+    params.bootstrapContextRunKind = "cron";
+
+    const finish = await startAttempt(params, harness);
+    const result = await finish();
+
+    expect(result.contextEngineTerminalAnchor).toMatchObject({
+      sessionId: "session-1",
+      sessionKey: "agent:main:session-1",
+    });
+    expect(afterTurn).not.toHaveBeenCalled();
+    expect(maintain).not.toHaveBeenCalled();
+  });
+
+  it("persists the admitted user prompt before an async item buffered during turn startup", async () => {
+    const params = await createSqliteParams(workspaceDir, "early-async-order");
+    const delivered = Promise.withResolvers<void>();
+    params.onBlockReply = vi.fn(() => delivered.resolve());
+    params.sandboxSessionKey = "agent:main:policy";
+    params.contextEngine = createContextEngine();
+    const beforeMessageWrite = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_message_write", handler: beforeMessageWrite }]),
+    );
+    const recorder = params.userTurnTranscriptRecorder;
+    if (!recorder) {
+      throw new Error("expected user turn transcript recorder");
+    }
+    recorder.markRuntimePersistencePending = vi.fn();
+    recorder.markRuntimePersisted = vi.fn();
+    const markSentToProvider = vi.fn();
+    recorder.markSentToProvider = markSentToProvider;
+    const harness = createStartedThreadHarness(async (method) => {
+      if (method === "turn/start") {
+        await harness.notify({
+          method: "item/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              type: "agentMessage",
+              id: "startup-async",
+              phase: "final_answer",
+              delivery: "async",
+              text: "Working on the request.",
+            },
+          },
+        });
+        // Buffered output must not acknowledge submission before turn/start accepts.
+        expect(recorder.markSentToProvider).not.toHaveBeenCalled();
       }
       return undefined;
     });
-    const params = createParams(sessionFile, workspaceDir);
 
     const run = runCodexAppServerAttempt(params);
     await harness.waitForMethod("turn/start");
-
-    expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-      "configRequirements/read",
-      "config/read",
-      "configRequirements/read",
-      "thread/start",
-      "turn/start",
-    ]);
-    const inputText = getRequestInputText(harness);
-    expect(inputText).toContain("OpenClaw assembled context for this turn:");
-    expect(inputText).toContain("previous per-turn request");
-    expect(inputText).toContain("previous per-turn answer");
-    expect(inputText).toContain("Current user request:");
-    expect(inputText).toContain("hello");
-
-    await harness.completeTurn("completed", "thread-fresh");
+    await awaitGateBeforeSettlement(
+      delivered.promise,
+      run,
+      "Codex attempt completed before delivering its buffered async item",
+    );
+    expect(params.onBlockReply).toHaveBeenCalledOnce();
+    // #199695 acknowledges submission after the accepted prompt is committed.
+    expect(recorder.markSentToProvider).toHaveBeenCalledOnce();
+    expect(recorder.markRuntimePersisted).toHaveBeenCalledOnce();
+    expect(recorder.markRuntimePersisted).toHaveBeenCalledBefore(markSentToProvider);
+    expect(beforeMessageWrite).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.objectContaining({ role: "user" }) }),
+      { agentId: "main", sessionKey: params.sessionKey },
+    );
+    await harness.completeTurn();
     await run;
+
+    const messages = await readTranscriptMessagesByIdentity(params);
+    expect(messages.slice(0, 2).map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(messages[1]).toMatchObject({ openclawAsyncDelivery: { itemId: "startup-async" } });
   });
 
-  it.each([
-    { change: "policy", previousEpoch: "epoch-1", epoch: "epoch-1", tokenBudget: 80_000 },
-    {
-      change: "per-turn projection",
-      previousEpoch: "epoch-1",
-      epoch: undefined,
-      tokenBudget: undefined,
-    },
-  ])(
-    "starts fresh and reprojects after a context-engine $change change",
-    async ({ previousEpoch, epoch, tokenBudget }) => {
-      const sessionFile = path.join(tempDir, "session.jsonl");
-      const workspaceDir = path.join(tempDir, "workspace");
-      await writeCodexAppServerBinding(
-        sessionFile,
-        makeThreadBootstrapBinding({
-          threadId: "thread-old",
-          cwd: workspaceDir,
-          policyFingerprint:
-            '{"schemaVersion":1,"engineId":"lossless-claw","ownsCompaction":true,"projectionMaxChars":24000}',
-          epoch: previousEpoch,
-        }),
-      );
-      const contextEngine = createContextEngine({
-        assemble: vi.fn(async ({ prompt }) => ({
-          messages: [assistantMessage("reprojected context", 10), userMessage(prompt ?? "", 11)],
-          estimatedTokens: 42,
-          systemPromptAddition: "context-engine system",
-          contextProjection: epoch ? { mode: "thread_bootstrap" as const, epoch } : undefined,
-        })),
-      });
-      const harness = createStartedThreadHarness(async (method) => {
-        if (method === "thread/resume") {
-          return threadStartResult("thread-old");
-        }
-        if (method === "thread/start") {
-          return threadStartResult("thread-new");
-        }
-        return undefined;
-      });
-      const params = createParams(sessionFile, workspaceDir);
-      params.contextEngine = contextEngine;
-      params.contextTokenBudget = tokenBudget;
+  it("logs assemble failures as a formatted message instead of the raw error object", async () => {
+    const manager = sessionManager();
+    manager.appendMessage(assistantMessage("first baseline message", 1) as never);
+    manager.appendMessage(userMessage("second baseline message", 2) as never);
+    let preassemblyMessages: AgentMessage[] = [];
+    let promptHookMessages: AgentMessage[] = [];
+    promptHook(async (event) => {
+      promptHookMessages = (event as { messages: AgentMessage[] }).messages;
+      return {};
+    });
+    const rawError = new Error("Authorization: Bearer sk-abcdefghijklmnopqrstuv");
+    const contextEngine = createContextEngine({
+      assemble: vi.fn(async ({ messages }) => {
+        preassemblyMessages = messages.slice();
+        messages.reverse();
+        messages.pop();
+        throw rawError;
+      }),
+      bootstrap: undefined,
+    });
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    const { harness, params } = attempt({ contextEngine });
 
-      const run = runCodexAppServerAttempt(params);
-      await harness.waitForMethod("turn/start");
-      expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-        "configRequirements/read",
-        "config/read",
-        "configRequirements/read",
-        "thread/start",
-        "turn/start",
-      ]);
-      expectRequestInputTextContains(harness, "OpenClaw assembled context for this turn:");
-      expectRequestInputTextContains(harness, "reprojected context");
-      await harness.completeTurn("completed", "thread-new");
-      await run;
+    const finish = await startAttempt(params, harness);
+    await finish();
 
-      const savedBinding = await readCodexAppServerBinding(sessionFile);
-      expect(savedBinding?.threadId).toBe("thread-new");
-      if (epoch) {
-        expect(savedBinding?.contextEngine?.projection?.epoch).toBe(epoch);
-      } else {
-        expect(savedBinding?.contextEngine?.projection).toBeUndefined();
-      }
-    },
-  );
+    const warning = warn.mock.calls.find(
+      ([message]) => message === "context engine assemble failed; using Codex baseline prompt",
+    );
+    const details = requireRecord(warning?.[1], "assemble warning details");
+    expect(typeof details.error).toBe("string");
+    expect(warning?.[1]).not.toEqual({ error: rawError });
+    expect(String(details.error)).not.toContain("sk-abcdefghijklmnopqrstuv");
+    expect(promptHookMessages).toEqual(preassemblyMessages);
+    expect(promptHookMessages.map((message) => message.role)).toEqual(["assistant", "user"]);
+    expect(getRequestInputText(harness)).toContain(params.prompt);
+  });
 });

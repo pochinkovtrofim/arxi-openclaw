@@ -17,12 +17,20 @@ import {
 import { renderUserMessage, resolveUserMessage } from "../../shared/user-message.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import {
+  API_KEY_EXPIRED_ERROR_CODE,
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
   renderFormatErrorCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReasonCore } from "./classify-core.js";
-import type { FallbackAttemptRecord } from "./error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  CLI_LIVE_SESSION_REFUSAL_TEXT,
+  MODEL_CHAT_REJECTED_CODE,
+  MODEL_CHAT_REJECTED_TEXT,
+  MODEL_CHAT_UNSUPPORTED_TEXT,
+  type FallbackAttemptRecord,
+} from "./error.js";
 import {
   isPeriodicUsageLimitErrorMessage,
   isProviderCompletedErrorFinishReasonMessage,
@@ -55,19 +63,31 @@ const renderRateLimitErrorUserMessage = () =>
     "⚠️ The AI service needs a short break. Please try again in a few minutes.",
   );
 export const AUTH_INVALID_TOKEN_USER_TEXT =
-  "Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.";
+  "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
 export function renderInvalidTokenText(): string {
   return renderUserMessage({ code: "auth_invalid_token" }, AUTH_INVALID_TOKEN_USER_TEXT);
 }
+export const TLS_CERTIFICATE_ERROR_USER_TEXT =
+  "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
+export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
+  "Another sign-in is still in progress. Wait a moment, then try again.";
 const renderSelectedAuthProfileUnavailableUserText = () =>
   renderUserMessage(
     { code: "selected_auth_unavailable" },
-    "This saved login isn't available. Choose another login under Models in the Control UI or run `openclaw configure`.",
+    "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.",
   );
 export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
-  code === "selected_auth_profile_unavailable"
-    ? renderSelectedAuthProfileUnavailableUserText()
-    : undefined;
+  code === "model_chat_unsupported"
+    ? MODEL_CHAT_UNSUPPORTED_TEXT
+    : code === MODEL_CHAT_REJECTED_CODE
+      ? MODEL_CHAT_REJECTED_TEXT
+      : code === "selected_auth_profile_unavailable"
+        ? renderSelectedAuthProfileUnavailableUserText()
+        : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
+          ? renderRateLimitErrorUserMessage()
+          : code === "refresh_contention"
+            ? OAUTH_REFRESH_CONTENTION_USER_TEXT
+            : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const renderModelCapacityErrorUserMessage = () =>
   renderUserMessage(
     { code: "model_capacity" },
@@ -85,7 +105,7 @@ const renderRateLimitRetryMessage = () =>
   );
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
-  /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again in\b|\bresets?\b|\bplan\b|\bquota\b/i;
+  /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|重置|分钟|小时|秒后|额度|配额/i;
 const CONTEXT_OVERFLOW_ERROR_HEAD_RE =
   /^(?:context overflow:|request_too_large\b|request size exceeds\b|request exceeds the maximum size\b|context (?:length|window) exceeded\b|maximum context length\b|prompt is too long\b|exceeds model context window\b)/i;
 const PROVIDER_PROMPT_SIZE_LIMIT_RE =
@@ -158,6 +178,11 @@ const FAILOVER_REASON_BASE_COPY = {
       { code: "server_error" },
       "LLM request failed: provider returned an internal error.",
     ),
+  route_unavailable: () =>
+    renderUserMessage(
+      { code: "provider_internal" },
+      "The provider cannot serve this model right now. Choose another model.",
+    ),
   timeout: () => renderUserMessage({ code: "timeout" }, "LLM request timed out."),
   tls_certificate: () =>
     renderUserMessage(
@@ -216,12 +241,70 @@ export function renderRateLimitRetryExhaustion(
     : `Rate-limit recovery stopped${scope} after ${retries} automatic ${retries === 1 ? "retry" : "retries"} without a completed model response. Check completed work before trying again.`;
 }
 
+/** A watchdog stop mid-backoff interrupted recovery; zero retries never means it was disabled. */
+export function renderRateLimitRecoveryStopped(retries: number): string {
+  return (
+    (retries > 0 && renderRateLimitRetryExhaustion(retries)) ||
+    "Rate-limit recovery stopped without a completed model response. Check completed work before trying again."
+  );
+}
+
+type RateLimitResetContext = {
+  rateLimitResetAt?: number;
+  provider?: string;
+  model?: string;
+  locale?: string;
+  timeZone?: string;
+  nowMs?: number;
+};
+
+/** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
+export function renderRateLimitResetCopy(params: RateLimitResetContext): string | undefined {
+  const resetAt = params.rateLimitResetAt ?? 0;
+  const remainingMs = resetAt - (params.nowMs ?? Date.now());
+  if (remainingMs <= 60_000 || !Number.isFinite(remainingMs)) {
+    return undefined;
+  }
+  const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
+  const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
+  const options: Intl.DateTimeFormatOptions = {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+    timeZone: params.timeZone,
+  };
+  let absolute: string;
+  let relative: string;
+  try {
+    absolute = new Intl.DateTimeFormat(params.locale, options).format(resetAt);
+    relative = new Intl.RelativeTimeFormat(params.locale).format(
+      Math.ceil(remainingMs / divisor),
+      unit,
+    );
+  } catch {
+    // Invalid saved display preferences must not hide the provider's reset.
+    absolute = new Date(resetAt).toISOString();
+    relative = new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit);
+  }
+  const route = [params.provider, params.model].filter(Boolean).join("/") || "This model";
+  return `⚠️ ${route} is rate-limited. The provider says to retry ${relative} (${absolute}). Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
+}
+
 /** Render rate-limit versus overload copy from the canonical classified reason. */
-export function renderRateLimitOrOverloadedCopy(params: {
-  reason: Extract<FailoverReason, "rate_limit" | "overloaded">;
-  raw?: string;
-  rateLimitRetriesExhausted?: number;
-}): string {
+export function renderRateLimitOrOverloadedCopy(
+  params: RateLimitResetContext & {
+    reason: Extract<FailoverReason, "rate_limit" | "overloaded">;
+    raw?: string;
+    rateLimitRetriesExhausted?: number;
+  },
+): string {
+  const resetCopy = params.reason === "rate_limit" ? renderRateLimitResetCopy(params) : undefined;
+  if (resetCopy) {
+    return resetCopy;
+  }
   const exhaustion =
     params.reason === "rate_limit"
       ? renderRateLimitRetryExhaustion(params.rateLimitRetriesExhausted)
@@ -412,7 +495,7 @@ export function renderSanitizedUserFacingText(
 }
 
 const GENERIC_EXTERNAL_RUN_FAILURE_DEFAULT_TEXT =
-  "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.";
+  "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 export function renderExternalRunFailureText(): string {
   return renderUserMessage(
     { code: "external_run_failure" },
@@ -421,13 +504,6 @@ export function renderExternalRunFailureText(): string {
 }
 /** Core default wording; rendered copy goes through `renderExternalRunFailureText`. */
 export const GENERIC_EXTERNAL_RUN_FAILURE_TEXT = GENERIC_EXTERNAL_RUN_FAILURE_DEFAULT_TEXT;
-// A failed background turn can have partial effects; it does not establish chat health.
-const HEARTBEAT_FAILURE_LEAD = "⚠️ The background check did not complete.";
-const HEARTBEAT_FAILURE_LOG_HINT = "Troubleshooting: run `openclaw logs --follow` in a terminal.";
-export const HEARTBEAT_EXTERNAL_RUN_FAILURE_TEXT = `${HEARTBEAT_FAILURE_LEAD}\n\n${HEARTBEAT_FAILURE_LOG_HINT}`;
-export function renderHeartbeatFailureText(): string {
-  return renderUserMessage({ code: "heartbeat_failure" }, HEARTBEAT_EXTERNAL_RUN_FAILURE_TEXT);
-}
 export const PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE =
   "⚠️ The model provider rejected the conversation state. Please try again, or use /new to start a fresh session.";
 export function renderConversationStateErrorText(): string {
@@ -447,24 +523,11 @@ const renderProviderInternalErrorUserMessage = () =>
     "⚠️ The model provider returned a temporary internal error before replying. Try again in a moment, or switch to another model if it keeps happening.",
   );
 
-/** `reason` is the failure-reply owner's already sanitized and capped detail. */
-export function renderHeartbeatRunFailureCopy(reason?: string): string {
-  const copy = resolveUserMessage({ code: "heartbeat_failure" });
-  if (copy !== undefined) {
-    return copy;
-  }
-  if (!reason) {
-    return renderHeartbeatFailureText();
-  }
-  const terminator = /[.!?]$/u.test(reason) ? "" : ".";
-  return `${HEARTBEAT_FAILURE_LEAD}\n\nDetails: ${reason}${terminator}\n${HEARTBEAT_FAILURE_LOG_HINT}`;
-}
-
 const renderProviderAuthenticationErrorUserMessage = () => `⚠️ ${renderInvalidTokenText()}`;
 const renderProviderModelUnavailableUserMessage = () =>
   renderUserMessage(
     { code: "model_unavailable" },
-    "⚠️ This model was not found. Choose another model in the Control UI or run `openclaw configure`.",
+    "⚠️ This model was not found. Choose another model in the OpenClaw app or run `openclaw configure`.",
   );
 
 const PROVIDER_REQUEST_COPY = {
@@ -481,11 +544,13 @@ function resolveProviderRequestFailureCode(params: {
   classification: FailoverClassification | null;
   facet: ProviderRequestFacet | null;
   status?: number;
+  code?: string;
 }): ProviderRequestErrorCode | undefined {
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
   if (reason === "auth" && params.status === 401) {
-    return "provider_authentication_error";
+    // An expired key cannot be fixed by signing in; its copy is rendered from the provider code.
+    return params.code === API_KEY_EXPIRED_ERROR_CODE ? undefined : "provider_authentication_error";
   }
   if (reason === "model_not_found") {
     return "provider_model_unavailable";
@@ -507,7 +572,7 @@ export function resolveProviderRequestFailureCopy(params: {
   classification: FailoverClassification | null;
   facet: ProviderRequestFacet | null;
   status?: number;
-  technicalMessage: string;
+  code?: string;
 }) {
   const code = resolveProviderRequestFailureCode(params);
   if (!code) {
@@ -516,61 +581,42 @@ export function resolveProviderRequestFailureCopy(params: {
   return {
     code,
     userMessage: PROVIDER_REQUEST_COPY[code](),
-    technicalMessage: params.technicalMessage,
   };
 }
 
 export type ReplyFallbackAttempt = FallbackAttemptRecord & { authMode?: string };
 
-function extractCodexUsageLimitErrorMessage(
-  attempts: readonly ReplyFallbackAttempt[],
-  directMessage: string,
-  directReason: FailoverReason | undefined,
-  directProvider: string | undefined,
-  sanitizeText?: (text: string) => string,
-): string | undefined {
-  const attempt = attempts.find(
-    (candidate) =>
-      candidate.provider === "openai" && candidate.reason === "rate_limit" && candidate.error,
-  );
-  const text =
-    attempt?.error ??
-    (directProvider === "openai" && directReason === "rate_limit" ? directMessage : undefined);
-  if (!text) {
-    return undefined;
-  }
-  // The attempt already classifies this as a rate limit. A presentation plugin
-  // must not depend on recognizing the provider's free-form wording again.
-  const message = (
-    resolveUserMessage({ code: "rate_limit" }) ??
-    renderSanitizedUserFacingText(sanitizeText?.(text) ?? text, {
-      errorContext: true,
-    })
-  )
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join(" ")
-    .trim();
-  if (!message) {
-    return undefined;
-  }
-  const truncated = message.length > 500 ? `${truncateUtf16Safe(message, 497)}...` : message;
-  return truncated.startsWith("⚠️") ? truncated : `⚠️ ${truncated}`;
-}
-
 /** Render the reply surface's rate-limit copy, including structured cooldown context. */
-export function renderRateLimitReplyCopy(params: {
-  message: string;
-  reason?: FailoverReason;
-  provider?: string;
-  attempts?: readonly ReplyFallbackAttempt[];
-  rateLimitRetriesExhausted?: number;
-  cooldownExpiry?: number | null;
-  nowMs?: number;
-  sanitizeText?: (text: string) => string;
-}): string {
+export function renderRateLimitReplyCopy(
+  params: RateLimitResetContext & {
+    message: string;
+    reason?: FailoverReason;
+    code?: string;
+    attempts?: readonly ReplyFallbackAttempt[];
+    rateLimitRetriesExhausted?: number;
+    cooldownExpiry?: number | null;
+    sanitizeText?: (text: string) => string;
+  },
+): string {
   const attempts = params.attempts ?? [];
+  const limited = attempts.find(
+    (attempt) =>
+      attempt.reason === "rate_limit" &&
+      (attempt.rateLimitResetAt ?? 0) > (params.nowMs ?? Date.now()) + 60_000,
+  );
+  const resetCopy = renderRateLimitResetCopy(limited ? { ...params, ...limited } : params);
+  if (resetCopy && !attempts.some((attempt) => attempt.reason === "billing")) {
+    return resetCopy;
+  }
+  // Host-authored failures keep their own copy; cooldown copy below adds expiry detail.
+  const code = params.code ?? attempts.at(-1)?.code;
+  const codeCopy =
+    code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? undefined : renderFailoverCodeUserCopy(code);
+  if (codeCopy) {
+    return codeCopy;
+  }
+  // Local cooldown diagnostics name the operator's saved login; only provider text becomes copy.
+  const providerMessage = params.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? "" : params.message;
   if (params.reason === "rate_limit") {
     const promptSizeCopy = renderProviderPromptSizeLimitCopy(params.message);
     if (promptSizeCopy) {
@@ -589,38 +635,64 @@ export function renderRateLimitReplyCopy(params: {
   if (exhaustion) {
     return exhaustion;
   }
-  const usageLimit = extractCodexUsageLimitErrorMessage(
-    attempts,
-    params.message,
-    params.reason,
-    params.provider,
-    params.sanitizeText,
+  const { reason: directReason, provider: directProvider, sanitizeText } = params;
+  const usageAttempt = attempts.find(
+    (candidate) =>
+      candidate.provider === "openai" &&
+      candidate.reason === "rate_limit" &&
+      candidate.code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+      candidate.error,
   );
-  if (usageLimit) {
-    return usageLimit;
+  const text =
+    usageAttempt?.error ??
+    (directProvider === "openai" && directReason === "rate_limit" ? providerMessage : undefined);
+  if (text) {
+    // The attempt already classifies this as a rate limit. A presentation plugin
+    // must not depend on recognizing the provider's free-form wording again.
+    const message = (
+      resolveUserMessage({ code: "rate_limit" }) ??
+      renderSanitizedUserFacingText(sanitizeText?.(text) ?? text, {
+        errorContext: true,
+      })
+    )
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    if (message) {
+      const truncated = message.length > 500 ? `${truncateUtf16Safe(message, 497)}...` : message;
+      return truncated.startsWith("⚠️") ? truncated : `⚠️ ${truncated}`;
+    }
   }
+
   if (attempts.some((attempt) => attempt.reason === "billing") || params.reason === "billing") {
     return renderBillingErrorUserMessage();
   }
   if (attempts.length === 0) {
-    if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(params.message)) {
-      const providerMessage = renderSanitizedUserFacingText(
-        params.sanitizeText?.(params.message) ?? params.message,
+    if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {
+      const copy = renderSanitizedUserFacingText(
+        params.sanitizeText?.(providerMessage) ?? providerMessage,
         { errorContext: true },
       );
-      return providerMessage.startsWith("⚠️") ? providerMessage : `⚠️ ${providerMessage}`;
+      return copy.startsWith("⚠️") ? copy : `⚠️ ${copy}`;
     }
     return renderRateLimitRetryMessage();
   }
   // Product copy replaces provider-supplied rate-limit wording.
   const providerHintsAllowed = resolveUserMessage({ code: "rate_limit" }) === undefined;
   for (const attempt of attempts) {
-    if (!providerHintsAllowed || attempt.reason !== "rate_limit" || !attempt.error) {
+    if (
+      !providerHintsAllowed ||
+      attempt.reason !== "rate_limit" ||
+      attempt.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ||
+      !attempt.error
+    ) {
       continue;
     }
     const hint = extractProviderRateLimitMessage(attempt.error);
     if (hint) {
-      return params.sanitizeText?.(attempt.error) ?? hint;
+      return params.sanitizeText?.(hint) ?? hint;
     }
   }
   const expiry = params.cooldownExpiry;
@@ -688,28 +760,13 @@ export function renderMissingApiKeyReplyCopy(params?: {
     return null;
   }
   if (provider === "openai" && params?.providerGuidance) {
-    return "⚠️ OpenAI needs a different sign-in for this model. Open Models in the Control UI or run `openclaw configure` to choose how to connect.";
+    return "⚠️ OpenAI needs a different sign-in for this model. Open Models in the OpenClaw app or run `openclaw configure` to choose how to connect.";
   }
   return provider === "openai"
-    ? "⚠️ Couldn't connect to OpenAI. Run `openclaw doctor --fix`, then try again. If it still fails, open Models in the Control UI or run `openclaw configure`."
-    : "⚠️ This AI service isn't set up yet. Sign in under Models in the Control UI or run `openclaw configure`.";
+    ? "⚠️ Couldn't connect to OpenAI. Run `openclaw doctor --fix`, then try again. If it still fails, open Models in the OpenClaw app or run `openclaw configure`."
+    : "⚠️ This AI service isn't set up yet. Sign in under Models in the OpenClaw app or run `openclaw configure`.";
 }
 
 export function renderControlUiAgentFailureCopy(): string {
   return `⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. ${ERROR_DETAILS_HINT}`;
-}
-
-export function replaceGenericExternalRunFailureText(text: string): {
-  text: string;
-  replaced: boolean;
-} {
-  const start = text.indexOf(renderExternalRunFailureText());
-  if (start < 0 || text.slice(start + renderExternalRunFailureText().length).trim()) {
-    return { text, replaced: false };
-  }
-  const prefix = text.slice(0, start).trimEnd();
-  return {
-    text: prefix ? `${prefix} ${renderHeartbeatFailureText()}` : renderHeartbeatFailureText(),
-    replaced: true,
-  };
 }

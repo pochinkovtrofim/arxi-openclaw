@@ -17,7 +17,17 @@ vi.mock("../plugins/document-extractors.runtime.js", () => ({
 
 import { DocumentExtractionError } from "../plugins/document-extractor-types.js";
 import { extractDocumentContent } from "./document-extractors.runtime.js";
-import { extractPdfContent } from "./pdf-extract.js";
+
+async function extractPdfContent(
+  params: Omit<DocumentExtractionRequest, "mimeType"> & { config?: object },
+) {
+  const extracted = await extractDocumentContent({ ...params, mimeType: "application/pdf" });
+  if (!extracted) {
+    throw new Error("PDF extraction disabled or unavailable");
+  }
+  const { extractor: _extractor, ...content } = extracted;
+  return content;
+}
 
 const request: DocumentExtractionRequest = {
   buffer: Buffer.from("pdf"),

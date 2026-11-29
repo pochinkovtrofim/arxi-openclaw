@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { upsertDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import { getNextDeferredOutboundDeliveryAtMs } from "./delivery-queue-deferred-wake.js";
@@ -73,13 +74,11 @@ describe("outbound deferred-delivery wake snapshot", () => {
       deferredUntilMs: now + 60_000,
       ...(queueName === "outbound-session-generation-v1"
         ? {
-            sessionGeneration: {
+            sessionGeneration: chatRef({
               agentId: "main",
               storePath: "/test/sessions.json",
               sessionKey: "agent:main:main",
-              sessionId: "s1",
-              lifecycleRevision: null,
-            },
+            }),
           }
         : {}),
       ...(queueName === COMMAND_OWNER_OUTBOUND_DELIVERY_QUEUE_NAME

@@ -9,7 +9,7 @@ import type {
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "../agents/embedded-agent-runner/run/types.js";
-import { clearActiveEmbeddedRun } from "../agents/embedded-agent-runner/runs.js";
+import { detachActiveEmbeddedRun } from "../agents/embedded-agent-runner/runs.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -164,7 +164,6 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
         updatedAt: Date.now(),
         agentHarnessId: "openclaw",
         permissionMode: "full",
-        restartRecoveryTerminalRunIds: ["unrelated-completed-source"],
       },
     },
   });
@@ -259,7 +258,7 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
       });
     } finally {
       prepared.subscription.unsubscribe();
-      clearActiveEmbeddedRun(sessionId, prepared.queueHandle, sessionKey, attempt.sessionFile);
+      detachActiveEmbeddedRun(sessionId, prepared.queueHandle, sessionKey, attempt.sessionFile);
       embeddedRunMock.activeIds.delete(sessionId);
       session.dispose();
     }

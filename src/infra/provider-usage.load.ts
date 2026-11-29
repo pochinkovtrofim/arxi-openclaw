@@ -7,8 +7,9 @@ import {
 } from "../plugins/provider-runtime.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { formatErrorMessage } from "./errors.js";
-import { resolveFetch } from "./fetch.js";
+import { wrapFetchWithAbortSignal } from "./fetch.js";
 import { resolveProxyFetchFromEnv } from "./net/proxy-fetch.js";
+import { fetchWithRuntimeDispatcherOrMockedGlobal } from "./net/runtime-fetch.js";
 import { type ProviderAuth, resolveProviderAuths } from "./provider-usage.auth.js";
 import { readCliRateLimitSnapshot } from "./provider-usage.cli-rate-limits.js";
 import {
@@ -23,24 +24,20 @@ import type {
   UsageSummary,
 } from "./provider-usage.types.js";
 
-type UsageSummaryOptions = {
-  now?: number;
-  timeoutMs?: number;
-  providers?: UsageProviderId[];
-  auth?: ProviderAuth[];
-  authStore?: AuthProfileStore;
-  agentDir?: string;
-  workspaceDir?: string;
-  config?: OpenClawConfig;
-  env?: NodeJS.ProcessEnv;
-  fetch?: typeof fetch;
-};
-
 /** Loads usage snapshots from configured provider auth and plugin-backed usage hooks. */
 export async function loadProviderUsageSummary(
-  opts: UsageSummaryOptions = {},
+  opts: {
+    timeoutMs?: number;
+    providers?: UsageProviderId[];
+    auth?: ProviderAuth[];
+    authStore?: AuthProfileStore;
+    agentDir?: string;
+    workspaceDir?: string;
+    config?: OpenClawConfig;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<UsageSummary> {
-  const now = opts.now ?? Date.now();
+  const now = Date.now();
   const timeoutMs = opts.timeoutMs ?? PROVIDER_USAGE_TIMEOUT_MS;
   const config = opts.config ?? getRuntimeConfig();
   const env = opts.env ?? process.env;
@@ -58,7 +55,6 @@ export async function loadProviderUsageSummary(
   const displayNames = new Map(
     descriptors.map((descriptor) => [descriptor.provider, descriptor.displayName]),
   );
-  const providerOrder = new Map(descriptors.map(({ provider }, index) => [provider, index]));
   const failureSnapshot = (provider: UsageProviderId, error: string): ProviderUsageSnapshot => ({
     provider,
     displayName: displayNames.get(provider) ?? providerUsageLabel(provider) ?? provider,
@@ -71,12 +67,9 @@ export async function loadProviderUsageSummary(
       providers: descriptors.map(({ provider }) => failureSnapshot(provider, "Timeout")),
     };
   }
-  const fetchFn = opts.fetch
-    ? resolveFetch(opts.fetch)
-    : (resolveProxyFetchFromEnv(env) ?? resolveFetch());
-  if (!fetchFn) {
-    throw new Error("fetch is not available");
-  }
+  const fetchFn =
+    resolveProxyFetchFromEnv(env) ??
+    wrapFetchWithAbortSignal(fetchWithRuntimeDispatcherOrMockedGlobal);
   let authStore: Promise<AuthProfileStore> | undefined;
   const getAuthStore = () =>
     opts.authStore ??
@@ -145,14 +138,14 @@ export async function loadProviderUsageSummary(
               },
             },
           });
-          return (
-            snapshot ?? {
-              provider: auth.provider,
-              displayName: providerUsageLabel(auth.provider) ?? auth.provider,
-              windows: [],
-              error: "Unsupported provider",
-            }
-          );
+          return snapshot
+            ? { ...snapshot, authProfileId: auth.authProfileId }
+            : {
+                provider: auth.provider,
+                displayName: providerUsageLabel(auth.provider) ?? auth.provider,
+                windows: [],
+                error: "Unsupported provider",
+              };
         }),
       timeoutMs,
       failureSnapshot(provider, "Timeout"),
@@ -162,13 +155,9 @@ export async function loadProviderUsageSummary(
     });
   });
 
-  const snapshots = (await Promise.all(tasks))
-    .filter((snapshot): snapshot is ProviderUsageSnapshot => snapshot !== undefined)
-    .toSorted(
-      (left, right) =>
-        (providerOrder.get(left.provider) ?? Number.MAX_SAFE_INTEGER) -
-        (providerOrder.get(right.provider) ?? Number.MAX_SAFE_INTEGER),
-    );
+  const snapshots = (await Promise.all(tasks)).filter(
+    (snapshot): snapshot is ProviderUsageSnapshot => snapshot !== undefined,
+  );
   const providers = snapshots.filter(
     (entry) =>
       entry.windows.length > 0 ||

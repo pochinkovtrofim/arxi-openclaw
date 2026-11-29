@@ -18,6 +18,7 @@ import {
   readSessionSqliteMigrationManifest,
   writeSessionSqliteMigrationManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
+import { inspectScopedMigrationSnapshot } from "../infra/sqlite-migration-scoped-snapshot.js";
 import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
@@ -138,7 +139,11 @@ describe("container image replacement Doctor repair and startup readiness", () =
       );
       const backups = fs
         .readdirSync(path.dirname(databasePath))
-        .filter((name) => name.startsWith(`${path.basename(databasePath)}.pre-startup-migration-`));
+        .filter(
+          (name) =>
+            name.startsWith(`${path.basename(databasePath)}.pre-startup-migration-`) &&
+            name.endsWith(".bak"),
+        );
       expect(backups).toHaveLength(1);
       const before = new DatabaseSync(path.join(path.dirname(databasePath), backups[0]!), {
         readOnly: true,
@@ -168,7 +173,7 @@ describe("container image replacement Doctor repair and startup readiness", () =
       await cleanupSessionStateForTest({ stateDir });
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
       const inspect = () => inspectSessionSqliteRecovery({ cfg: {}, env });
-      const protectedBackups = inspect();
+      const protectedBackups = await inspect();
       expect(protectedBackups.artifacts).toHaveLength(2);
       expect(
         protectedBackups.artifacts.every(
@@ -192,17 +197,21 @@ describe("container image replacement Doctor repair and startup readiness", () =
       await withEnvAsync({ OPENCLAW_SUPERVISOR_MODE: "external" }, async () => {
         await updateMigrateCommand(backupRoot);
         await cleanupSessionStateForTest({ stateDir });
+        const pending = await inspect();
+        const originals = pending.artifacts.filter((item) => item.path !== legacyBackup);
+        expect(originals).toHaveLength(3);
         expect(
-          inspect().artifacts.filter(
+          pending.artifacts.filter(
             (item) => item.path.endsWith(".bak") && item.outcome === "candidate",
           ),
         ).toHaveLength(0);
         await updateFinishCommand(backupRoot);
+        expect(originals.filter((item) => fs.existsSync(item.path))).toEqual([]);
       });
       clock.mockRestore();
       await cleanupSessionStateForTest({ stateDir });
-      const preview = inspect();
-      expect(preview.artifacts.filter((item) => item.outcome === "candidate")).toHaveLength(3);
+      const preview = await inspect();
+      expect(preview.artifacts).toHaveLength(1);
       expect(preview.artifacts).toContainEqual(
         expect.objectContaining({
           path: legacyBackup,
@@ -210,14 +219,6 @@ describe("container image replacement Doctor repair and startup readiness", () =
           reason: "unmanifested-recovery-original",
         }),
       );
-      const retired = await retireSessionSqliteRecovery({
-        env,
-        preview,
-        readConfig: async () => ({}),
-        confirm: async () => true,
-      });
-      expect(retired.status, JSON.stringify(retired, null, 2)).toBe("complete");
-      expect(retired.totals.removedFiles).toBe(3);
       expect(fs.existsSync(legacyBackup)).toBe(true);
       expect(fs.existsSync(databasePath)).toBe(true);
     });
@@ -232,7 +233,7 @@ describe("container image replacement Doctor repair and startup readiness", () =
       await cleanupSessionStateForTest();
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
       const inspect = () => inspectSessionSqliteRecovery({ cfg: {}, env });
-      expect(inspect().artifacts.map((item) => item.reason)).toEqual([
+      expect((await inspect()).artifacts.map((item) => item.reason)).toEqual([
         "awaiting-later-completed-update",
         "awaiting-later-completed-update",
       ]);
@@ -283,7 +284,7 @@ describe("container image replacement Doctor repair and startup readiness", () =
         fs.rmSync(file);
       }
       fs.rmSync(path.join(stateDir, "agents", "other"), { recursive: true });
-      expect(inspect().artifacts.map((item) => item.reason)).toEqual([
+      expect((await inspect()).artifacts.map((item) => item.reason)).toEqual([
         "awaiting-later-completed-update",
         "awaiting-later-completed-update",
       ]);
@@ -315,15 +316,19 @@ describe("container image replacement Doctor repair and startup readiness", () =
         target.sqlitePath.endsWith(path.join("state", "openclaw.sqlite")),
       );
       expect(
-        inspect().artifacts.every((item) => item.reason === "awaiting-later-completed-update"),
+        (await inspect()).artifacts.every(
+          (item) => item.reason === "awaiting-later-completed-update",
+        ),
       ).toBe(true);
       // An unverified later migration is not proof that the earlier generation is obsolete.
       laterRun("startup-migration-unverified", false);
       expect(
-        inspect().artifacts.every((item) => item.reason === "awaiting-later-completed-update"),
+        (await inspect()).artifacts.every(
+          (item) => item.reason === "awaiting-later-completed-update",
+        ),
       ).toBe(true);
       laterRun("startup-migration-verified", true);
-      const preview = inspect();
+      const preview = await inspect();
       expect(preview.artifacts.map((item) => item.outcome)).toEqual(["candidate", "candidate"]);
       const retired = await retireSessionSqliteRecovery({
         env,
@@ -358,11 +363,11 @@ describe("container image replacement Doctor repair and startup readiness", () =
       const startedAt = Date.parse(manifest.startedAt);
       const inspect = (expiredBefore?: number) =>
         inspectSessionSqliteRecovery({ cfg: {}, env, expiredBefore });
-      expect(inspect().artifacts.map((item) => item.reason)).toEqual([
+      expect((await inspect()).artifacts.map((item) => item.reason)).toEqual([
         "incomplete-recovery-operation",
         "incomplete-recovery-operation",
       ]);
-      expect(inspect(startedAt).artifacts.map((item) => item.outcome)).toEqual([
+      expect((await inspect(startedAt)).artifacts.map((item) => item.outcome)).toEqual([
         "protected",
         "protected",
       ]);
@@ -370,12 +375,12 @@ describe("container image replacement Doctor repair and startup readiness", () =
       const failed = structuredClone(manifest);
       failed.targets[0]!.validationBeforeArchive = "failed";
       writeSessionSqliteMigrationManifest({ manifest: failed, manifestPath: manifestPath! });
-      expect(inspect(startedAt + 1).artifacts.map((item) => item.outcome)).toEqual([
+      expect((await inspect(startedAt + 1)).artifacts.map((item) => item.outcome)).toEqual([
         "protected",
         "protected",
       ]);
       writeSessionSqliteMigrationManifest({ manifest, manifestPath: manifestPath! });
-      const preview = inspect(startedAt + 1);
+      const preview = await inspect(startedAt + 1);
       expect(preview.artifacts.map((item) => [item.outcome, item.reason])).toEqual([
         ["candidate", "expired-recovery-original"],
         ["candidate", "expired-recovery-original"],
@@ -395,8 +400,11 @@ describe("container image replacement Doctor repair and startup readiness", () =
           .filter((name) => name.includes(".pre-startup-migration-")),
       ).toEqual([]);
       expect(fs.existsSync(databasePath)).toBe(true);
-      // The manifest records the disposal, so the missing originals read as retired, not lost.
-      expect(inspect().artifacts.map((item) => item.outcome)).toEqual(["disposed", "disposed"]);
+      // The manifest records the disposal, so the missing originals read as retired, not lost:
+      // the report lists no artifact for them and counts them as missing originals.
+      const afterRetirement = await inspect();
+      expect(afterRetirement.artifacts).toEqual([]);
+      expect(afterRetirement.missingOriginals).toBe(2);
       await cleanupSessionStateForTest();
       await withAgentDatabaseStartupAdmission(async () => {
         await repairContainerState();
@@ -439,7 +447,7 @@ describe("container image replacement Doctor repair and startup readiness", () =
       });
       writeSessionSqliteMigrationManifest({ manifest, manifestPath: manifestPath! });
       const expiredBefore = Date.parse(manifest.startedAt) + 1;
-      const preview = inspectSessionSqliteRecovery({ cfg: {}, env, expiredBefore });
+      const preview = await inspectSessionSqliteRecovery({ cfg: {}, env, expiredBefore });
       expect(preview.artifacts.map((item) => [item.outcome, item.reason])).toEqual([
         ["candidate", "expired-recovery-original"],
         ["candidate", "expired-recovery-original"],
@@ -492,9 +500,28 @@ describe("container image replacement Doctor repair and startup readiness", () =
       ).toBe(true);
       const backups = fs
         .readdirSync(path.dirname(databasePath))
-        .filter((name) => name.startsWith("openclaw.sqlite.pre-startup-migration-"));
-      expect(backups).toHaveLength(1);
-      const before = new DatabaseSync(path.join(path.dirname(databasePath), backups[0]!), {
+        .filter(
+          (name) =>
+            name.startsWith("openclaw.sqlite.pre-startup-migration-") && name.endsWith(".bak"),
+        );
+      const fullBackups = backups.filter((name) => !name.endsWith(".scoped.bak"));
+      const credentialBackups = backups.filter((name) => name.endsWith(".scoped.bak"));
+      expect(fullBackups).toHaveLength(1);
+      expect(credentialBackups).toHaveLength(1);
+      const scope = inspectScopedMigrationSnapshot(
+        path.join(path.dirname(databasePath), credentialBackups[0]!),
+      );
+      expect(scope.sourcePath).toBe(fs.realpathSync(databasePath));
+      expect(scope.userVersion).toBe(1);
+      expect(scope.tables.map((table) => table.name)).toEqual([
+        "device_identities",
+        "device_auth_tokens",
+        "gateway_origin_device_tokens",
+        "exec_approvals_config",
+        "sqlite_stat1",
+        "sqlite_stat4",
+      ]);
+      const before = new DatabaseSync(path.join(path.dirname(databasePath), fullBackups[0]!), {
         readOnly: true,
       });
       try {
@@ -617,8 +644,9 @@ describe("container image replacement Doctor repair and startup readiness", () =
             outcome: "refused",
             refusal: { code: "step-refused", message: expect.any(String) },
             warnings: expect.arrayContaining([
-              expect.stringContaining(
-                `${databasePath} metadata schema version 18 does not match 19`,
+              expect.stringMatching(
+                // The cause precedes the location so path redaction cannot swallow it.
+                /metadata schema version 18 does not match 19\. Database: .*openclaw-agent\.sqlite$/u,
               ),
             ]),
           }),

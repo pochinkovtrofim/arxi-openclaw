@@ -21,6 +21,8 @@ function dispatchHealth(frameReceipt?: ReturnType<typeof takeGatewayFrameReceipt
   const dispatched = harness.dispatcher.dispatch(
     { type: "req", id: "frame-receipt", method: "health", params: {} },
     createOperatorWsClient(),
+    undefined,
+    undefined,
     frameReceipt,
   );
   return dispatched.then(() => {

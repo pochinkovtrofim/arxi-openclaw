@@ -6,6 +6,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -16,7 +17,10 @@ import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.js";
+import {
+  buildSessionResetBoundaryEvent,
+  type SessionResetBoundaryRequest,
+} from "./session-reset-boundary-event.js";
 
 const sessionKey = "agent:main:cron:steward";
 const sessionId = "steward-window";
@@ -80,7 +84,8 @@ describe("SQLite reset boundary", () => {
     await testState.cleanup();
   });
 
-  function seedAndReset(events: Record<string, unknown>[], boundary: SessionResetBoundaryWrite) {
+  function seedAndReset(events: Record<string, unknown>[], request: SessionResetBoundaryRequest) {
+    const boundary: SessionResetBoundaryWrite = { ...request, cwd: "/w" };
     const scope = resolveSqliteReadScope({ agentId: "main", sessionKey, storePath });
     const options = toDatabaseOptions(scope);
     runOpenClawAgentWriteTransaction(
@@ -92,8 +97,10 @@ describe("SQLite reset boundary", () => {
       const before = loadTranscriptEventsFromDatabase(database, sessionId, {
         projection: "reset-boundary",
       });
-      const tracked = trackSqliteStatementExecutions(database.db, ["transcript"], (sql) =>
-        /from "transcript_events"/i.test(sql) ? "transcript" : null,
+      const tracked = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database.db),
+        ["transcript"],
+        (sql) => (/from "transcript_events"/i.test(sql) ? "transcript" : null),
       );
       try {
         appendSessionResetBoundary(

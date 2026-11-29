@@ -1,4 +1,5 @@
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
 
 /**
  * The text written before a run's first tool call reaches the Owner as a
@@ -10,7 +11,7 @@ import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 export function ownerPreambleText(raw: string): string | undefined {
   const parsed = parseReplyDirectives(raw);
   if (
-    parsed.isSilent ||
+    isSilentReplyText(parsed.text) ||
     (parsed.mediaUrls?.length ?? 0) > 0 ||
     (parsed.mediaFailures?.length ?? 0) > 0
   ) {

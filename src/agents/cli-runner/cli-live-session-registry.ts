@@ -1,4 +1,6 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
 import type {
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionCloseReason,
@@ -7,6 +9,11 @@ import type {
 } from "../../plugins/cli-backend.types.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import {
+  CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  FailoverError,
+} from "../failover/error.js";
 import { runCliCleanup } from "./cleanup.js";
 import { createCliRunCurrentAssertion } from "./execution-target.js";
 import { createCliFailoverError } from "./exit-error.js";
@@ -48,6 +55,10 @@ function isPersonConversationRun(params: PreparedCliRunContext["params"]): boole
   // A continuing heartbeat is internal_system by provenance and still the conversation.
   return continuesConversation || params.inputProvenance?.kind !== "internal_system";
 }
+
+// A warm session measured ~490 MiB RSS: Claude Code (~200 MiB Linux, ~260 MiB macOS)
+// plus its supervisor helpers, more while it works. Keep room for about two.
+const MIN_FREE_MEMORY_BYTES = 1024 ** 3;
 
 type CliLiveSessionOwner = {
   backendId: string;
@@ -157,13 +168,15 @@ function retireRecord(record: CliLiveSessionRecord, cause: CliBackendLiveSession
   record.cleanupPromise = Promise.resolve()
     .then(() => handle.waitForExit())
     .then(() => record.cleanup?.())
-    .then(() => {
+    .finally(() => {
+      // A failed cleanup fails the turns that join it, not every later turn. Process owners
+      // reject only after their own hard deadline; a retained rejection can never settle.
       retiringSessionHandles.delete(handle);
       if (retiredSessionCleanup.get(ownerKey) === record.cleanupPromise) {
         retiredSessionCleanup.delete(ownerKey);
       }
     });
-  // A fresh prepared context must still join the retired owner after a timeout.
+  // A fresh prepared context must still join the retired owner while cleanup is pending.
   retiredSessionCleanup.set(ownerKey, record.cleanupPromise);
   void record.cleanupPromise.catch((error: unknown) => {
     cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
@@ -212,7 +225,6 @@ export function getCliLiveSessionApprovalGrants(
   return record?.owner === context.preparedBackend ? record.approvalGrants : undefined;
 }
 
-/** Closes the live execution session associated with a prepared run context, if one exists. */
 export async function closeCliLiveSession(
   context: PreparedCliRunContext,
   reason: CliBackendLiveSessionCloseReason,
@@ -267,6 +279,18 @@ async function closeRecord(
   await (record.cleanupPromise ?? record.handle.waitForExit());
 }
 
+/** Retire warm processes and join resources already waiting for their exit. */
+export async function disposeAllCliLiveSessions(): Promise<void> {
+  const results = await Promise.allSettled([
+    ...retiredSessionCleanup.values(),
+    ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
+  ]);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) {
+    throw failure.reason;
+  }
+}
+
 function retainCleanup(context: PreparedCliRunContext, record: CliLiveSessionRecord): void {
   const owner = context.preparedBackend;
   record.owner = owner;
@@ -277,6 +301,22 @@ function retainCleanup(context: PreparedCliRunContext, record: CliLiveSessionRec
       await closeRecord(record, reason);
     }
   };
+}
+
+/**
+ * The host, not the provider, refused this turn before any request was sent. It carries no
+ * HTTP status and is not a rate limit, so it never cools the saved login down or pins the
+ * session to a fallback; the turn can still fail over to another model.
+ */
+function createCapacityError(context: PreparedCliRunContext, message: string, code: string) {
+  return new FailoverError(message, {
+    reason: "overloaded",
+    code,
+    provider: context.params.provider,
+    model: context.modelId,
+    sessionId: context.params.sessionId,
+    lane: context.params.lane,
+  });
 }
 
 function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
@@ -290,12 +330,45 @@ function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
       return;
     }
   }
-  throw createCliFailoverError("Too many CLI live sessions are active.", "rate_limit", {
-    provider: context.params.provider,
-    model: context.modelId,
-    sessionId: context.params.sessionId,
-    lane: context.params.lane,
-  });
+  throw createCapacityError(
+    context,
+    "Too many CLI live sessions are active.",
+    CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  );
+}
+
+/**
+ * Before a turn may start a new warm process, retire least recently used idle
+ * processes while host memory is low. Busy processes stay; the turn fails over.
+ */
+export async function ensureCliLiveSessionMemory(
+  context: PreparedCliRunContext,
+  signal: AbortSignal,
+): Promise<void> {
+  if (liveSessions.has(buildCliLiveSessionKey(context))) {
+    // Reuse or same-owner replacement adds no process.
+    return;
+  }
+  // One pass in least recently used order; each close waits for that process to exit.
+  for (const record of Array.from(liveSessions.values())) {
+    if (!record.handle.isIdle()) {
+      continue;
+    }
+    if (readHostFreeMemoryBytes() >= MIN_FREE_MEMORY_BYTES) {
+      return;
+    }
+    cliBackendLog.warn(
+      `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
+    );
+    await racePromiseWithAbortSignal(closeRecord(record, "idle"), signal);
+  }
+  if (readHostFreeMemoryBytes() < MIN_FREE_MEMORY_BYTES) {
+    throw createCapacityError(
+      context,
+      "Host memory is too low for another CLI live session.",
+      CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+    );
+  }
 }
 
 /** Returns whether this prepared local plugin transport may retain its execution process. */
@@ -533,6 +606,9 @@ export function createCliLiveSessionCapability(params: {
         params.beginCapture(record.capture.key);
       }
       retainCleanup(params.context, record);
+      // Map order is least recently used first for idle eviction.
+      liveSessions.delete(ownerKey);
+      liveSessions.set(ownerKey, record);
     },
     remove: (handle, cause) => {
       const record = liveSessions.get(ownerKey);

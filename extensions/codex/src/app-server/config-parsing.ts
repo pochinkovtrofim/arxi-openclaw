@@ -1,3 +1,4 @@
+import { createPluginConfigParser } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { buildSecretInputSchema } from "openclaw/plugin-sdk/secret-input";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { detectWindowsSpawnCommandInlineArgs } from "openclaw/plugin-sdk/windows-spawn";
@@ -48,7 +49,6 @@ const codexAppServerServiceTierSchema = z
   .optional();
 const codexAppServerCyberFailoverSchema = z.strictObject({
   mode: z.enum(["auto", "off"]).optional(),
-  model: z.string().trim().min(1).optional(),
   cooloffMs: z.number().positive().optional(),
 });
 const codexAppServerExperimentalSchema = z.strictObject({
@@ -75,6 +75,7 @@ const codexPluginEntryConfigSchema = z.strictObject({
   enabled: z.boolean().optional(),
   marketplaceName: z.string().regex(CODEX_PLUGIN_MARKETPLACE_NAME_PATTERN).optional(),
   pluginName: z.string().trim().min(1).optional(),
+  read_only: z.boolean().optional(),
   allow_destructive_actions: codexPluginDestructivePolicySchema.optional(),
 });
 
@@ -142,6 +143,7 @@ const codexPluginConfigSchema = z.strictObject({
       transport: z.enum(["stdio", "websocket", "unix"]).optional(),
       inferenceTransport: z.enum(["websocket", "http"]).optional(),
       homeScope: z.enum(["agent", "user"]).optional(),
+      workerHostedCloud: z.boolean().optional(),
       command: z.string().optional(),
       args: z.union([z.array(z.string()), z.string()]).optional(),
       url: z.string().optional(),
@@ -174,7 +176,6 @@ const codexPluginConfigSchema = z.strictObject({
         })
         .optional(),
       codeModeOnly: z.boolean().optional(),
-      loopDetectionPreToolUseRelay: z.boolean().optional(),
       requestTimeoutMs: z.number().positive().optional(),
       approvalPolicy: codexAppServerApprovalPolicySchema.optional(),
       sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional(),
@@ -197,7 +198,12 @@ export type ParsedCodexPluginConfig = Omit<
   codexPlugins?: z.infer<typeof codexPluginsConfigSchema>;
 };
 
-export function readCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
+export const readCodexPluginConfig = createPluginConfigParser<ParsedCodexPluginConfig>(
+  "codex",
+  parseCodexPluginConfig,
+);
+
+function parseCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
   const appServer = asNullableRecord(asNullableRecord(value)?.appServer);
   if (appServer?.approvalPolicy === "untrusted") {
     throw new Error(
@@ -233,16 +239,18 @@ export function readCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
 }
 
 export function isCodexSandboxExecServerEnabled(
-  pluginConfig?: unknown,
+  pluginConfig?: ParsedCodexPluginConfig,
   sandbox?: unknown,
 ): boolean {
   return (
     isCodexRemoteExecPlacementSandbox(sandbox) ||
-    readCodexPluginConfig(pluginConfig).appServer?.experimental?.sandboxExecServer === true
+    pluginConfig?.appServer?.experimental?.sandboxExecServer === true
   );
 }
 
-export function isCodexRemoteExecPlacementSandbox(sandbox: unknown): boolean {
+export function isCodexRemoteExecPlacementSandbox(
+  sandbox: unknown,
+): sandbox is { placementExecutionMode: "remote-exec" } {
   return (
     typeof sandbox === "object" &&
     sandbox !== null &&
@@ -254,8 +262,6 @@ export function isCodexRemoteExecPlacementSandbox(sandbox: unknown): boolean {
 export function isCodexPairedNodeRemoteExecPlacementSandbox(sandbox: unknown): boolean {
   return (
     isCodexRemoteExecPlacementSandbox(sandbox) &&
-    typeof sandbox === "object" &&
-    sandbox !== null &&
     "placementNodeId" in sandbox &&
     typeof sandbox.placementNodeId === "string" &&
     sandbox.placementNodeId.length > 0
@@ -283,8 +289,10 @@ export function assertCodexAppServerCommandHasNoInlineArgs(params: {
   );
 }
 
-export function resolveCodexPluginsPolicy(pluginConfig?: unknown): ResolvedCodexPluginsPolicy {
-  const config = readCodexPluginConfig(pluginConfig).codexPlugins;
+export function resolveCodexPluginsPolicy(
+  pluginConfig?: ParsedCodexPluginConfig,
+): ResolvedCodexPluginsPolicy {
+  const config = pluginConfig?.codexPlugins;
   const enabled = config?.enabled === true;
   const pluginPolicies = Object.entries(config?.plugins ?? {})
     .flatMap(([configKey, entry]): ResolvedCodexPluginPolicy[] => {
@@ -297,6 +305,7 @@ export function resolveCodexPluginsPolicy(pluginConfig?: unknown): ResolvedCodex
           marketplaceName: entry.marketplaceName,
           pluginName: entry.pluginName,
           enabled: enabled && entry.enabled !== false,
+          ...(entry.read_only === true ? { readOnly: true } : {}),
           ...resolveCodexPluginDestructivePolicy(
             entry.allow_destructive_actions ?? config?.allow_destructive_actions ?? true,
           ),

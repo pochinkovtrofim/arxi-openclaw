@@ -34,6 +34,7 @@ function preparedRuntime(config: OpenClawConfig) {
       agentId: "main",
       sessionKey: "agent:main:cron:condition",
     },
+    scheduledToolPolicy: undefined,
   };
 }
 

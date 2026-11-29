@@ -1,25 +1,26 @@
-// Gateway MCP loopback JSON-RPC handlers.
 // Implements initialize, tools/list, tools/call, and notification handling.
 import crypto from "node:crypto";
-import { ContentBlockSchema, type ContentBlock } from "@modelcontextprotocol/sdk/types.js";
+import type { ContentBlock } from "@modelcontextprotocol/client";
+import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
+import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
 import {
   LOOPBACK_TOOL_IMAGE_MAX_BYTES,
   resolveImageSanitizationLimits,
 } from "../agents/image-sanitization.js";
-import { copyInternalToolResultState } from "../agents/runtime/internal-hooks.js";
 import { formatToolNotAllowedInAutomation } from "../agents/scheduled-tool-policy.js";
-import { sanitizeContentBlocksImages } from "../agents/tool-images.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
-  resolveToolResultFailureKind,
-} from "../agents/tool-result-error.js";
+} from "../agents/tool-execution-error.js";
+import { sanitizeContentBlocksImages } from "../agents/tool-images.js";
+import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
@@ -203,6 +204,10 @@ export async function handleMcpJsonRpc(params: {
             : `Tool not available: ${toolName || "unknown"}`,
         );
       }
+      const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(
+        tool,
+        params.hookContext?.config,
+      );
       const toolCallId = `mcp-${crypto.randomUUID()}`;
       const startedAt = Date.now();
       let executedToolArgs = toolArgs;
@@ -289,6 +294,7 @@ export async function handleMcpJsonRpc(params: {
           );
           return toolError("Tool call authorization expired");
         }
+        assertGatewayToolPolicy(finalizedToolArgs);
         let result: Awaited<ReturnType<typeof tool.execute>>;
         try {
           const { authorizeToolCall } = params;

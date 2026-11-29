@@ -12,12 +12,14 @@ test("binds a trusted diagnostic lifecycle to the exact span context created by 
   const provider = new BasicTracerProvider();
   const bindings: DiagnosticSpanBinding[] = [];
   const runtime = createDiagnosticsTraceRuntime(provider.getTracer("test"), {
-    emit: (binding) => bindings.push(binding),
-    retire: () => undefined,
+    spanBindings: {
+      emit: (binding) => bindings.push(binding),
+      retire: () => undefined,
+    },
   });
   try {
     const span = runtime.spanWithDuration("openclaw.model.call", {}, undefined);
-    runtime.trackTrustedSpan(
+    runtime.trackInternalOrTrustedSpan(
       {
         type: "model.call.started",
         provider: "openai",
@@ -30,7 +32,6 @@ test("binds a trusted diagnostic lifecycle to the exact span context created by 
       },
       { trusted: true },
       span,
-      "model.call",
     );
 
     expect(bindings).toEqual([

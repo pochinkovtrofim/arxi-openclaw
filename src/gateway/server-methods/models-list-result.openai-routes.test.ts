@@ -1,23 +1,21 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { configForProviders } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import {
-  type OpenClawTestState,
-  withOpenClawTestState,
-} from "../../test-utils/openclaw-test-state.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   readPreparedCatalog,
   registerGatewayModelCatalogPrivateAccess,
 } from "../server-model-catalog-auth.js";
+import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import {
   catalogEntry,
   listModels,
   providerCatalogEntry,
   createModelsListTestContext,
-  WITHOUT_OPENAI_ENV_AUTH,
 } from "./models-list-result.openai-routes.test-support.js";
 
 const IMPLICIT_CODEX_RUNTIME = {
@@ -34,17 +32,6 @@ const IMPLICIT_OPENCLAW_RUNTIME = {
   devicePlacementSupported: true,
   source: "implicit",
 } as const;
-
-async function withOpenAIAuthState(
-  prefix: string,
-  run: (state: OpenClawTestState) => Promise<void>,
-) {
-  await withEnvAsync(
-    WITHOUT_OPENAI_ENV_AUTH,
-    async () =>
-      await withOpenClawTestState({ layout: "state-only", prefix, agentEnv: "main" }, run),
-  );
-}
 
 describe("models.list OpenAI routes", () => {
   it("preserves discovered input capabilities without inventing unknown modalities", async () => {
@@ -143,7 +130,7 @@ describe("models.list OpenAI routes", () => {
     expect(resolveRoutes).toHaveBeenCalledTimes(2);
   });
 
-  it("omits route-sensitive metadata while route observation is required", async () => {
+  it("keeps the Codex Access default while omitting unobserved route metadata", async () => {
     const routeResolverFactory = vi.fn(() => () => ({
       kind: "indeterminate" as const,
       defaultRuntimeId: "codex",
@@ -157,6 +144,7 @@ describe("models.list OpenAI routes", () => {
       params: { apiKey: "private" },
       compat: { supportsStore: false },
       mediaInput: { image: { maxBytes: 42 } },
+      providerOrder: 3,
       reasoning: true,
     } as ModelCatalogEntry;
 
@@ -167,47 +155,21 @@ describe("models.list OpenAI routes", () => {
           name: "gpt-5.6",
           provider: "openai",
           agentRuntime: IMPLICIT_CODEX_RUNTIME,
+          cyberAccessProgramDefault: "standard",
           available: false,
         },
       ],
     });
   });
 
-  it("preserves provider-owned order in the public route-aware model list", async () => {
-    const routeResolverFactory = vi.fn(() => () => ({
-      kind: "indeterminate" as const,
-      defaultRuntimeId: "codex",
-    }));
-    const catalog: ModelCatalogEntry[] = [
-      { ...catalogEntry("gpt-5.4", "openai-responses"), providerOrder: 3 },
-      { ...catalogEntry("gpt-5.6-luna", "openai-responses"), providerOrder: 2 },
-      { ...catalogEntry("gpt-5.6-sol", "openai-responses"), providerOrder: 0 },
-      { ...catalogEntry("gpt-5.6-terra", "openai-responses"), providerOrder: 1 },
-    ];
-
-    const result = await listModels({ catalog, routeResolverFactory });
-
-    expect(result.models.map((entry) => entry.id)).toEqual([
-      "gpt-5.6-sol",
-      "gpt-5.6-terra",
-      "gpt-5.6-luna",
-      "gpt-5.4",
-    ]);
-    expect(result.models.every((entry) => !("providerOrder" in entry))).toBe(true);
-  });
-
   it("keeps the all view exhaustive while default hides incompatible implicit rows", async () => {
-    const cfg = {
-      models: {
-        providers: {
-          openai: {
-            api: "openai-chatgpt-responses",
-            baseUrl: "https://chatgpt.com/backend-api/codex",
-            models: [{ id: "gpt-5.6", name: "GPT-5.6" }],
-          },
-        },
+    const cfg = configForProviders({
+      openai: {
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        models: [{ id: "gpt-5.6", name: "GPT-5.6" }],
       },
-    } as unknown as OpenClawConfig;
+    }) as unknown as OpenClawConfig;
 
     const incompatibleRow = {
       ...catalogEntry("chat-latest", "openai-chatgpt-responses"),
@@ -259,144 +221,147 @@ describe("models.list OpenAI routes", () => {
     });
   });
   it("uses auth.order to project one logical route and its capabilities", async () => {
-    await withOpenAIAuthState("openclaw-models-list-openai-auth-order-", async (state) => {
-      await state.writeAuthProfiles({
-        version: 1,
-        profiles: {
-          "openai:chatgpt": {
-            type: "oauth",
-            provider: "openai",
-            access: "chatgpt-access",
-            refresh: "chatgpt-refresh",
-            expires: Date.now() + 30 * 60_000,
-          },
-          "openai:key": {
-            type: "api_key",
-            provider: "openai",
-            key: "test-key",
-          },
+    await withEnvAsync(WITHOUT_OPENAI_ENV_AUTH, async () => {
+      await withOpenClawTestState(
+        {
+          layout: "state-only",
+          prefix: "openclaw-models-list-openai-auth-order-",
+          agentEnv: "main",
         },
-      });
-      const cfg = {
-        auth: { order: { openai: ["openai:chatgpt", "openai:key"] } },
-      } as unknown as OpenClawConfig;
-      const row = {
-        ...catalogEntry("gpt-5.5", "openai-responses"),
-        baseUrl: "https://api.openai.com/v1",
-        contextWindow: 1_000_000,
-        reasoning: true,
-      } as ModelCatalogEntry;
-
-      await expect(listModels({ catalog: [row], cfg })).resolves.toEqual({
-        models: [
-          expect.objectContaining({
-            id: "gpt-5.5",
-            name: "gpt-5.5",
-            provider: "openai",
-            agentRuntime: IMPLICIT_CODEX_RUNTIME,
-            available: true,
-          }),
-        ],
-      });
-
-      const chatGPTRow = {
-        ...catalogEntry("gpt-5.5", "openai-chatgpt-responses"),
-        baseUrl: "https://chatgpt.com/backend-api/codex",
-        contextWindow: 400_000,
-        params: { apiKey: "private" },
-        compat: { supportsStore: false },
-        mediaInput: { image: { maxBytes: 42 } },
-        reasoning: true,
-      } as ModelCatalogEntry;
-      const subscriptionProjection = {
-        models: [
-          expect.objectContaining({
-            id: "gpt-5.5",
-            name: "gpt-5.5",
-            provider: "openai",
-            agentRuntime: IMPLICIT_CODEX_RUNTIME,
-            contextWindow: 400_000,
-            reasoning: true,
-            available: true,
-          }),
-        ],
-      };
-      await expect(listModels({ catalog: [row, chatGPTRow], cfg })).resolves.toEqual(
-        subscriptionProjection,
-      );
-      await expect(listModels({ catalog: [chatGPTRow, row], cfg })).resolves.toEqual(
-        subscriptionProjection,
-      );
-
-      const inventoryConfig = {
-        ...cfg,
-        models: {
-          providers: {
-            openai: {
-              models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
+        async (state) => {
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              "openai:chatgpt": {
+                type: "oauth",
+                provider: "openai",
+                access: "chatgpt-access",
+                refresh: "chatgpt-refresh",
+                expires: Date.now() + 30 * 60_000,
+              },
+              "openai:key": {
+                type: "api_key",
+                provider: "openai",
+                key: "test-key",
+              },
             },
-          },
-        },
-      } as unknown as OpenClawConfig;
-      await expect(
-        listModels({
-          catalog: [
-            { ...row, input: ["text", "image"] },
-            { ...chatGPTRow, input: ["text", "video"] },
-          ],
-          cfg: inventoryConfig,
-          view: "provider-config",
-        }),
-      ).resolves.toEqual({
-        models: [
-          expect.objectContaining({
-            id: "gpt-5.5",
-            name: "GPT-5.5",
-            provider: "openai",
-            agentRuntime: IMPLICIT_CODEX_RUNTIME,
-            contextWindow: 400_000,
-            reasoning: true,
-            input: ["text", "video"],
-            available: true,
-          }),
-        ],
-      });
-
-      await expect(
-        listModels({ catalog: [row, chatGPTRow], cfg, view: "default" }),
-      ).resolves.toEqual(subscriptionProjection);
-
-      const apiKeyFirst = {
-        auth: { order: { openai: ["openai:key", "openai:chatgpt"] } },
-      } as unknown as OpenClawConfig;
-      await expect(listModels({ catalog: [row], cfg: apiKeyFirst })).resolves.toEqual({
-        models: [
-          expect.objectContaining({
-            id: "gpt-5.5",
-            name: "gpt-5.5",
-            provider: "openai",
-            agentRuntime: IMPLICIT_CODEX_RUNTIME,
+          });
+          const cfg = {
+            auth: { order: { openai: ["openai:chatgpt", "openai:key"] } },
+          } as unknown as OpenClawConfig;
+          const row = {
+            ...catalogEntry("gpt-5.5", "openai-responses"),
+            baseUrl: "https://api.openai.com/v1",
             contextWindow: 1_000_000,
             reasoning: true,
-            available: true,
-          }),
-        ],
-      });
+          } as ModelCatalogEntry;
+
+          await expect(listModels({ catalog: [row], cfg })).resolves.toEqual({
+            models: [
+              expect.objectContaining({
+                id: "gpt-5.5",
+                name: "gpt-5.5",
+                provider: "openai",
+                agentRuntime: IMPLICIT_CODEX_RUNTIME,
+                available: true,
+              }),
+            ],
+          });
+
+          const chatGPTRow = {
+            ...catalogEntry("gpt-5.5", "openai-chatgpt-responses"),
+            baseUrl: "https://chatgpt.com/backend-api/codex",
+            contextWindow: 400_000,
+            params: { apiKey: "private" },
+            compat: { supportsStore: false },
+            mediaInput: { image: { maxBytes: 42 } },
+            reasoning: true,
+          } as ModelCatalogEntry;
+          const subscriptionProjection = {
+            models: [
+              expect.objectContaining({
+                id: "gpt-5.5",
+                name: "gpt-5.5",
+                provider: "openai",
+                agentRuntime: IMPLICIT_CODEX_RUNTIME,
+                contextWindow: 400_000,
+                reasoning: true,
+                available: true,
+              }),
+            ],
+          };
+          await expect(listModels({ catalog: [row, chatGPTRow], cfg })).resolves.toEqual(
+            subscriptionProjection,
+          );
+          await expect(listModels({ catalog: [chatGPTRow, row], cfg })).resolves.toEqual(
+            subscriptionProjection,
+          );
+
+          const inventoryConfig = {
+            ...cfg,
+            models: configForProviders({
+              openai: {
+                models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
+              },
+            }).models,
+          } as unknown as OpenClawConfig;
+          await expect(
+            listModels({
+              catalog: [
+                { ...row, input: ["text", "image"] },
+                { ...chatGPTRow, input: ["text", "video"] },
+              ],
+              cfg: inventoryConfig,
+              view: "provider-config",
+            }),
+          ).resolves.toEqual({
+            models: [
+              expect.objectContaining({
+                id: "gpt-5.5",
+                name: "GPT-5.5",
+                provider: "openai",
+                agentRuntime: IMPLICIT_CODEX_RUNTIME,
+                contextWindow: 400_000,
+                reasoning: true,
+                input: ["text", "video"],
+                available: true,
+              }),
+            ],
+          });
+
+          await expect(
+            listModels({ catalog: [row, chatGPTRow], cfg, view: "default" }),
+          ).resolves.toEqual(subscriptionProjection);
+
+          const apiKeyFirst = {
+            auth: { order: { openai: ["openai:key", "openai:chatgpt"] } },
+          } as unknown as OpenClawConfig;
+          await expect(listModels({ catalog: [row], cfg: apiKeyFirst })).resolves.toEqual({
+            models: [
+              expect.objectContaining({
+                id: "gpt-5.5",
+                name: "gpt-5.5",
+                provider: "openai",
+                agentRuntime: IMPLICIT_CODEX_RUNTIME,
+                contextWindow: 1_000_000,
+                reasoning: true,
+                available: true,
+              }),
+            ],
+          });
+        },
+      );
     });
   });
 
   it("includes runtime-discovered rows for configured providers without explicit models", async () => {
     await withEnvAsync(WITHOUT_OPENAI_ENV_AUTH, async () => {
-      const cfg = {
-        models: {
-          providers: {
-            litellm: {
-              api: "openai-completions",
-              baseUrl: "http://127.0.0.1:14004",
-            },
-          },
+      const cfg = configForProviders({
+        litellm: {
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:14004",
         },
-      } as unknown as OpenClawConfig;
+      }) as unknown as OpenClawConfig;
 
       await expect(
         listModels({
@@ -419,16 +384,12 @@ describe("models.list OpenAI routes", () => {
 
   it("does not infer runtime inventory for static providers without explicit models", async () => {
     await withEnvAsync(WITHOUT_OPENAI_ENV_AUTH, async () => {
-      const cfg = {
-        models: {
-          providers: {
-            kimi: {
-              api: "openai-completions",
-              baseUrl: "https://api.kimi.com/coding/v1",
-            },
-          },
+      const cfg = configForProviders({
+        kimi: {
+          api: "openai-completions",
+          baseUrl: "https://api.kimi.com/coding/v1",
         },
-      } as unknown as OpenClawConfig;
+      }) as unknown as OpenClawConfig;
 
       await expect(
         listModels({
@@ -455,15 +416,13 @@ describe("models.list OpenAI routes", () => {
             },
           },
         },
-        models: {
-          providers: {
-            openai: {
-              api: "openai-chatgpt-responses",
-              baseUrl: "https://chatgpt.com/backend-api/codex",
-              models: [],
-            },
+        models: configForProviders({
+          openai: {
+            api: "openai-chatgpt-responses",
+            baseUrl: "https://chatgpt.com/backend-api/codex",
+            models: [],
           },
-        },
+        }).models,
       } as unknown as OpenClawConfig;
 
       await expect(

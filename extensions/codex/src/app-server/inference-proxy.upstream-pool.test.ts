@@ -33,7 +33,12 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => {
       const target = new URL(source.pathname + source.search, `https://${FIXTURE_HOST}`);
       const entry: Observed = { pool: params.dispatcherPool, mode: params.mode };
       observed.requests.push(entry);
-      const result = await actual.fetchWithSsrFGuard({ ...params, url: target.href });
+      // The relay's policy admits only the provider host; the fixture origin stands in for it.
+      const policy = {
+        ...params.policy,
+        hostnameAllowlist: [...(params.policy?.hostnameAllowlist ?? []), FIXTURE_HOST],
+      };
+      const result = await actual.fetchWithSsrFGuard({ ...params, policy, url: target.href });
       entry.connection = result.connection;
       return result;
     },

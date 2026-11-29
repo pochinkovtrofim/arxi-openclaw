@@ -1,7 +1,6 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as pidAlive from "../shared/pid-alive.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -21,7 +20,20 @@ import { acquireGatewayStateOwner } from "./gateway-state-owner.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as snapshotSource from "./sqlite-snapshot-source.js";
 
+// A renamed clone host must read the same through `os.hostname()` and the named
+// `hostname` import: the lease records the named one, its process namespace the other.
+const renamedHost = vi.hoisted(() => ({ value: undefined as string | undefined }));
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  const hostname = () => renamedHost.value ?? actual.hostname();
+  return { ...actual, hostname, default: { ...actual.default, hostname } };
+});
+
 const { tempDirs, fixture } = useGatewayOwnerLeaseFixture();
+
+afterEach(() => {
+  renamedHost.value = undefined;
+});
 
 describe("Gateway owner lease", () => {
   it("reclaims a lease replayed from a VM snapshot of this exact process", async () => {
@@ -175,7 +187,7 @@ describe("Gateway owner lease", () => {
         coordinator.release();
       }
       await closeOpenClawStateDatabaseAsync();
-      vi.spyOn(os, "hostname").mockReturnValue("owner-clone");
+      renamedHost.value = "owner-clone";
       const onWait = vi.fn();
       const acquiring = acquireGatewayLock({
         env,
@@ -188,7 +200,7 @@ describe("Gateway owner lease", () => {
       if (!reclaimed) {
         await expect(acquiring).rejects.toMatchObject({
           cause: expect.objectContaining({
-            message: expect.stringContaining("owner heartbeat is fresh"),
+            message: expect.stringContaining("cannot verify Gateway ownership"),
           }),
         });
         expect(readGatewayOwnerLease({ env })?.owner).toBe("previous-generation");
@@ -231,22 +243,26 @@ describe("Gateway owner lease", () => {
     await closeOpenClawStateDatabaseAsync();
     const copy = vi.spyOn(snapshotSource, "prepareSqliteReadOnlyLocationSync");
     await expect(owner.assertStopped({ reclaimReplayedSelf: true })).rejects.toThrow(
-      "owner heartbeat is fresh",
+      "cannot verify Gateway ownership",
     );
     expect(copy).not.toHaveBeenCalled();
   });
 
   it.each([
     { label: "foreign host", host: "other-gateway-host" },
-    { label: "missing start identity", startedAt: null },
-  ])("preserves an unverifiable $label owner", async (previous) => {
+    {
+      label: "missing start identity",
+      startedAt: null,
+      processNamespace: readGatewayLockProcessNamespace(),
+    },
+  ])("preserves an unverifiable $label owner", async ({ label, ...previous }) => {
     await using owner = fixture();
     const { env } = owner;
     seedOwner(env, previous);
     expect(readGatewayOwnerLease({ env })).toMatchObject({ state: "unknown", expired: false });
     expect(() => owner.acquire()).toThrow(
-      previous.label === "foreign host"
-        ? "owner heartbeat is fresh"
+      label === "foreign host"
+        ? "cannot verify Gateway ownership"
         : "Another Gateway owner lease is still active",
     );
     expect(readGatewayOwnerLease({ env })?.owner).toBe("previous-generation");

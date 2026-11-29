@@ -1,20 +1,28 @@
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
-import type { ChatAbortControllerEntry } from "../chat-abort.js";
-import type { startAgentRunExecution } from "./agent-run-execution-phase.js";
+import {
+  beginSessionEffect,
+  captureSessionTarget,
+} from "../../sessions/session-controller.lifecycle.js";
+import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
+import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { registerChatAbortController } from "../chat-abort.js";
+import { startAgentRunExecution } from "./agent-run-execution-phase.js";
+import { createTestRpcSource, testRpcSourceController } from "./rpc-source.test-support.js";
 
 export function createExecution(
   options: {
     aborted?: boolean;
     admissionTrace?: DiagnosticTraceContext;
     diagnosticTrace?: DiagnosticTraceContext;
-    assertContextCurrent?: () => void;
+    assertGatewayLifetimeCurrent?: () => void;
     admittedConversationId?: string;
     admittedRequesterSenderId?: string;
     admittedMessageId?: string;
@@ -28,10 +36,12 @@ export function createExecution(
   } = {},
 ) {
   const abortCleanup = vi.fn();
-  const gatewayRelease = vi.fn();
+  let gatewayActive = true;
+  const gatewayRelease = vi.fn(() => {
+    gatewayActive = false;
+  });
   const callerRelease = vi.fn();
-  const { promise: runtimeReleased, resolve: resolveRuntimeReleased } = createDeferred();
-  const runtimeRelease = vi.fn(async () => resolveRuntimeReleased());
+  const runtimeRelease = vi.fn(async () => {});
   const controller = new AbortController();
   if (options.aborted) {
     controller.abort();
@@ -41,31 +51,28 @@ export function createExecution(
     gatewayRelease,
     callerRelease,
     runtimeRelease,
-    runtimeReleased,
     params: {
-      assertContextCurrent: options.assertContextCurrent,
+      assertGatewayLifetimeCurrent: options.assertGatewayLifetimeCurrent,
       prepared: {
         releaseCallerAuthority: callerRelease,
         activeGatewayWorkAdmission: {
           release: gatewayRelease,
+          isActive: () => gatewayActive,
           run: async (run: () => Promise<void>) =>
             options.admissionTrace
               ? await runWithDiagnosticTraceContext(options.admissionTrace, run)
               : await run(),
         },
-        activeRunAbort: {
-          cleanup: abortCleanup,
-          controller,
-          registered: false,
-        },
+        activeRunAbort: { cleanup: abortCleanup, controller, registered: false },
         effectiveAllowModelOverride: false,
         lifecycleStorePath: "",
         operationalRunInstance: {},
-        preparedModelRuntimeLease: { [Symbol.asyncDispose]: runtimeRelease, snapshot: {} },
-        replyDispatchRuntime: {
-          config: { runtime: "A" },
-          pluginGeneration: "generation-A",
+        preparedModelRuntimeLease: {
+          run: <T>(run: () => T): T => run(),
+          [Symbol.asyncDispose]: runtimeRelease,
+          snapshot: {},
         },
+        replyDispatchRuntime: { config: { runtime: "A" }, pluginGeneration: "generation-A" },
         unpersistedOffloadedRefs: [],
         userTurn: {
           recorder: options.pendingInputSettlement
@@ -93,7 +100,6 @@ export function createExecution(
       isNewSession: false,
       isRawModelRun: true,
       isOneShotModelRun: true,
-      isRestartRecoveryResumeRun: false,
       suppressVisibleSessionEffects: true,
       images: [],
       imageOrder: [],
@@ -105,7 +111,6 @@ export function createExecution(
       lifecycleGeneration: "test",
       preserveUserFacingSessionModelState: false,
       skipAgentInitialSessionTouch: true,
-      canUseInternalRuntimeHandoff: false,
       diagnosticTrace: options.diagnosticTrace,
       client:
         options.operatorAdminClient === "local"
@@ -119,35 +124,90 @@ export function createExecution(
       context: {
         getSessionEventSubscriberConnIds: () => new Set(),
         dedupe: new Map(),
-        chatAbortControllers: new Map(),
         deps: {},
         logGateway: { error: vi.fn(), warn: vi.fn() },
       },
-      io: {
-        emitAcceptance: vi.fn(),
-        emitFinal: vi.fn(),
-      },
-      releaseCronContinuationClaimWithRecovery: async () => true,
+      io: { emitAcceptance: vi.fn(), emitFinal: vi.fn() },
     } as unknown as Parameters<typeof startAgentRunExecution>[0],
+  };
+}
+
+export async function bindRegisteredExecution(
+  execution: ReturnType<typeof createExecution>,
+  sessionKey: string,
+  sessionId: string,
+) {
+  const { params } = execution;
+  const lifecycleGeneration = getAgentEventLifecycleGeneration();
+  const operationalRunInstance = createOperationalRunInstanceRef(params.runId);
+  const target = captureSessionTarget({
+    storeScope: `/synthetic/agent-execution/${sessionId}/sessions.db`,
+    sessionKey,
+    incarnation: sessionId,
+    agentId: "main",
+  });
+  const sourceWork = createDeferred();
+  const registration = registerChatAbortController({
+    target,
+    runId: params.runId,
+    sessionKey,
+    sessionId,
+    agentId: "main",
+    operationalRunInstance,
+    kind: "agent",
+    lifecycleGeneration,
+    timeoutMs: 60_000,
+    sourceWork: sourceWork.promise,
+  });
+  if (!registration.entry) {
+    throw new Error("Expected an owned execution registration");
+  }
+  Object.assign(params, {
+    resolvedSessionKey: sessionKey,
+    resolvedSessionId: sessionId,
+    lifecycleGeneration,
+  });
+  Object.assign(params.prepared, {
+    activeRunAbort: registration,
+    operationalRunInstance,
+    lifecycleStorePath: target.storeScope,
+    activeGatewayWorkAdmission: await beginSessionEffect({
+      target,
+      sourceInput: registration.entry.input,
+      assertAllowed: () => {},
+    }),
+  });
+  registration.initializeTiming();
+  onTestFinished(() => {
+    sourceWork.resolve();
+    registration.cleanup();
+    params.prepared.activeGatewayWorkAdmission?.release();
+  });
+  return {
+    ...registration,
+    run: () => {
+      const completion = startAgentRunExecution(params);
+      // Execution has installed its own cleanup custody before preparation releases.
+      sourceWork.resolve();
+      return completion;
+    },
   };
 }
 
 export function createVisibleExecution() {
   const execution = createExecution();
+  const { params } = execution;
   const sessionKey = "agent:main:task-access-liveness";
-  Object.assign(execution.params, {
+  Object.assign(params, {
     suppressVisibleSessionEffects: false,
     requestedSessionKey: sessionKey,
     resolvedSessionKey: sessionKey,
   });
-  Object.assign(execution.params.context, {
-    getRuntimeConfig: () => ({}),
-    getSessionEventSubscriberConnIds: () => new Set(),
-  });
-  execution.params.prepared.activeRunAbort.markExecutionStarted = vi.fn(() => true);
-  execution.params.prepared.userTurn.recorder = {
+  params.context.getRuntimeConfig = () => ({});
+  params.prepared.activeRunAbort.markExecutionStarted = vi.fn(() => true);
+  params.prepared.userTurn.recorder = {
     finishPendingInput: vi.fn(),
-  } as unknown as NonNullable<typeof execution.params.prepared.userTurn.recorder>;
+  } as unknown as NonNullable<typeof params.prepared.userTurn.recorder>;
   return execution;
 }
 
@@ -155,28 +215,37 @@ export function bindFollowupCompletion(execution: ReturnType<typeof createExecut
   const { params } = execution;
   const sessionKey = "agent:main:followup-owner";
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
-  const entry: ChatAbortControllerEntry = {
-    controller: params.prepared.activeRunAbort.controller,
-    sessionId: "followup-session",
-    sessionKey,
-    operationalRunInstance: params.prepared.operationalRunInstance,
-    lifecycleGeneration,
-    startedAtMs: 1,
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-  };
+  const entry = createTestRpcSource(
+    {
+      sessionId: "followup-session",
+      sessionKey,
+      operationalRunInstance: params.prepared.operationalRunInstance,
+      lifecycleGeneration,
+    },
+    params.runId,
+  );
+  if (params.prepared.activeRunAbort.controller.signal.aborted) {
+    testRpcSourceController(entry).abort();
+  }
+  params.prepared.lifecycleStorePath = entry.input.mailbox.owner.target!.storeScope;
   params.resolvedSessionKey = sessionKey;
-  params.resolvedSessionId = entry.sessionId;
+  params.resolvedSessionId = getRpcSourceIdentity(entry).sessionId;
   params.lifecycleGeneration = lifecycleGeneration;
-  params.context.chatAbortControllers = new Map([[params.runId, entry]]);
+  rpcSourceTesting.reset([[params.runId, entry]]);
+  const previousAbort = params.prepared.activeRunAbort;
   params.prepared.activeRunAbort = {
-    ...params.prepared.activeRunAbort,
     registered: true,
+    controller: testRpcSourceController(entry),
     entry,
+    initializeTiming: previousAbort.initializeTiming,
+    markExecutionStarted: previousAbort.markExecutionStarted,
+    bindAgentRunDelegatedAuthority: previousAbort.bindAgentRunDelegatedAuthority,
+    cleanup: previousAbort.cleanup,
   };
-  params.prepared.activeGatewayWorkAdmission.isActive = () => true;
+  params.prepared.activeGatewayWorkAdmission!.isActive = () => true;
   execution.abortCleanup.mockImplementation(() => {
-    if (params.context.chatAbortControllers.get(params.runId) === entry) {
-      params.context.chatAbortControllers.delete(params.runId);
+    if (rpcSourceTesting.get(params.runId) === entry) {
+      rpcSourceTesting.delete(params.runId);
     }
   });
   const custody = new AbortController();

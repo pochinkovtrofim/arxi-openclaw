@@ -36,39 +36,45 @@ export function createPluginCronHookInvocation<T>(params: {
   context: unknown;
   pluginId: string;
   invoke: (context: unknown) => T | Promise<T>;
-}): { invoke: () => Promise<T>; expire: () => void } {
+}): { invoke: () => T | Promise<T>; expire: () => void } {
   let active = true;
+  const invokeWithCron = async (context: Record<string, unknown>): Promise<T> => {
+    try {
+      const rawGetCron = context.getCron as HookCronGetter;
+      const initialCron = rawGetCron();
+      if (!isPluginServiceCronHost(initialCron)) {
+        return await params.invoke(context);
+      }
+      const getCron = createPluginHookCronGetter({
+        getCron: () => {
+          const cron = rawGetCron();
+          return isPluginServiceCronHost(cron) ? cron : undefined;
+        },
+        pluginId: params.pluginId,
+        assertActive: () => {
+          if (!active) {
+            throw new Error(`Plugin hook ${params.pluginId} cron scheduler is no longer active`);
+          }
+        },
+      });
+      return await params.invoke({ ...context, getCron });
+    } finally {
+      active = false;
+    }
+  };
   return {
     expire: () => {
       active = false;
     },
-    invoke: async () => {
-      try {
-        const context = params.context;
-        if (!isRecord(context) || typeof context.getCron !== "function") {
-          return await params.invoke(context);
-        }
-        const rawGetCron = context.getCron;
-        const initialCron = rawGetCron();
-        if (!isPluginServiceCronHost(initialCron)) {
-          return await params.invoke(context);
-        }
-        const getCron = createPluginHookCronGetter({
-          getCron: () => {
-            const cron = rawGetCron();
-            return isPluginServiceCronHost(cron) ? cron : undefined;
-          },
-          pluginId: params.pluginId,
-          assertActive: () => {
-            if (!active) {
-              throw new Error(`Plugin hook ${params.pluginId} cron scheduler is no longer active`);
-            }
-          },
-        });
-        return await params.invoke({ ...context, getCron });
-      } finally {
-        active = false;
+    invoke: () => {
+      const context = params.context;
+      // A context without a cron getter passes straight through: wrapping its handler
+      // in a promise would settle it ticks later than the hook's own scoped
+      // capabilities (a session_end transcript reader) are revoked.
+      if (!isRecord(context) || typeof context.getCron !== "function") {
+        return params.invoke(context);
       }
+      return invokeWithCron(context);
     },
   };
 }

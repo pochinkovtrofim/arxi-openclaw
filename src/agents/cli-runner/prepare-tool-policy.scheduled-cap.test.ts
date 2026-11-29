@@ -71,7 +71,7 @@ describe("a scheduled cap enforced at execution", () => {
     expect(result.params.executionToolsAllow).toBeUndefined();
     expect(result.params.cliToolAvailability?.native).toEqual([]);
     expect(result.managedNativeTools).toEqual([]);
-    if (overrides.disableTools !== true) {
+    if (!("disableTools" in overrides)) {
       expect(result.runtimeToolsAllowPolicy).toEqual(overrides.toolsAllow);
     }
   });

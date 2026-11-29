@@ -1,6 +1,7 @@
 import { measurePrepStage, outsidePrepStages } from "../infra/run-prep-stages.js";
 import { logWarn } from "../logger.js";
 import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import type {
   SessionMcpConfigPublication,
   SessionMcpRuntimeManagerLifecycle,
@@ -10,6 +11,7 @@ import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
 import {
   resolveSessionMcpRuntimeIdleTtlMs,
+  SessionMcpRuntimeCapacityError,
   type CreateSessionMcpRuntime,
 } from "./agent-bundle-mcp-runtime-shared.js";
 import type {
@@ -52,6 +54,10 @@ type RequesterRuntimeParams = RuntimeEntryParams & {
   agentAccountId?: string | null;
   messageChannel?: string | null;
   requesterScope: SessionMcpRequesterScope;
+  onCapacityRefusal: (
+    error: SessionMcpRuntimeCapacityError,
+    requesterConnect: RequesterMcpConnect | undefined,
+  ) => SessionMcpRuntime;
 };
 
 const matchesRuntime = (
@@ -91,6 +97,16 @@ export function createSessionMcpRuntimeManagerInstall(
       slot.idleTtlMs = resolveSessionMcpRuntimeIdleTtlMs(store.configReload?.cfg ?? params.cfg);
     }
     lifecycle.ensureIdleSweepTimer();
+    if (slot && store.liveRuntimeSlots.has(slot)) {
+      lifecycle.catalogs.observeCatalog(runtime, params.runtimeKey, {
+        sessionId,
+        sessionKey: params.sessionKey,
+        agentId: params.agentId ?? parseAgentSessionKey(params.sessionKey ?? "")?.agentId,
+        workspaceDir: params.workspaceDir,
+        agentDir: params.agentDir,
+        configFingerprint: runtime.configFingerprint,
+      });
+    }
     if (store.requiredRetirementSessionIds.has(sessionId)) {
       // Reset/delete retirement deliberately survives late creation and reuse;
       // otherwise a racing run could escape the required session teardown.
@@ -113,14 +129,23 @@ export function createSessionMcpRuntimeManagerInstall(
   /** Install under the runtime-key queue shared by acquisition and disposal. */
   const getOrCreateRuntimeEntry = async (
     params: RuntimeEntryParams,
+    config: ReturnType<typeof loadSessionMcpConfig>,
   ): Promise<SessionMcpRuntime> => {
-    const config = loadSessionMcpConfig({ ...params, logDiagnostics: false });
     const nextFingerprint = requesterRuntimeFingerprint(
       config.fingerprint,
       params.requesterConnect,
     );
     const hasServers = Object.keys(config.loaded.mcpServers).length > 0;
     const { runtimeKey, configReloadAtAdmission, background, ...runtimeParams } = params;
+    const catalogBinding = {
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      agentId: params.agentId ?? parseAgentSessionKey(params.sessionKey ?? "")?.agentId,
+      workspaceDir: params.workspaceDir,
+      agentDir: params.agentDir,
+      configFingerprint: nextFingerprint,
+    };
+    lifecycle.catalogs.reconcileCatalog(runtimeKey, catalogBinding);
     const existing = store.runtimesBySessionId.get(runtimeKey);
     const connectionMatches =
       !params.connectionOverrides ||
@@ -130,7 +155,7 @@ export function createSessionMcpRuntimeManagerInstall(
       markReused(params, existing);
       return existing;
     }
-    const slot = lifecycle.reserveRuntimeSlot(existing, hasServers);
+    const slot = await lifecycle.reserveRuntimeSlot(runtimeKey, existing, hasServers);
     store.connectionMetaByRuntimeKey.delete(runtimeKey);
     let runtime: SessionMcpRuntime | undefined;
     let previousCleanup: Promise<void> | undefined;
@@ -148,7 +173,7 @@ export function createSessionMcpRuntimeManagerInstall(
         store.runtimesBySessionId.set(runtimeKey, runtime);
       }
       if (existing) {
-        previousCleanup = lifecycle.disposeRuntime(existing, false);
+        previousCleanup = lifecycle.disposeRuntime(runtimeKey, existing, false);
         await previousCleanup;
       }
       runtime ??= await store.createRuntime({
@@ -177,8 +202,8 @@ export function createSessionMcpRuntimeManagerInstall(
       store.runtimesBySessionId.delete(runtimeKey);
       // A transferred slot covers both owners until every cleanup is confirmed.
       const cleanup = await Promise.allSettled([
-        previousCleanup ?? (existing && lifecycle.disposeRuntime(existing, false)),
-        runtime && lifecycle.disposeRuntime(runtime, false),
+        previousCleanup ?? (existing && lifecycle.disposeRuntime(runtimeKey, existing, false)),
+        runtime && lifecycle.disposeRuntime(runtimeKey, runtime, false),
       ]);
       const failed = cleanup.find((result) => result.status === "rejected");
       if (failed) {
@@ -197,7 +222,10 @@ export function createSessionMcpRuntimeManagerInstall(
     },
   ): Promise<SessionMcpRuntime> => {
     const connectionHash = hashMcpResolvedConnections(params.connectionOverrides);
-    const runtime = await getOrCreateRuntimeEntry(params);
+    const runtime = await getOrCreateRuntimeEntry(
+      params,
+      loadSessionMcpConfig({ ...params, logDiagnostics: false }),
+    );
     if (store.runtimesBySessionId.get(params.runtimeKey) === runtime) {
       store.connectionMetaByRuntimeKey.set(params.runtimeKey, {
         connectionHash,
@@ -383,7 +411,12 @@ export function createSessionMcpRuntimeManagerInstall(
         toolOverrides: params.toolOverrides,
         toolDenylist: params.toolDenylist,
       }),
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof SessionMcpRuntimeCapacityError) {
+        return params.onCapacityRefusal(error, requesterConnect);
+      }
+      throw error;
+    });
   };
 
   return {

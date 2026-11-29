@@ -38,10 +38,11 @@ describe("buildCredentialSafetyPrompt", () => {
     const prompt = buildCredentialSafetyPrompt(input);
     const lines = prompt.split("\n");
 
-    expect(lines).toHaveLength(terminalSetup ? 4 : 3);
-    expect(lines[0]).toContain("Never request or echo credentials/secrets");
-    expect(lines[1]).toContain("Never place or suggest credentials/secrets in commands");
-    expect(lines[2]).toContain("host-owned masked credential entry");
+    expect(lines).toHaveLength(terminalSetup ? 5 : 4);
+    expect(lines[0]).toContain("Permission blocks:");
+    expect(lines[1]).toContain("Never request or echo credentials/secrets");
+    expect(lines[2]).toContain("Never place or suggest credentials/secrets in commands");
+    expect(lines[3]).toContain("host-owned masked credential entry");
     expect(prompt.includes("openclaw channels add <channel>")).toBe(terminalSetup);
     expect(prompt.includes("openclaw configure")).toBe(terminalSetup);
     expect(prompt).not.toContain("legacy-secrets-tool");

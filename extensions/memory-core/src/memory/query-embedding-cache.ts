@@ -1,8 +1,16 @@
-import type { EmbeddingProvider } from "./embeddings.js";
+import type { MemoryEmbeddingProvider as EmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 
 // Background runs repeat the same recall queries, and a provider instance maps
 // the same text to the same vector. Entries die with their provider.
 const QUERY_EMBEDDING_CACHE_ENTRIES = 256;
+
+/** The wire text depends on the query instruction and input format, so they key the entry. */
+export function queryEmbeddingCacheKey(
+  settings: { queryInstruction?: string; inputFormat?: unknown },
+  text: string,
+): string {
+  return `${JSON.stringify([settings.queryInstruction, settings.inputFormat])}\u0000${text}`;
+}
 const queryEmbeddingCache = new WeakMap<EmbeddingProvider, Map<string, readonly number[]>>();
 
 export function readCachedQueryEmbedding(

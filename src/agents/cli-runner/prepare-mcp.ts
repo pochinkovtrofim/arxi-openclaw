@@ -73,6 +73,8 @@ export async function prepareCliMcpToolProjection(
       | "authProfileStore"
       | "authProfileStoreAgentDir"
     >;
+    /** The memory audience a loopback grant on a session carries. */
+    forGrant: (sessionKey: string) => Promise<Pick<McpScope, "memoryAudience">>;
     resolvePolicyTools: ResolveMcpTools;
     resolveScopedTools: ResolveMcpTools;
     /** Names the run admission's wait apart from building the catalog in the trace. */
@@ -91,17 +93,21 @@ export async function prepareCliMcpToolProjection(
       : options.resolveScopedTools;
   const admittedParams = await admitCliRunParams(params, options.agentId);
   options.markStage?.("mcp-run-admission");
+  // The projected names become the grant's allowlist, so audience-gated tools are
+  // built with the audience the grant will carry; the grant mints with this same value.
+  const grantAudience = await options.forGrant(context.sessionKey);
   const { tools } = await resolveTools({
     ...options.scope,
+    ...(grantAudience.memoryAudience ? { memoryAudience: grantAudience.memoryAudience } : {}),
     defaultMediatedToolNames: options.defaultMediatedToolNames,
     signal: admittedParams.abortSignal,
     context,
     admittedRunContext: admittedParams.admittedRunContext,
   });
-  return { params: admittedParams, tools };
+  return { params: admittedParams, tools, grantAudience };
 }
 
-/** Resolve default coding ownership without changing exact, standalone, or node runs. */
+/** Resolve native-tool and configured-MCP ownership for this CLI run. */
 export function resolveCliMcpToolOwnership(
   run: RunCliAgentParams,
   options: {
@@ -111,7 +117,7 @@ export function resolveCliMcpToolOwnership(
     skipPreparation: boolean;
   },
 ) {
-  const hostOwnedTools =
+  const nodeExec =
     options.enabled &&
     resolveExecConfigState({
       cfg: run.config,
@@ -119,7 +125,10 @@ export function resolveCliMcpToolOwnership(
       execOverrides: run.execOverrides,
       agentId: run.agentId,
       sessionKey: run.sessionKey,
-    }).host !== "node" &&
+    }).host === "node";
+  const hostOwnedTools =
+    options.enabled &&
+    !nodeExec &&
     run.cliToolAvailability === undefined &&
     options.backend.nativeToolMode === "selectable" &&
     options.backend.toolAvailabilityEnforcement === "execution-args" &&
@@ -128,6 +137,7 @@ export function resolveCliMcpToolOwnership(
       : undefined;
   return {
     hostOwnedTools,
+    bridgeConfiguredMcp: nodeExec && options.backend.id === "claude-cli",
     nodeWorkshopEnabled:
       options.nodePlacement &&
       !options.skipPreparation &&

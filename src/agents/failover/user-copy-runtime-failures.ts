@@ -26,13 +26,13 @@ export function renderCodexAppServerFailureCopy(message: string): string | null 
   if (CODEX_APP_SERVER_CLIENT_CLOSED_BEFORE_REPLY_RE.test(normalizedMessage)) {
     return renderUserMessage(
       { code: "connection_retry_exhausted" },
-      "⚠️ Lost the connection to Codex before it confirmed the task was finished. It may still be running. Check the conversation in the Control UI before trying again.",
+      "⚠️ Lost the connection to Codex before it confirmed the task was finished. It may still be running. Check the conversation in the OpenClaw app before trying again.",
     );
   }
   if (CODEX_APP_SERVER_TURN_COMPLETION_IDLE_TIMEOUT_RE.test(normalizedMessage)) {
     return renderUserMessage(
       { code: "completion_unconfirmed" },
-      "⚠️ Codex hasn't confirmed whether the task finished. It may still be running. Check the conversation in the Control UI before trying again.",
+      "⚠️ Codex hasn't confirmed whether the task finished. It may still be running. Check the conversation in the OpenClaw app before trying again.",
     );
   }
   return null;
@@ -69,7 +69,7 @@ export function renderCliTimeoutReplyCopy(params: {
   const remedy =
     mode === "no-output"
       ? "Check for a sign-in or confirmation prompt in the terminal."
-      : "Try a smaller task, or increase the task time limit in the Control UI settings.";
+      : "Try a smaller task, or increase the task time limit in the OpenClaw app settings.";
   return `⚠️ ${summary}${workStatus} ${remedy}`;
 }
 
@@ -96,6 +96,8 @@ const AUTH_PROFILE_COOLDOWN_COPY = {
     `${provider} rejected the request — looks like a billing issue on the account.`,
   server_error: (provider: string) =>
     `${provider} is having issues right now. Please wait a moment before trying again.`,
+  route_unavailable: (provider: string) =>
+    `${provider} cannot serve this model right now. Choose another model.`,
   timeout: (provider: string) =>
     `${provider} hasn't been responding. Please wait a moment before trying again.`,
   tls_certificate: authProfileUnavailableCopy,

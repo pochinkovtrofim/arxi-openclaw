@@ -7,6 +7,11 @@ import type { RunCliAgentParams } from "./types.js";
 const mocks = vi.hoisted(() => ({
   acquireSessionMcpRuntime: vi.fn(),
   materializeBundleMcpToolsForRun: vi.fn(),
+  materializeRequesterScoped: vi.fn(),
+}));
+
+vi.mock("../agent-bundle-mcp-harness.js", () => ({
+  materializeRequesterScopedMcpToolsForHarnessRunCore: mocks.materializeRequesterScoped,
 }));
 
 vi.mock("../agent-bundle-mcp-tools.js", () => ({
@@ -34,7 +39,11 @@ async function acquiredFor(run: Partial<RunCliAgentParams>) {
   });
   await prepared?.[Symbol.asyncDispose]();
   expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledOnce();
-  return mocks.acquireSessionMcpRuntime.mock.calls[0]?.[0];
+  // The session's shared runtime stays turn-independent; requester-scoped servers
+  // are materialized for this turn's conversation and verified sender.
+  expect(mocks.acquireSessionMcpRuntime.mock.calls[0]?.[0].requesterSenderId).toBeUndefined();
+  expect(mocks.materializeRequesterScoped).toHaveBeenCalledOnce();
+  return mocks.materializeRequesterScoped.mock.calls[0]?.[0];
 }
 
 describe("prepareCliLoopbackBundleMcp requester identity", () => {
@@ -44,6 +53,9 @@ describe("prepareCliLoopbackBundleMcp requester identity", () => {
       releaseLease: () => {},
     });
     mocks.materializeBundleMcpToolsForRun
+      .mockReset()
+      .mockResolvedValue({ tools: [], dispose: async () => {} });
+    mocks.materializeRequesterScoped
       .mockReset()
       .mockResolvedValue({ tools: [], dispose: async () => {} });
   });
@@ -86,11 +98,12 @@ describe("prepareCliLoopbackBundleMcp requester identity", () => {
   });
 
   it("keeps per-run facts out of the session's shared runtime", async () => {
-    const acquired = await acquiredFor({
+    await acquiredFor({
       chatId: "telegram-chat:1",
       senderId: "1",
       lifecycleGeneration: "gen-7",
     } as Partial<RunCliAgentParams>);
+    const acquired = mocks.acquireSessionMcpRuntime.mock.calls[0]?.[0];
     expect(acquired).not.toHaveProperty("runtimeGeneration");
     expect(acquired).not.toHaveProperty("traceId");
   });

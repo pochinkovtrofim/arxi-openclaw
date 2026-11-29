@@ -13,7 +13,11 @@ import {
   CLAUDE_CLI_MODEL_ALIASES,
   CLAUDE_CLI_SESSION_ID_FIELDS,
 } from "./cli-constants.js";
-import { parseClaudeCliJsonlEvent, parseClaudeCliJsonlLifecycleEvent } from "./cli-output.js";
+import {
+  classifyClaudeCliErrorCode,
+  parseClaudeCliJsonlEvent,
+  parseClaudeCliJsonlLifecycleEvent,
+} from "./cli-output.js";
 import {
   normalizeClaudeBackendConfig,
   resolveClaudeCliAutoCompactEnv,
@@ -49,7 +53,7 @@ const CLAUDE_CLI_DEFAULT_ARGS = [
   "--allowedTools",
   "mcp__openclaw__*",
   "--disallowedTools",
-  "ScheduleWakeup,CronCreate,Bash(run_in_background:true),Monitor",
+  "ScheduleWakeup,CronCreate,CronList,Bash(run_in_background:true),Monitor",
 ] as const;
 
 // Only equivalent bare tools confer general capabilities; Glob and notebook-cell
@@ -62,6 +66,7 @@ const CLAUDE_NATIVE_TOOL_CAPABILITIES: Readonly<Record<string, string>> = {
   bash: "exec",
   webfetch: "web_fetch",
   websearch: "web_search",
+  askuserquestion: "ask_user",
 };
 
 function projectClaudeNativeToolAuthority(nativeTools: readonly string[]): readonly string[] {
@@ -81,7 +86,9 @@ function projectClaudeNativeToolAuthority(nativeTools: readonly string[]): reado
 const CLAUDE_DELEGATION_NATIVE_TOOLS = ["Agent", "Workflow"] as const;
 // Everything an operator may keep on managed turns: orchestration plus Claude Code's
 // own file, shell and web tools, each still checked by before_tool_call and exec
-// policy. Scheduling, monitors and background shells stay blocked by the launch args.
+// policy; core keeps a tool that confers a capability only while the turn's OpenClaw
+// policy allows it. WebSearch runs on Anthropic's servers and confers web_search.
+// Scheduling, monitors and background shells stay blocked by the launch args.
 // Order is canonical: equivalent selections launch one argv and one cached prefix.
 const CLAUDE_MANAGED_NATIVE_TOOLS = [
   ...CLAUDE_DELEGATION_NATIVE_TOOLS,
@@ -95,6 +102,8 @@ const CLAUDE_MANAGED_NATIVE_TOOLS = [
   "WebFetch",
   "WebSearch",
 ] as const;
+// Used when the operator sets no `default` list; an explicit list (even []) replaces it.
+const CLAUDE_DEFAULT_MANAGED_NATIVE_TOOLS: readonly string[] = ["WebSearch"];
 
 /** Claude Code's own loader for tools kept behind its tool search. */
 const CLAUDE_TOOL_SEARCH = "ToolSearch";
@@ -104,14 +113,14 @@ function resolveClaudeManagedNativeTools(
   ctx: Parameters<NonNullable<CliBackendPlugin["resolveManagedNativeTools"]>>[0],
 ): readonly string[] {
   const pluginConfig = ctx.config?.plugins?.entries?.anthropic?.config;
-  const selection = isRecord(pluginConfig) ? pluginConfig.managedNativeTools : undefined;
-  if (!isRecord(selection)) {
-    return [];
-  }
+  const configured = isRecord(pluginConfig) ? pluginConfig.managedNativeTools : undefined;
+  const selection = isRecord(configured) ? configured : {};
   const agents = isRecord(selection.agents) ? selection.agents : undefined;
   const selected = Object.hasOwn(agents ?? {}, ctx.agentId)
     ? agents?.[ctx.agentId]
-    : selection.default;
+    : Object.hasOwn(selection, "default")
+      ? selection.default
+      : CLAUDE_DEFAULT_MANAGED_NATIVE_TOOLS;
   const kept: readonly string[] =
     selected === "all"
       ? [...CLAUDE_MANAGED_NATIVE_TOOLS]
@@ -239,6 +248,7 @@ function createClaudeCliAuthInput(params: {
 
 function resolveClaudeCliAuthInput(
   credential: ClaudeCliAuthCredential | undefined,
+  isOAuthToken: (value: string) => boolean,
 ): ClaudeCliPreparedExecution | undefined {
   // Forwarded OAuth here is OpenClaw-managed material (its refresh path is
   // OpenClaw-owned). Native `claude` logins are never forwarded; the current
@@ -270,8 +280,13 @@ function resolveClaudeCliAuthInput(
     });
   }
   if (credential?.type === "api_key" && "key" in credential && typeof credential.key === "string") {
+    // Claude Code rejects an OAuth token on its API-key descriptor ("Invalid API key").
+    // Older imports stored subscription tokens as api_key profiles; send them the way
+    // the Anthropic HTTP route already does, by the credential's own shape.
     return createClaudeCliAuthInput({
-      envName: "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+      envName: isOAuthToken(credential.key)
+        ? "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
+        : "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
       value: credential.key,
     });
   }
@@ -316,6 +331,7 @@ export function buildAnthropicCliBackend(
     resolveDeferredMcpTools: resolveClaudeDeferredMcpTools,
     capabilityFreeNativeTools: [CLAUDE_TOOL_SEARCH],
     nativeDelegationTools: CLAUDE_DELEGATION_NATIVE_TOOLS,
+    nativeToolSearch: CLAUDE_TOOL_SEARCH,
     sideQuestionToolMode: "disabled",
     ownsNativeCompaction: true,
     manualCompaction: {
@@ -324,6 +340,9 @@ export function buildAnthropicCliBackend(
         return instructions ? `/compact ${instructions}` : "/compact";
       },
       input: "arg",
+      // Live turns send OpenClaw's prompt as Claude Code's replacement system prompt;
+      // the resumed compaction process must too, or its prefix misses their cache.
+      systemPromptFileArg: "--system-prompt-file",
       validateOutput: (rawOutput) => {
         for (const line of rawOutput.split("\n")) {
           try {
@@ -389,13 +408,13 @@ export function buildAnthropicCliBackend(
     authEpochMode: "profile-only",
     autoSelectAuthProfile: false,
     prepareExecution: (context) => {
-      const prepare = () => {
-        const credentialContext = context as typeof context & {
-          authCredential?: ClaudeCliAuthCredential;
-          isolatedCompletionPrompt?: string;
-          isolatedCompletionSystemPrompt?: string;
-        };
-        const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential);
+      const credentialContext = context as typeof context & {
+        authCredential?: ClaudeCliAuthCredential;
+        isolatedCompletionPrompt?: string;
+        isolatedCompletionSystemPrompt?: string;
+      };
+      const prepare = (isOAuthToken: (value: string) => boolean = () => false) => {
+        const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken);
         const isolatedCompletion = credentialContext.isolatedCompletionPrompt !== undefined;
         const cliExecution =
           !isolatedCompletion && context.executionMode === "agent"
@@ -412,9 +431,18 @@ export function buildAnthropicCliBackend(
           // the conversation prefix after workspace edits or commits. OpenClaw
           // supplies workspace instructions; Git state can be read with tools.
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+          ...(context.toolAvailability
+            ? {
+                ENABLE_TOOL_SEARCH:
+                  context.toolAvailability.discovery?.includes("ToolSearch") ||
+                  context.toolAvailability.native.includes("ToolSearch")
+                    ? "true"
+                    : "false",
+              }
+            : {}),
           ...resolveClaudeCliAutoCompactEnv(context.contextTokenBudget),
           ...(context.contextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
-          ...resolveClaudeCliThinkingEnv(context.thinkingLevel, context.modelId),
+          ...resolveClaudeCliThinkingEnv(context.thinkingLevel),
           ...resolveClaudeCliTurnModelEnv(context.config, context.modelId),
           ...authInput?.env,
         };
@@ -430,9 +458,19 @@ export function buildAnthropicCliBackend(
         };
       };
       const supportProbe = options.ensureDynamicSystemPromptSectionsSupport?.();
-      return supportProbe ? supportProbe.then(prepare) : prepare();
+      // The setup entry stays light: only API-key profiles need the shared credential classifier.
+      const classifier =
+        credentialContext.authCredential?.type === "api_key"
+          ? import("openclaw/plugin-sdk/provider-stream-shared").then(
+              (sdk) => sdk.isAnthropicOAuthApiKey,
+            )
+          : undefined;
+      return supportProbe || classifier
+        ? Promise.all([supportProbe, classifier]).then(([, isOAuthToken]) => prepare(isOAuthToken))
+        : prepare();
     },
     parseJsonlEvent: parseClaudeCliJsonlEvent,
+    classifyErrorCode: classifyClaudeCliErrorCode,
     parseJsonlLifecycleEvent: parseClaudeCliJsonlLifecycleEvent,
     resolveExecutionArgs: (context) =>
       resolveClaudeCliExecutionArgs(context, {

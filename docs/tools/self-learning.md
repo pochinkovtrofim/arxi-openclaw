@@ -11,9 +11,9 @@ sidebarTitle: "Self-learning"
 
 Self-learning turns corrections and hard-won procedures into
 [learned skills](/tools/skill-workshop) that future sessions load. It is on by
-default (`skills.workshop.autonomous.mode: "auto"`).
+default (`plugins.entries.skill-workshop.config.autonomous.mode: "auto"`).
 
-Learning happens in three places:
+Learning happens in four places:
 
 - **The foreground agent** patches a learned skill that misled it and saves a
   procedure after hard multi-step work, in the same turn.
@@ -21,10 +21,14 @@ Learning happens in three places:
   saves what the foreground agent did not. This page covers it.
 - **Unused-skill cleanup** archives learned skills unused for 30 days. See
   [Unused-skill cleanup](/tools/skill-workshop#unused-skill-cleanup).
+- **Skill diet** shrinks one oversized learned skill a day without changing
+  its rules. See [Skill diet](/tools/skill-workshop#skill-diet).
 
 Every change applies immediately, is listed with its reason where you manage
 learned skills, and can be undone. Background review changes appear in the
-Control UI chat, not in the conversation. See [Undo](/tools/skill-workshop#undo).
+Control UI chat, not in the conversation. See [Undo](/tools/skill-workshop#undo). To
+review background learning before it applies, use `propose` mode: reviews save
+[drafts](/tools/skill-workshop#drafts) that you review with `/learn drafts`.
 
 ## When a review runs
 
@@ -40,7 +44,9 @@ A queued review waits until the conversation has been quiet for five minutes
 and no agent or reply run is active; every later turn in the same session
 restarts that wait. A back-and-forth therefore gets one review that sees the
 whole exchange, instead of one review per turn editing the same skill again.
-Reviews run one at a time. The foreground reply never waits for a review.
+Reviews run one at a time. The foreground reply never waits for a review, and
+activity in other sessions does not stop one. A review that fails or is
+interrupted is not replayed; a later eligible turn can queue fresh evidence.
 Once started, the review keeps its original completed-turn snapshot while later
 turns continue. Resetting the conversation or changing its permissions cancels
 the review. Before changing a skill, the review also verifies that its original
@@ -65,17 +71,23 @@ starts them over.
 
 ## What a review does
 
-The review forks the conversation through the finished turn and appends one
-instruction, reusing the foreground provider, model, auth profile, and tool
-schemas so the provider's prompt cache applies. Model fallbacks are disabled. It
-runs on the embedded OpenClaw harness under a private session that never
-appears in your transcript. It is internal system work, not a new user turn;
-user-only reply hooks, including Advisor admission, do not run for it.
+The review is a fork of the conversation through the finished turn. It sends
+the session's own request (system prompt, tool definitions, prompt-cache key,
+thinking setting and history) and appends one review instruction, so the
+provider serves the session's cached prefix. The initiating sender and model are
+looked up within 20,000 events and 8 MiB, omitting large tool-result bodies. If
+that window cannot retain the initiating input, the review reports that instead
+of guessing who requested the turn.
 
-The review can look things up with `read`, `ls`, `view_image`, `web_search`,
-`web_fetch`, `sessions_history`, `sessions_search`, `memory_search`, and
-`memory_get`; `skill_workshop` is the only tool that changes anything. Tools that
-act, such as `exec`, `write`, or `message`, return a normal result such as
+It reuses the foreground provider, model, auth profile and output limit, and
+lasts as long as the agent's run timeout. Model fallbacks and transient provider
+retries are disabled. It runs on the embedded OpenClaw harness under a private
+session that never appears in your transcript. It is internal system work, not a
+new user turn; user-only reply hooks, including Advisor admission, do not run
+for it.
+
+Every tool of the session stays listed, but only `skill_workshop` runs. Tools
+that act, such as `exec`, `write`, or `message`, return a normal result such as
 `exec is not available in this background run.` That result is not a failure,
 and the review never re-runs your task. The review must `view` a skill
 before it patches, writes, or archives it, and an archive needs `absorbed_into`
@@ -121,7 +133,7 @@ That holds for a correction you stated yourself too: the agent already answered
 you in that conversation, and a confirmation minutes later would arrive after it
 moved on.
 
-Set `skills.workshop.autonomous.channelNotices: true` to post the notice to the
+Set `plugins.entries.skill-workshop.config.autonomous.channelNotices: true` to post the notice to the
 conversation that triggered the review instead. That session's Control UI
 chat then shows the channel message as plain text, not the **Learned** row:
 
@@ -147,12 +159,14 @@ appear only in debug logs. Provider and storage failures still produce warnings.
 ## Turn it on or off
 
 ```bash
-openclaw config set skills.workshop.autonomous.mode off
-openclaw config set skills.workshop.autonomous.mode auto
+openclaw config set plugins.entries.skill-workshop.config.autonomous.mode off
+openclaw config set plugins.entries.skill-workshop.config.autonomous.mode propose
+openclaw config set plugins.entries.skill-workshop.config.autonomous.mode auto
 ```
 
-The Control UI **Plugins → Skill workshop** page has the same switch. `off`
-stops background reviews and unused-skill cleanup. The agent can still create or
+The Control UI **Plugins → Skill workshop** page has the same switch. `propose`
+keeps background reviews but saves their changes as drafts and skips
+unused-skill cleanup and the skill diet. `off` stops background reviews, unused-skill cleanup, and the skill diet. The agent can still create or
 update learned skills when you ask, through `/learn`, or in a
 **Learn from past conversations** session.
 
@@ -160,8 +174,17 @@ update learned skills when you ask, through `/learn`, or in a
 
 A review is one extra model run on the foreground provider and model after
 substantial work, not after every message. It can make several requests while
-it views and edits skills. Prompt-cache reuse lowers the cost of re-reading the
-conversation; provider pricing still applies.
+it views and edits skills. Each request repeats the session's prefix, which the
+provider prompt cache usually serves at cached-input prices; provider pricing
+still applies.
+
+A rate-limit error from a review or foreground turn pauses all background
+reviews in this Gateway for 15 minutes. Repeated saturation increases that wait
+to 30 minutes, then at most one hour; fresh foreground rate limits extend the
+current wait, and a successful review resets the backoff.
+Pending reviews coalesce by session while waiting. Failed or interrupted reviews
+are discarded instead of retried. These limits protect this Gateway's
+interactive work; they do not reserve organization quota against other clients.
 
 **Learn from history** in the Control UI opens a normal chat in which the agent reads
 earlier conversations it can access, with its configured model and tools. You
@@ -177,7 +200,7 @@ can watch, steer, or stop it. Starting one does not change the learning mode.
 
 ### Nothing is learned
 
-1. `skills.workshop.autonomous.mode` is `auto` in the active Gateway config.
+1. `plugins.entries.skill-workshop.config.autonomous.mode` is `auto` in the active Gateway config.
 2. The session did at least 10 model iterations since its last review, without
    provider or prompt errors.
 3. The session is an ordinary conversation, not cron, heartbeat, hook,
@@ -202,5 +225,5 @@ mode to `off`.
 
 - [Skill Workshop](/tools/skill-workshop) for the tool, storage, undo, and unused-skill cleanup
 - [Creating skills](/tools/creating-skills) for hand-written skills
-- [Skills config](/tools/skills-config#workshop-skills-workshop) for `skills.workshop`
+- [Skills config](/tools/skills-config#workshop-settings) for the Workshop settings
 - [Skills CLI](/cli/skills#skill-workshop) for `openclaw skills workshop`

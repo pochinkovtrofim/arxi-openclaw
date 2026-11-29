@@ -29,6 +29,7 @@ const FINGERPRINT_PART_LABELS = {
   promptToolNamesHash: "tool-names",
   mcpResumeHash: "mcp",
   credentialFingerprint: "credential",
+  nativeLoginOwnerHash: "native-login",
   skillsFingerprint: "skills",
   env: "env",
 } as const satisfies Record<keyof ReturnType<typeof buildCliLiveSessionFingerprintInputs>, string>;
@@ -77,6 +78,7 @@ const AUTHORITY_PART_KEYS = [
   "authProfileIdHash",
   "authEpochHash",
   "credentialFingerprint",
+  "nativeLoginOwnerHash",
 ] as const satisfies readonly (keyof typeof FINGERPRINT_PART_LABELS)[];
 
 /**
@@ -188,6 +190,11 @@ function buildCliLiveSessionFingerprintInputs(params: CliLiveSessionFingerprintP
     promptToolNamesHash: context.promptToolNamesHash,
     mcpResumeHash: context.preparedBackend.mcpResumeHash ?? context.preparedBackend.mcpConfigHash,
     credentialFingerprint: context.preparedBackend.secretInput?.fingerprint,
+    // A warm child keeps the login it started with. Reuse it only while the native owner
+    // this run was prepared under is the one it was started under.
+    nativeLoginOwnerHash: context.cliHistoryWriter?.bindsNativeLogin
+      ? sha256Hex(context.cliHistoryWriter.authFingerprint)
+      : undefined,
     skillsFingerprint,
     env: Object.keys(params.env)
       .toSorted()

@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
+import { isConstrainedProcessLowOnMemory } from "../infra/host-memory.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { scheduleGatewayIdleTask, type GatewayIdleTaskHandle } from "./server-idle-task.js";
@@ -12,14 +13,16 @@ const LATER_PREWARMED_HANDLER_METHODS = ["chat.send", "sessions.list"];
 
 type GatewayHandlerPrewarmItem = {
   name: string;
+  requiresControlUi?: boolean;
   notBeforeMs?: number;
   waitForIdle?: boolean;
   load: (isCancelled: () => boolean) => Promise<unknown>;
 };
 
-function handlerItem(method: string): GatewayHandlerPrewarmItem {
+function handlerItem(method: string, requiresControlUi = false): GatewayHandlerPrewarmItem {
   return {
     name: method,
+    ...(requiresControlUi ? { requiresControlUi } : {}),
     // Module loads run detached so process-lifetime module state does not inherit this idle
     // task's async context; isCancelled stays outside because it reads that context.
     load: async (isCancelled) => {
@@ -72,9 +75,10 @@ function agentTurnModuleItems(): GatewayHandlerPrewarmItem[] {
 }
 
 export function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPrewarmItem[] {
-  return [
+  const items: GatewayHandlerPrewarmItem[] = [
     {
       name: "session-history-worker",
+      requiresControlUi: true,
       // Browser loading must not defer preparation of the worker its first history read needs.
       waitForIdle: false,
       load: async (isCancelled) => {
@@ -87,13 +91,14 @@ export function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHan
     // Owner turns first: a snapshot bake suspends the Gateway soon after readiness, and a
     // restored Gateway starts the first owner turn at once, so later items may never run.
     // The apps read chat.history right after each reply, so it stays ahead of the turn modules.
+    // Browser handlers stay cold when Control UI is disabled; owner turns do not need it.
     // The bake waits for the last agent-turn step by name (ops/guest/guest-entry
     // wait_golden_prewarm): keep `agent-turn.chat-commands` last among the agent-turn steps.
     // A step cancelled after admission is skipped, not retried; request-time loaders cover it.
-    handlerItem("chat.history"),
+    handlerItem("chat.history", true),
     handlerItem("agent"),
     ...agentTurnModuleItems(),
-    ...LATER_PREWARMED_HANDLER_METHODS.map(handlerItem),
+    ...LATER_PREWARMED_HANDLER_METHODS.map((method) => handlerItem(method, true)),
     { name: "agent-events", load: () => import("./server-chat.js") },
     { name: "session-key", load: () => import("./server-session-key.js") },
     {
@@ -119,13 +124,14 @@ export function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHan
           return;
         }
         const { prewarmMemorySearchWorker } = loadBundledPluginPublicArtifactModuleSync<{
-          prewarmMemorySearchWorker: () => Promise<void>;
+          prewarmMemorySearchWorker: (config: OpenClawConfig) => Promise<void>;
         }>({ dirName: "memory-core", artifactBasename: "prewarm-api.js" });
-        await prewarmMemorySearchWorker();
+        await prewarmMemorySearchWorker(getConfig());
       },
     },
     {
       name: "plugins",
+      requiresControlUi: true,
       load: async (isCancelled) => {
         const { listManagedPlugins } = await import("../plugins/management-service.js");
         if (!isCancelled()) {
@@ -134,6 +140,10 @@ export function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHan
       },
     },
   ];
+  // Headless clients retain the request-time loaders without paying for browser preparation.
+  return getConfig().gateway?.controlUi?.enabled === false
+    ? items.filter((item) => !item.requiresControlUi)
+    : items;
 }
 
 export function scheduleGatewayHandlerPrewarm(params: {
@@ -141,13 +151,12 @@ export function scheduleGatewayHandlerPrewarm(params: {
   getConfig: () => OpenClawConfig;
   startupTrace?: Pick<GatewayStartupTrace, "measure">;
   log: { warn: (msg: string) => void };
-  items?: readonly GatewayHandlerPrewarmItem[];
   waitForPostReadyWork?: () => Promise<void>;
 }): GatewayIdleTaskHandle {
   let stopped = false;
   const startedAt = params.scheduler.now();
   // Warm code and local facts without executing requests or acquiring live provider catalogs.
-  const items = params.items ?? gatewayPrewarmItems(params.getConfig);
+  const items = gatewayPrewarmItems(params.getConfig);
   let nextIndex = 0;
   let currentItemName = "unknown";
   let idleTask: GatewayIdleTaskHandle | undefined;
@@ -205,6 +214,7 @@ export function scheduleGatewayHandlerPrewarm(params: {
   scheduleNext();
 
   return {
+    name: "handler-prewarm",
     stop: () => {
       stopped = true;
       return idleTask?.stop();
@@ -215,25 +225,32 @@ export function scheduleGatewayHandlerPrewarm(params: {
 export function scheduleGatewayPrewarm(
   params: Parameters<typeof scheduleGatewayHandlerPrewarm>[0],
 ): GatewayIdleTaskHandle[] {
+  // Leave scarce cgroup memory to requests; every warmup has a request-time loader.
+  if (isConstrainedProcessLowOnMemory()) {
+    return [];
+  }
+  const hasIoPressure = createHostIoPressureProbe();
   return [
     scheduleGatewayHandlerPrewarm(params),
     scheduleGatewayIdleTask({
       id: "startup:dependency-template-prewarm",
       scheduler: params.scheduler,
       delayMs: 0,
-      retryDelayMs: GATEWAY_HANDLER_PREWARM_RETRY_DELAY_MS,
+      retryDelayMs: 60_000,
+      repeatDelayMs: 60_000,
       isClosing: () => false,
-      isBusy: () => false,
+      isBusy: () => getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
+      waitForReady: params.waitForPostReadyWork,
       run: async (signal) => {
-        await racePromiseWithAbortSignal(
-          params.waitForPostReadyWork?.() ?? Promise.resolve(),
-          signal,
-        );
-        signal.throwIfAborted();
         const { prewarmLocalWorkspaceTemplates } =
           await import("./worker-environments/local-workspace-prewarm.js");
         signal.throwIfAborted();
-        await prewarmLocalWorkspaceTemplates({ getConfig: params.getConfig, signal });
+        await prewarmLocalWorkspaceTemplates({
+          getConfig: params.getConfig,
+          signal,
+          shouldDefer: async () =>
+            getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0 || (await hasIoPressure()),
+        });
       },
       log: params.log,
       errorMessage: "post-ready sandbox dependency prewarm failed",

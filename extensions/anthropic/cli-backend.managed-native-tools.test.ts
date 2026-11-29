@@ -18,10 +18,15 @@ function resolve(managedNativeTools: unknown, agentId = "main") {
 }
 
 describe("Claude CLI managed native tools", () => {
-  it("keeps nothing unless the operator selects tools", () => {
-    expect(buildAnthropicCliBackend().resolveManagedNativeTools?.({ agentId: "main" })).toEqual([]);
-    expect(resolve(undefined)).toEqual([]);
-    expect(resolve({})).toEqual([]);
+  it("keeps native WebSearch unless an explicit list replaces it", () => {
+    expect(buildAnthropicCliBackend().resolveManagedNativeTools?.({ agentId: "main" })).toEqual([
+      "WebSearch",
+    ]);
+    expect(resolve(undefined)).toEqual(["WebSearch"]);
+    expect(resolve({ agents: { ops: [] } })).toEqual(["WebSearch"]);
+    expect(resolve({ agents: { ops: [] } }, "ops")).toEqual([]);
+    expect(resolve({ default: [] })).toEqual([]);
+    expect(resolve({ default: ["Agent"] })).toEqual(["Agent"]);
   });
 
   it("applies the default, replaced by an agent's own list", () => {
@@ -34,10 +39,18 @@ describe("Claude CLI managed native tools", () => {
 
   it("keeps file, shell and web tools by their projected capability, never scheduling", () => {
     const backend = buildAnthropicCliBackend();
-    const selected = resolve({ default: ["Read", "Bash", "Agent", "Monitor", "CronCreate"] });
-    expect(selected).toEqual(["Agent", "Bash", "Read"]);
-    expect(backend.projectNativeToolAuthority?.(selected ?? [])).toEqual(["read", "exec"]);
+    const selected = resolve({
+      default: ["WebSearch", "Read", "Bash", "Agent", "Monitor", "CronCreate"],
+    });
+    expect(selected).toEqual(["Agent", "Bash", "Read", "WebSearch"]);
+    expect(backend.projectNativeToolAuthority?.(selected ?? [])).toEqual([
+      "read",
+      "exec",
+      "web_search",
+    ]);
     expect(backend.projectNativeToolAuthority?.(["Agent", "Workflow"])).toEqual([]);
+    // Core keeps WebSearch only while the turn's OpenClaw policy offers this capability.
+    expect(backend.projectNativeToolAuthority?.(["WebSearch"])).toEqual(["web_search"]);
   });
 
   it('"all" keeps every Claude Code tool a managed turn may hold', () => {

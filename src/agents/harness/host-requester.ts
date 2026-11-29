@@ -17,12 +17,11 @@ export function buildHarnessHostRequester(
   >,
 ) {
   const conversationId = attempt.chatId ?? attempt.groupId ?? attempt.messageTo;
+  const channel = attempt.messageChannel ?? attempt.messageProvider;
   return {
     ...(conversationId ? { conversationId } : {}),
     ...(attempt.chatType ? { chatType: attempt.chatType } : {}),
-    ...((attempt.messageChannel ?? attempt.messageProvider)
-      ? { channel: attempt.messageChannel ?? attempt.messageProvider ?? undefined }
-      : {}),
+    ...(channel ? { channel } : {}),
     ...(attempt.agentAccountId ? { accountId: attempt.agentAccountId } : {}),
     ...(attempt.senderId ? { senderId: attempt.senderId } : {}),
     ...(attempt.senderIsOwner !== undefined ? { senderIsOwner: attempt.senderIsOwner } : {}),

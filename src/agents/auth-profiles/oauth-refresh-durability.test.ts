@@ -23,12 +23,10 @@ vi.mock("../../llm/oauth.js", () => ({
   getOAuthProviders: () => [{ id: "openai" }],
 }));
 
-beforeEach(async () => {
+beforeEach(() => {
   resetFileLockStateForTest();
   resetOAuthProviderRuntimeMocks(mocks);
   clearRuntimeAuthProfileStoreSnapshots();
-  const { resetOAuthRefreshQueuesForTest } = await import("./oauth.test-support.js");
-  resetOAuthRefreshQueuesForTest();
 });
 afterEach(() => {
   vi.restoreAllMocks();

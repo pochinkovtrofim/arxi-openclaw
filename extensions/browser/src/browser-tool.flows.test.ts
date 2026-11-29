@@ -106,7 +106,7 @@ describe("browser saved flow actions", () => {
       { name: "search", params: { query: "blue" }, where: { title: "boot" }, select: ["id"] },
       context(),
     );
-    expect(guarded.fetchWithSsrFGuard.mock.calls[0][0].url).toBe(
+    expect(guarded.fetchWithSsrFGuard.mock.calls[0]?.[0]?.url).toBe(
       "https://api.shop.example/search?q=blue",
     );
     expect(details(result)).toMatchObject({ flow: "search", via: "http", verified: true });
@@ -249,7 +249,7 @@ describe("browser saved flow actions", () => {
     );
     expect(notSent).toMatchObject({ error: "write_not_sent", via: "page" });
     expect(guarded.fetchWithSsrFGuard).not.toHaveBeenCalled();
-    expect(client.browserFlowPageFetch.mock.calls[0][1]).toMatchObject({
+    expect(client.browserFlowPageFetch.mock.calls[0]?.[1]).toMatchObject({
       write: true,
       method: "POST",
     });
@@ -258,7 +258,7 @@ describe("browser saved flow actions", () => {
   it("sends from the owner's computer only when asked", async () => {
     await executeFlowAction("flow_save", { name: "search", params: { query: "red" } }, context());
     const relay = vi.fn(
-      async () =>
+      async (_url: string, _init?: RequestInit) =>
         new Response(
           JSON.stringify({
             ok: true,
@@ -275,8 +275,8 @@ describe("browser saved flow actions", () => {
       context(),
     );
     expect(details(result)).toMatchObject({ via: "device" });
-    expect(relay.mock.calls[0][0]).toBe(DEVICE_FETCH_URL);
-    expect(JSON.parse((relay.mock.calls[0][1] as { body: string }).body)).toMatchObject({
+    expect(relay.mock.calls[0]?.[0]).toBe(DEVICE_FETCH_URL);
+    expect(JSON.parse((relay.mock.calls[0]?.[1] as { body: string }).body)).toMatchObject({
       url: "https://api.shop.example/search?q=z",
       method: "GET",
       write: false,

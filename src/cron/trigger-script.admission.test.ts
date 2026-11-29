@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   closeAdmittedRunDelegatedAuthority,
@@ -7,254 +7,207 @@ import {
 } from "../agents/admitted-run-context.js";
 import type { CodeModeHeadlessResult } from "../agents/code-mode.js";
 import { ToolSearchRuntime } from "../agents/tool-search-runtime.js";
-import { resolveToolSearchConfig } from "../agents/tool-search.js";
+import { resolveToolSearchConfig, type ToolSearchToolContext } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
-
-type HeadlessParams = Parameters<
-  NonNullable<Parameters<typeof createCronScriptRuntime>[0]["runHeadless"]>
->[0];
 
 function completed(value: unknown): CodeModeHeadlessResult {
   return { status: "completed", value, output: [], toolCallCount: 1 };
 }
 
-function toolRuntime(ctx: HeadlessParams["ctx"]) {
+function toolRuntime(ctx: ToolSearchToolContext) {
   return new ToolSearchRuntime(ctx, resolveToolSearchConfig(ctx.runtimeConfig), {
     prepareInput: true,
     validateInput: true,
   });
 }
 
-function prepareRuntime(config: OpenClawConfig, tool: AnyAgentTool) {
-  return vi.fn(async () => ({
-    createTools: async () => [tool],
-    context: { config, agentId: "main", sessionKey: "agent:main:cron:probe" },
-  }));
-}
-
-function probe(execute: AnyAgentTool["execute"]): AnyAgentTool {
-  return {
-    name: "probe",
-    label: "Probe",
-    description: "Observe the invocation owner",
-    parameters: { type: "object", properties: {} },
-    execute,
-  };
-}
-
-describe("cron script admission", () => {
-  it.each(["trigger", "payload"] as const)(
-    "preserves scheduled provenance through %s tool preparation and finalization",
-    async (mode) => {
-      const config: OpenClawConfig = {};
-      const prepared = vi.fn((args: unknown, execution: unknown) => {
-        expect(execution).toMatchObject({
-          hookContext: {
-            trigger: "cron",
-            jobId: "provenance-job",
-            sessionKey: "agent:main:cron:probe",
-            runId: expect.any(String),
-          },
-        });
-        return args;
-      });
-      const finalized = vi.fn((args: unknown, _prepared: unknown, execution: unknown) => {
-        expect(execution).toMatchObject({
-          hookContext: { trigger: "cron", jobId: "provenance-job", runId: expect.any(String) },
-        });
-        return args;
-      });
-      const execute = vi.fn(async () => jsonResult({ allowed: true }));
-      const runtime = createCronScriptRuntime({
-        config,
-        prepareRuntime: prepareRuntime(config, {
-          ...probe(execute),
-          prepareBeforeToolCallParams: prepared,
-          finalizeBeforeToolCallParams: finalized,
-        }),
-        runHeadless: async ({ ctx }) => {
-          const value = await toolRuntime(ctx).callValue("probe", {});
-          return completed({ fire: false, state: value });
-        },
-      });
-      const params = { jobId: "provenance-job", script: "return result", state: null };
-      await expect(
-        mode === "trigger" ? runtime.evaluateTrigger(params) : runtime.executePayload(params),
-      ).resolves.toMatchObject({
-        kind: mode === "trigger" ? "evaluated" : "completed",
-        state: { allowed: true },
-      });
-      expect(prepared).toHaveBeenCalled();
-      expect(finalized).toHaveBeenCalled();
-      expect(execute).toHaveBeenCalledOnce();
-    },
-  );
-
-  it("gives each warm payload invocation fresh authority and releases it after completion", async () => {
-    const config: OpenClawConfig = {};
-    const admitted: AdmittedRunContext[] = [];
-    const retained: HeadlessParams["ctx"][] = [];
-    const prepare = prepareRuntime(
-      config,
-      probe(async () => {
-        const caller = getGatewayToolCallerIdentity();
-        return jsonResult({
-          owned: Boolean(caller?.operationalRunInstance && caller.approvalAuthority),
-          runId: caller?.operationalRunInstance?.runId,
-        });
-      }),
-    );
-    const runtime = createCronScriptRuntime({
-      config,
-      prepareRuntime: prepare,
-      runHeadless: async ({ ctx }) => {
-        retained.push(ctx);
-        const value = await toolRuntime(ctx).callValue("probe", {});
-        return completed({ fire: false, state: value });
+function fixture(
+  execute: AnyAgentTool["execute"],
+  deps: Partial<Parameters<typeof createCronScriptRuntime>[0]> = {},
+  prepareBeforeToolCallParams?: AnyAgentTool["prepareBeforeToolCallParams"],
+) {
+  const config = {};
+  const admitted: AdmittedRunContext[] = [];
+  const retained: ToolSearchToolContext[] = [];
+  const prepare = vi.fn(async () => ({
+    createTools: async (): Promise<AnyAgentTool[]> => [
+      {
+        name: "probe",
+        label: "Probe",
+        description: "Observe the invocation owner",
+        parameters: { type: "object", properties: {} },
+        execute,
+        prepareBeforeToolCallParams,
       },
-    });
-    for (let index = 0; index < 2; index += 1) {
-      const params = {
-        jobId: "same-job",
-        script: "return result",
-        state: null,
-        executionIdentity: {
-          ingress: {
-            kind: "schedule" as const,
-            boundary: "cron.isolated-agent",
-            state: "present" as const,
-          },
-          onPostAdmission: (context: AdmittedRunContext) => {
-            admitted.push(context);
-          },
-        },
-      };
-      await expect(runtime.executePayload(params)).resolves.toMatchObject({
-        kind: "completed",
-        state: { owned: true },
-      });
-      expect(getAdmittedRunDelegatedAuthority(admitted[index]!)).toBeUndefined();
-      await expect(toolRuntime(retained[index]!).callValue("probe", {})).rejects.toThrow();
-    }
-    expect(prepare).toHaveBeenCalledOnce();
-    expect(admitted).toHaveLength(2);
-    expect(admitted[1]?.operationalRunInstance).not.toBe(admitted[0]?.operationalRunInstance);
-    expect(retained.map((ctx) => ctx.runId)).toEqual(
-      admitted.map((context) => context.operationalRunInstance.runId),
-    );
-  });
-
-  it.each(["admission", "gateway", "abort"] as const)(
-    "fences %s revocation during preparation before any source effect",
-    async (revocation) => {
-      const entered = createDeferred();
-      const release = createDeferred();
-      const config: OpenClawConfig = {};
-      let admitted: AdmittedRunContext | undefined;
-      const controller = new AbortController();
-      let gateway = {} as GatewayRequestContext;
-      const execute = vi.fn(async () => jsonResult({ changed: true }));
-      const tool = {
-        ...probe(execute),
-        prepareBeforeToolCallParams: async (args: unknown) => {
-          entered.resolve();
-          await release.promise;
-          return args;
-        },
-      };
-      const runtime = createCronScriptRuntime({
-        config,
-        prepareRuntime: prepareRuntime(config, tool),
-        resolveGatewayContext: () => gateway,
-        runHeadless: async ({ ctx }) => completed(await toolRuntime(ctx).callValue("probe", {})),
-      });
-      const result = runtime.executePayload({
-        jobId: "closed-during-preparation",
-        script: "return result",
-        state: null,
-        abortSignal: controller.signal,
-        executionIdentity: {
-          ingress: { kind: "schedule", boundary: "cron.isolated-agent", state: "present" },
-          onPostAdmission: (context) => {
-            admitted = context;
-          },
-        },
-      });
-      try {
-        await entered.promise;
-        expect(admitted).toBeDefined();
-        if (revocation === "admission") {
-          closeAdmittedRunDelegatedAuthority(admitted!);
-        } else if (revocation === "gateway") {
-          gateway = {} as GatewayRequestContext;
-        } else {
-          controller.abort();
-        }
-        release.resolve();
-        await expect(result).resolves.toMatchObject({ kind: "error" });
-        expect(execute).not.toHaveBeenCalled();
-      } finally {
-        release.resolve();
-        await result;
-      }
+    ],
+    context: { config, agentId: "main", sessionKey: "agent:main:cron:probe" },
+    scheduledToolPolicy: undefined,
+  }));
+  const runtime = createCronScriptRuntime({
+    config,
+    prepareRuntime: prepare,
+    runHeadless: async ({ ctx }) => {
+      retained.push(ctx);
+      return completed({ fire: false, state: await toolRuntime(ctx).callValue("probe", {}) });
     },
-  );
+    ...deps,
+  });
+  const input = {
+    jobId: "probe",
+    script: "return result",
+    state: null,
+    executionIdentity: {
+      ingress: { kind: "schedule", boundary: "cron.isolated-agent", state: "present" } as const,
+      onPostAdmission: (context: AdmittedRunContext) => {
+        admitted.push(context);
+      },
+    },
+  };
+  return { runtime, prepare, admitted, retained, input };
+}
 
-  it("keeps concurrent invocations independent while sharing prepared tools", async () => {
-    const config: OpenClawConfig = {};
-    const entered = [createDeferred(), createDeferred()];
-    const release = [createDeferred(), createDeferred()];
-    const admitted: AdmittedRunContext[] = [];
-    let calls = 0;
-    const prepare = prepareRuntime(
-      config,
-      probe(async () => {
-        const index = calls++;
-        const before = getGatewayToolCallerIdentity()?.operationalRunInstance;
-        entered[index]!.resolve();
-        await release[index]!.promise;
-        return jsonResult({
-          owned:
-            before !== undefined &&
-            before === getGatewayToolCallerIdentity()?.operationalRunInstance,
-        });
-      }),
-    );
-    const runtime = createCronScriptRuntime({
-      config,
-      prepareRuntime: prepare,
-      runHeadless: async ({ ctx }) =>
-        completed({ fire: false, state: await toolRuntime(ctx).callValue("probe", {}) }),
+it("gives each warm payload invocation fresh authority and releases it after completion", async () => {
+  const { runtime, prepare, admitted, retained, input } = fixture(async () => {
+    const caller = getGatewayToolCallerIdentity();
+    return jsonResult({
+      owned: Boolean(caller?.operationalRunInstance && caller.approvalAuthority),
     });
-    const run = () =>
-      runtime.evaluateTrigger({
-        jobId: "concurrent",
-        script: "return result",
-        state: null,
-        executionIdentity: {
-          ingress: { kind: "schedule", boundary: "cron.isolated-agent", state: "present" },
-          onPostAdmission: (context) => {
-            admitted.push(context);
-          },
+  });
+  for (let index = 0; index < 2; index += 1) {
+    await expect(runtime.executePayload(input)).resolves.toMatchObject({
+      kind: "completed",
+      state: { owned: true },
+    });
+    expect(getAdmittedRunDelegatedAuthority(admitted[index]!)).toBeUndefined();
+    await expect(toolRuntime(retained[index]!).callValue("probe", {})).rejects.toThrow();
+  }
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(admitted).toHaveLength(2);
+  expect(admitted[1]?.operationalRunInstance).not.toBe(admitted[0]?.operationalRunInstance);
+  expect(retained.map((ctx) => ctx.runId)).toEqual(
+    admitted.map((context) => context.operationalRunInstance.runId),
+  );
+});
+
+it.each(["admission", "gateway", "abort"] as const)(
+  "fences %s revocation during preparation before any source effect",
+  async (revocation) => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    const controller = new AbortController();
+    let gateway = {} as GatewayRequestContext;
+    const execute = vi.fn(async () => jsonResult({ changed: true }));
+    const { runtime, admitted, input } = fixture(
+      execute,
+      { resolveGatewayContext: () => gateway },
+      async (args: unknown) => {
+        entered.resolve();
+        await release.promise;
+        return args;
+      },
+    );
+    const result = runtime.executePayload({ ...input, abortSignal: controller.signal });
+    try {
+      await entered.promise;
+      expect(admitted[0]).toBeDefined();
+      if (revocation === "admission") {
+        closeAdmittedRunDelegatedAuthority(admitted[0]!);
+      } else if (revocation === "gateway") {
+        gateway = {} as GatewayRequestContext;
+      } else {
+        controller.abort();
+      }
+      release.resolve();
+      await expect(result).resolves.toMatchObject({ kind: "error" });
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await result;
+    }
+  },
+);
+
+it("keeps concurrent invocations independent while sharing prepared tools", async () => {
+  const entered = [createDeferred(), createDeferred()];
+  const release = [createDeferred(), createDeferred()];
+  let calls = 0;
+  const { runtime, prepare, admitted, input } = fixture(async () => {
+    const index = calls++;
+    const before = getGatewayToolCallerIdentity()?.operationalRunInstance;
+    entered[index]!.resolve();
+    await release[index]!.promise;
+    return jsonResult({
+      owned:
+        before !== undefined && before === getGatewayToolCallerIdentity()?.operationalRunInstance,
+    });
+  });
+  const first = runtime.evaluateTrigger(input);
+  const second = runtime.evaluateTrigger(input);
+  try {
+    await Promise.all(entered.map((entry) => entry.promise));
+    release[0]!.resolve();
+    await expect(first).resolves.toMatchObject({ kind: "evaluated", state: { owned: true } });
+    expect(getAdmittedRunDelegatedAuthority(admitted[1]!)).toBeDefined();
+    release[1]!.resolve();
+    await expect(second).resolves.toMatchObject({ kind: "evaluated", state: { owned: true } });
+    expect(prepare).toHaveBeenCalledOnce();
+  } finally {
+    release.forEach((entry) => entry.resolve());
+    await Promise.all([first, second]);
+  }
+});
+
+it.each(["trigger", "payload"] as const)(
+  "preserves scheduled provenance through %s tool preparation and finalization",
+  async (mode) => {
+    const config = {};
+    const prepared = vi.fn((args: unknown, execution: unknown) => {
+      expect(execution).toMatchObject({
+        hookContext: {
+          trigger: "cron",
+          jobId: "provenance-job",
+          sessionKey: "agent:main:cron:probe",
+          runId: expect.any(String),
         },
       });
-    const first = run();
-    const second = run();
-    try {
-      await Promise.all(entered.map((entry) => entry.promise));
-      release[0]!.resolve();
-      await expect(first).resolves.toMatchObject({ kind: "evaluated", state: { owned: true } });
-      expect(getAdmittedRunDelegatedAuthority(admitted[1]!)).toBeDefined();
-      release[1]!.resolve();
-      await expect(second).resolves.toMatchObject({ kind: "evaluated", state: { owned: true } });
-      expect(prepare).toHaveBeenCalledOnce();
-    } finally {
-      release.forEach((entry) => entry.resolve());
-      await Promise.all([first, second]);
-    }
-  });
-});
+      return args;
+    });
+    const finalized = vi.fn((args: unknown, _prepared: unknown, execution: unknown) => {
+      expect(execution).toMatchObject({
+        hookContext: { trigger: "cron", jobId: "provenance-job", runId: expect.any(String) },
+      });
+      return args;
+    });
+    const execute = vi.fn(async () => jsonResult({ allowed: true }));
+    const { runtime, input } = fixture(execute, {
+      prepareRuntime: async () => ({
+        createTools: async (): Promise<AnyAgentTool[]> => [
+          {
+            name: "probe",
+            label: "Probe",
+            description: "Observe the invocation provenance",
+            parameters: { type: "object", properties: {} },
+            execute,
+            prepareBeforeToolCallParams: prepared,
+            finalizeBeforeToolCallParams: finalized,
+          },
+        ],
+        context: { config, agentId: "main", sessionKey: "agent:main:cron:probe" },
+        scheduledToolPolicy: undefined,
+      }),
+    });
+    const params = { ...input, jobId: "provenance-job" };
+    await expect(
+      mode === "trigger" ? runtime.evaluateTrigger(params) : runtime.executePayload(params),
+    ).resolves.toMatchObject({
+      kind: mode === "trigger" ? "evaluated" : "completed",
+      state: { allowed: true },
+    });
+    expect(prepared).toHaveBeenCalled();
+    expect(finalized).toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledOnce();
+  },
+);

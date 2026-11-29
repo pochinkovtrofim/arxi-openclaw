@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  attachInternalToolResultProvenance,
+  getInternalToolResultProvenance,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { initializeGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { bindAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
 import { consumeMcpCodeModeGuestResult, projectMcpCallToolResult } from "./mcp-content.js";
-import {
-  attachInternalToolResultProvenance,
-  getInternalToolResultProvenance,
-} from "./runtime/internal-hooks.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 afterEach(() => initializeGlobalHookRunner(createMockPluginRegistry([])));
@@ -42,7 +42,6 @@ describe("terminal result transformation boundary", () => {
         agentId: "main",
         runId: "transform",
         sessionKey: "private",
-        loopDetection: { enabled: false },
       },
       { emitDiagnostics: false },
     );
@@ -69,7 +68,7 @@ describe("terminal result transformation boundary", () => {
     );
     const wrapped = wrapToolWithBeforeToolCallHook(
       source,
-      { runId: "revoked", loopDetection: { enabled: false } },
+      { runId: "revoked" },
       { emitDiagnostics: false },
     );
     await expect(wrapped.execute("call", {})).rejects.toThrow("revoked");
@@ -104,7 +103,7 @@ describe("terminal result transformation boundary", () => {
     );
     const wrapped = wrapToolWithBeforeToolCallHook(
       source,
-      { runId: "mcp", loopDetection: { enabled: false } },
+      { runId: "mcp" },
       { emitDiagnostics: false },
     );
     const result = await wrapped.execute("mcp-call", {});

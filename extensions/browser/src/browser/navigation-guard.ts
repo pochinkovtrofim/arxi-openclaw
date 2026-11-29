@@ -12,6 +12,7 @@ import {
   type LookupFn,
   type SsrFPolicy,
 } from "openclaw/plugin-sdk/security-runtime";
+import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";
 
 const NETWORK_NAVIGATION_PROTOCOLS = new Set(["http:", "https:"]);
 const SAFE_NON_NETWORK_URLS = new Set(["about:blank"]);
@@ -52,6 +53,15 @@ export function parseBrowserNavigationUrl(url: string): URL {
 export type BrowserNavigationPolicyOptions = {
   ssrfPolicy?: SsrFPolicy;
   browserProxyMode?: BrowserNavigationProxyMode;
+  /** Live authority for an invocation-scoped navigation exception. */
+  assertNavigationCurrent?: () => void;
+  /** Operator's Control UI request opening a new tab; never set for agent or CLI callers. */
+  allowOperatorPages?: true;
+  /**
+   * Policy without this invocation's grants. The tab keeps it for documents the
+   * page requests after the invocation ends.
+   */
+  standingSsrfPolicy?: SsrFPolicy;
 };
 
 /** Describes whether the browser itself is routing page traffic through a proxy. */
@@ -66,10 +76,18 @@ type BrowserNavigationRequestLike = {
 /** Build a navigation-policy object while omitting default direct proxy mode. */
 export function withBrowserNavigationPolicy(
   ssrfPolicy?: SsrFPolicy,
-  opts?: { browserProxyMode?: BrowserNavigationProxyMode },
+  opts?: Pick<
+    BrowserNavigationPolicyOptions,
+    "browserProxyMode" | "assertNavigationCurrent" | "allowOperatorPages" | "standingSsrfPolicy"
+  >,
 ): BrowserNavigationPolicyOptions {
   return {
     ...(ssrfPolicy ? { ssrfPolicy } : {}),
+    ...(opts?.allowOperatorPages ? { allowOperatorPages: true } : {}),
+    ...(opts?.standingSsrfPolicy ? { standingSsrfPolicy: opts.standingSsrfPolicy } : {}),
+    ...(opts?.assertNavigationCurrent
+      ? { assertNavigationCurrent: opts.assertNavigationCurrent }
+      : {}),
     ...(opts?.browserProxyMode && opts.browserProxyMode !== "direct"
       ? { browserProxyMode: opts.browserProxyMode }
       : {}),
@@ -106,10 +124,14 @@ export async function assertBrowserNavigationAllowed(
   } & BrowserNavigationPolicyOptions,
 ): Promise<void> {
   opts.signal?.throwIfAborted();
+  opts.assertNavigationCurrent?.();
   const parsed = parseBrowserNavigationUrl(opts.url);
 
   if (!NETWORK_NAVIGATION_PROTOCOLS.has(parsed.protocol)) {
-    if (isAllowedNonNetworkNavigationUrl(parsed)) {
+    if (
+      isAllowedNonNetworkNavigationUrl(parsed) ||
+      (opts.allowOperatorPages === true && isOperatorOnlyBrowserPageUrl(parsed.href))
+    ) {
       return;
     }
     throw new InvalidBrowserNavigationUrlError(
@@ -163,6 +185,7 @@ export async function assertBrowserNavigationAllowed(
     policy: opts.ssrfPolicy,
     signal: opts.signal,
   });
+  opts.assertNavigationCurrent?.();
 }
 
 /**
@@ -232,6 +255,8 @@ export async function assertBrowserNavigationRedirectChainAllowed(
       lookupFn: opts.lookupFn,
       ssrfPolicy: opts.ssrfPolicy,
       browserProxyMode: opts.browserProxyMode,
+      assertNavigationCurrent: opts.assertNavigationCurrent,
+      allowOperatorPages: opts.allowOperatorPages,
       signal: opts.signal,
     });
   }

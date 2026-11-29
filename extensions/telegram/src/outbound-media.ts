@@ -6,6 +6,7 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import type { loadWebMedia } from "openclaw/plugin-sdk/web-media";
+import { recordTelegramUploadBytes } from "./request-timeouts.js";
 import { isTelegramEmptyContentError, isTelegramHtmlParseError } from "./rich-plain-fallback.js";
 import type { TelegramApi } from "./send-context.js";
 import {
@@ -105,7 +106,10 @@ export function prepareTelegramOutboundMedia(params: {
     isGif,
     isVideoNote,
     fileName,
-    file: new InputFile(params.media.buffer, fileName),
+    file: recordTelegramUploadBytes(
+      new InputFile(params.media.buffer, fileName),
+      params.media.buffer.byteLength,
+    ),
     htmlCaption: captionPlan.htmlCaption,
     plainCaption: captionPlan.plainCaption,
     followUpText: captionPlan.followUpText,

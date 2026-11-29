@@ -1,9 +1,9 @@
 // Request rewriting for guarded-fetch redirects: method, body and authorization carry-over.
+import { normalizeRequestInitHeadersForFetch } from "../fetch-headers.js";
 import {
-  normalizeHeadersInitForFetch,
-  normalizeRequestInitHeadersForFetch,
-} from "../fetch-headers.js";
-import { retainSafeHeadersForCrossOriginRedirect as retainSafeRedirectHeaders } from "./redirect-headers.js";
+  dropBodyHeaders,
+  retainSafeHeadersForCrossOriginRedirect as retainSafeRedirectHeaders,
+} from "./redirect-headers.js";
 import { matchesHostnameAllowlist } from "./ssrf.js";
 
 export function retainSafeHeadersForCrossOriginRedirect(
@@ -40,32 +40,6 @@ export function resolveRetainedAuthorizationForRedirect(params: {
   return new Headers(normalizedInit.headers).get("authorization") ?? undefined;
 }
 
-export function restoreRedirectAuthorization(params: {
-  init?: RequestInit;
-  authorization?: string;
-}): RequestInit | undefined {
-  if (!params.authorization) {
-    return params.init;
-  }
-  const headers = new Headers(params.init?.headers);
-  headers.set("Authorization", params.authorization);
-  return { ...params.init, headers };
-}
-
-function dropBodyHeaders(headers?: HeadersInit): HeadersInit | undefined {
-  if (!headers) {
-    return headers;
-  }
-  const nextHeaders = new Headers(normalizeHeadersInitForFetch(headers));
-  nextHeaders.delete("content-encoding");
-  nextHeaders.delete("content-language");
-  nextHeaders.delete("content-length");
-  nextHeaders.delete("content-location");
-  nextHeaders.delete("content-type");
-  nextHeaders.delete("transfer-encoding");
-  return nextHeaders;
-}
-
 export function rewriteRedirectInit(params: {
   init?: RequestInit;
   status: number;
@@ -99,3 +73,5 @@ export function rewriteRedirectInit(params: {
     headers: dropBodyHeaders(init.headers),
   };
 }
+
+export { restoreRedirectAuthorization } from "./redirect-headers.js";

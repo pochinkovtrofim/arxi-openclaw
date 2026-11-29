@@ -37,6 +37,7 @@ export function useGatewayOwnerLeaseFixture() {
         createdAt: new Date().toISOString(),
         configPath: path.join(env.OPENCLAW_STATE_DIR, "openclaw.json"),
         role: "gateway",
+        processNamespace: readGatewayLockProcessNamespace(),
       },
     });
     let lease: GatewayOwnerLease | undefined;

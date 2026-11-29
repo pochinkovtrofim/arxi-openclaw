@@ -1,5 +1,11 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import { createEnvProxyTunnelPool, fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { generateSecureToken } from "openclaw/plugin-sdk/secure-random-runtime";
+import {
+  createEnvProxyTunnelPool,
+  fetchWithSsrFGuard,
+  type SsrFPolicy,
+} from "openclaw/plugin-sdk/ssrf-runtime";
+import type { CodexResponsesOAuth } from "./responses-oauth.js";
 
 // One upstream tunnel and TLS session serves sequential model requests. Egress closes a
 // tunnel 10 min after it opens, so a pooled socket takes new requests for its first
@@ -25,7 +31,7 @@ export type CodexRelayTransportCounts = {
 };
 
 /** The relay's guarded upstream fetch, with a tunnel pool private to one relay. */
-export function createCodexUpstreamTransport() {
+export function createCodexUpstreamTransport(policy?: SsrFPolicy) {
   const pool = createEnvProxyTunnelPool({
     maxEntries: 2,
     idleTtlMs: UPSTREAM_IDLE_MS,
@@ -54,6 +60,7 @@ export function createCodexUpstreamTransport() {
         maxRedirects: 0,
         capture: false,
         mode: "trusted_env_proxy",
+        ...(policy ? { policy } : {}),
         auditContext: "codex-parent-local-inference",
         dispatcherPool: pool,
       });
@@ -77,4 +84,41 @@ function logUpstreamRequest(guarded: GuardedUpstream, ttfbMs: number): void {
     ttfb_ms: Math.round(ttfbMs),
     status_class: `${Math.floor(guarded.response.status / 100)}xx`,
   });
+}
+
+export type CodexInferenceUpstreamOptions = {
+  upstream: URL;
+  oauth?: CodexResponsesOAuth;
+  preserveAzureUrlFeatures?: boolean;
+  preserveCodexBackendRoutes?: boolean;
+};
+
+/** Freeze the provider destination and its authenticated private route together. */
+export function createCodexInferenceUpstream(params: CodexInferenceUpstreamOptions) {
+  const upstream = new URL(params.upstream);
+  if (upstream.protocol !== "https:" || upstream.username || upstream.password || upstream.hash) {
+    throw new Error("Codex inference requires a credential-free HTTPS upstream URL");
+  }
+  if (params.oauth && upstream.href.replace(/\/$/, "") !== "https://api.openai.com/v1") {
+    throw new Error("ChatGPT subscription sharing requires the public Responses endpoint");
+  }
+  // Match provider fake-IP routing without allowing other private destinations.
+  const policy = {
+    allowRfc2544BenchmarkRange: true,
+    allowIpv6UniqueLocalRange: true,
+    hostnameAllowlist: [upstream.hostname],
+  } satisfies SsrFPolicy;
+  const upstreamPath = upstream.pathname.replace(/\/+$/, "");
+  // Preserve native Azure feature detection and the Guardian backend suffix through loopback.
+  const pathPrefix =
+    "/" +
+    generateSecureToken({ bytes: 32, redact: true }) +
+    (params.preserveAzureUrlFeatures ? "/azure-api." : "") +
+    upstreamPath +
+    (params.preserveCodexBackendRoutes && !upstreamPath.endsWith("/backend-api/codex")
+      ? "/backend-api/codex"
+      : params.preserveCodexBackendRoutes === false && upstreamPath.endsWith("/backend-api/codex")
+        ? "/native-responses"
+        : "");
+  return { upstream, upstreamPath, pathPrefix, policy };
 }

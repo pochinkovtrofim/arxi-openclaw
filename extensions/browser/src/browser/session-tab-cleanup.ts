@@ -42,7 +42,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
   onWarn: (message: string) => void;
 }): () => Promise<void> {
   let stopped = false;
-  let timer: NodeJS.Timeout | null = null;
+  let timer: NodeJS.Timeout | undefined;
   let running: Promise<unknown> | null = null;
 
   const schedule = () => {
@@ -60,8 +60,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
       params.sweepManagedTabs
         ? MIN_SWEEP_INTERVAL_MS
         : Math.max(MIN_SWEEP_INTERVAL_MS, minutesToMs(sweepMinutes)),
-    );
-    timer.unref?.();
+    ).unref();
   };
 
   const run = () => {
@@ -93,10 +92,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
   schedule();
   return async () => {
     stopped = true;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
+    clearTimeout(timer);
     await running?.catch(() => {});
   };
 }

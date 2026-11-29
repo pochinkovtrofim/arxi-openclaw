@@ -97,7 +97,6 @@ it("compacts once early and leaves the owner's later turn uncompacted", async ()
         sessionEntry: loadSessionEntry(target),
         sessionKey: target.sessionKey,
         storePath: target.storePath,
-        isHeartbeat: false,
         coldCacheAhead,
       });
 

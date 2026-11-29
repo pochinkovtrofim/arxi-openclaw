@@ -3,7 +3,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import memoryCore from "../../extensions/memory-core/index.js";
-import { collectBackgroundTasks } from "../../extensions/memory-core/src/test-helpers.js";
 import {
   inspectCronJobsForDoctor,
   repairCronJobsForDoctor,
@@ -209,7 +208,6 @@ function createPausedCronService(fixture: Fixture) {
     log: logger,
     nowMs: () => 1_800_000_000_200,
     enqueueSystemEvent: vi.fn(),
-    requestHeartbeat: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     onEvent(event) {
       if (event.action === "added" || event.action === "updated" || event.action === "removed") {
@@ -230,6 +228,7 @@ async function runRegisteredDreamingService(
 ) {
   const registry = createEmptyPluginRegistry();
   const starts: Array<{ mock: { results: Array<{ value: unknown }> } }> = [];
+  const backgroundTasks: Promise<unknown>[] = [];
   const api = createTestPluginApi({
     id: "memory-core",
     config,
@@ -247,8 +246,13 @@ async function runRegisteredDreamingService(
       });
     },
   });
-  // Service start leaves its cron reconcile in the background; the proof reads its outcome.
-  const background = collectBackgroundTasks(api.lifecycle);
+  api.lifecycle.runInBackgroundContext = (run) => {
+    const result = run();
+    if (result instanceof Promise) {
+      backgroundTasks.push(result);
+    }
+    return result;
+  };
   memoryCore.register(api);
   if (!registry.services.some(({ id }) => id === "memory-core-dreaming")) {
     throw new Error("Memory Core did not register its dreaming service");
@@ -265,11 +269,11 @@ async function runRegisteredDreamingService(
         services = handle;
       },
     });
-    const settled = await Promise.allSettled([
-      ...starts.flatMap(({ mock }) => mock.results.map(({ value }) => value)),
-      ...background,
-    ]);
+    const settled = await Promise.allSettled(
+      starts.flatMap(({ mock }) => mock.results.map(({ value }) => value)),
+    );
     expect(settled.filter(({ status }) => status === "rejected")).toEqual([]);
+    await Promise.all(backgroundTasks);
     expect(logger.error).not.toHaveBeenCalled();
   } finally {
     await services?.stop({ strict: true });
@@ -288,9 +292,9 @@ function afterBackup(callback: () => void) {
 }
 
 async function listBackups(databasePath: string) {
-  const prefix = `${path.basename(databasePath)}.doctor-cron-`;
+  const prefix = `${path.basename(databasePath)}.pre-startup-migration-`;
   return (await fs.readdir(path.dirname(databasePath)))
-    .filter((name) => name.startsWith(prefix))
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".bak"))
     .map((name) => path.join(path.dirname(databasePath), name))
     .toSorted();
 }

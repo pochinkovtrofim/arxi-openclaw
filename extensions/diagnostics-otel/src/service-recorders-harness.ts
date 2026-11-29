@@ -10,12 +10,13 @@ import type {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactOtelAttributes } from "./service-attributes.js";
 import {
-  normalizeOtelContentValue,
+  assignOtelContentAttr,
   normalizeOtelErrorMessage,
 } from "./service-content-normalization.js";
+import type { DiagnosticHandlers } from "./service-events.js";
 import { assignOtelModelContentAttributes } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
-import type { HarnessRunDiagnosticEvent, ModelFailoverDiagnosticEvent } from "./service-types.js";
+import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
 function harnessTiming(evt: HarnessRunDiagnosticEvent) {
   const timing = evt.type === "harness.run.started" ? undefined : evt.timing;
@@ -70,12 +71,98 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
     ...(evt.channel ? { "openclaw.channel": normalizeDiagnosticValue(evt.channel) } : {}),
   });
 
+  function recordHarnessRunFinished(
+    evt: Extract<DiagnosticEventPayload, { type: "harness.run.completed" | "harness.run.error" }>,
+    metadata: DiagnosticEventMetadata,
+    privateData: DiagnosticEventPrivateData,
+  ) {
+    const errorType =
+      evt.type === "harness.run.error"
+        ? normalizeDiagnosticValue(evt.errorCategory, "other")
+        : "error";
+    const attrs = {
+      ...harnessRunMetricAttrs(evt),
+      ...(evt.type === "harness.run.error"
+        ? { "openclaw.harness.phase": evt.phase, "openclaw.errorCategory": errorType }
+        : {}),
+    };
+    const timing = harnessTiming(evt);
+    if (timing?.elapsedMs !== undefined) {
+      runtime.harnessDurationHistogram.record(timing.elapsedMs, attrs);
+    }
+    if (!runtime.tracesEnabled) {
+      return;
+    }
+    const spanAttrs: Record<string, string | number | boolean> = {
+      ...attrs,
+      ...harnessTimingAttrs(timing),
+    };
+    runtime.addRunAttrs(spanAttrs, evt);
+    if (evt.type === "harness.run.completed") {
+      if (evt.replyDisposition === "silent") {
+        spanAttrs["openclaw.reply.disposition"] = evt.replyDisposition;
+      }
+      if (evt.resultClassification) {
+        spanAttrs["openclaw.harness.result_classification"] = normalizeDiagnosticValue(
+          evt.resultClassification,
+        );
+      }
+      if (typeof evt.yieldDetected === "boolean") {
+        spanAttrs["openclaw.harness.yield_detected"] = evt.yieldDetected;
+      }
+      if (evt.itemLifecycle) {
+        spanAttrs["openclaw.harness.items.started"] = evt.itemLifecycle.startedCount;
+        spanAttrs["openclaw.harness.items.completed"] = evt.itemLifecycle.completedCount;
+        spanAttrs["openclaw.harness.items.active"] = evt.itemLifecycle.activeCount;
+      }
+    } else {
+      spanAttrs["error.type"] = errorType;
+      if (evt.cleanupFailed) {
+        spanAttrs["openclaw.harness.cleanup_failed"] = true;
+      }
+    }
+    // Redacted message goes on the span only, never the low-cardinality metric attrs.
+    const redactedError = normalizeOtelErrorMessage(privateData.errorMessage);
+    if (redactedError) {
+      spanAttrs["openclaw.error"] = redactedError;
+    }
+    // CLI harnesses attach content at completion rather than startup, so the
+    // prompt must be consumable here as well; setSpanAttrs below preserves any
+    // input.value already recorded on the tracked span at startup.
+    if (runtime.captureContent) {
+      assignOtelContentAttr(spanAttrs, "input.value", privateData.harnessContent?.userPrompt);
+      assignOtelContentAttr(spanAttrs, "output.value", privateData.harnessContent?.finalResponse);
+    }
+    const trustedTrace = runtime.trustedTraceContext(evt, metadata);
+    const trackedSpan = trustedTrace?.spanId
+      ? runtime.activeTrustedSpans.get(trustedTrace.spanId)
+      : undefined;
+    const span =
+      trackedSpan ??
+      runtime.spanWithDuration("openclaw.harness.run", spanAttrs, evt.durationMs, {
+        parentContext: runtime.activeTrustedParentContext(evt, metadata),
+        endTimeMs: timing?.endedAtUnixMs ?? evt.ts,
+        startTimeMs: timing?.startedAtUnixMs,
+      });
+    runtime.setSpanAttrs(span, spanAttrs);
+    if (evt.type === "harness.run.error" || evt.outcome === "error") {
+      span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError ?? errorType });
+    }
+    // Aborted runs also retain their context for late children.
+    if (trackedSpan && trustedTrace?.spanId) {
+      runtime.completeTrackedLifecycleSpan(
+        trustedTrace,
+        trackedSpan,
+        timing?.endedAtUnixMs ?? evt.ts,
+      );
+      return;
+    }
+    runtime.bindTrustedSpan(evt, metadata, span, "harness.run");
+    span.end(timing?.endedAtUnixMs ?? evt.ts);
+  }
+
   return {
-    recordAgentCommentary(
-      evt: Extract<DiagnosticEventPayload, { type: "agent.commentary" }>,
-      metadata: DiagnosticEventMetadata,
-      privateData: DiagnosticEventPrivateData,
-    ) {
+    "agent.commentary"(evt, metadata, privateData) {
       if (!runtime.tracesEnabled || !metadata.trusted) {
         return;
       }
@@ -98,11 +185,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
         evt.sourceTimestampMs,
       );
     },
-    recordHarnessRunStarted(
-      evt: Extract<DiagnosticEventPayload, { type: "harness.run.started" }>,
-      metadata: DiagnosticEventMetadata,
-      privateData: DiagnosticEventPrivateData,
-    ) {
+    "harness.run.started"(evt, metadata, privateData) {
       if (!runtime.tracesEnabled || !metadata.trusted) {
         return;
       }
@@ -110,123 +193,19 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
         ...harnessRunMetricAttrs(evt),
       };
       runtime.addRunAttrs(spanAttrs, evt);
-      const inputValue = runtime.captureContent
-        ? normalizeOtelContentValue(privateData.harnessContent?.userPrompt)
-        : undefined;
-      if (inputValue) {
-        spanAttrs["input.value"] = inputValue;
+      if (runtime.captureContent) {
+        assignOtelContentAttr(spanAttrs, "input.value", privateData.harnessContent?.userPrompt);
       }
-      runtime.trackTrustedSpan(
+      runtime.trackInternalOrTrustedSpan(
         evt,
         metadata,
         runtime.spanWithDuration("openclaw.harness.run", spanAttrs, undefined, {
           parentContext: runtime.activeTrustedParentContext(evt, metadata),
           startTimeMs: evt.ts,
         }),
-        "harness.run",
       );
     },
-    recordHarnessRunFinished(
-      evt: Extract<DiagnosticEventPayload, { type: "harness.run.completed" | "harness.run.error" }>,
-      metadata: DiagnosticEventMetadata,
-      privateData: DiagnosticEventPrivateData,
-    ) {
-      const errorType =
-        evt.type === "harness.run.error"
-          ? normalizeDiagnosticValue(evt.errorCategory, "other")
-          : "error";
-      const attrs = {
-        ...harnessRunMetricAttrs(evt),
-        ...(evt.type === "harness.run.error"
-          ? { "openclaw.harness.phase": evt.phase, "openclaw.errorCategory": errorType }
-          : {}),
-      };
-      const timing = harnessTiming(evt);
-      if (timing?.elapsedMs !== undefined) {
-        runtime.harnessDurationHistogram.record(timing.elapsedMs, attrs);
-      }
-      if (!runtime.tracesEnabled) {
-        return;
-      }
-      const spanAttrs: Record<string, string | number | boolean> = {
-        ...attrs,
-        ...harnessTimingAttrs(timing),
-      };
-      runtime.addRunAttrs(spanAttrs, evt);
-      if (evt.type === "harness.run.completed") {
-        if (evt.replyDisposition === "silent") {
-          spanAttrs["openclaw.reply.disposition"] = evt.replyDisposition;
-        }
-        if (evt.resultClassification) {
-          spanAttrs["openclaw.harness.result_classification"] = normalizeDiagnosticValue(
-            evt.resultClassification,
-          );
-        }
-        if (typeof evt.yieldDetected === "boolean") {
-          spanAttrs["openclaw.harness.yield_detected"] = evt.yieldDetected;
-        }
-        if (evt.itemLifecycle) {
-          spanAttrs["openclaw.harness.items.started"] = evt.itemLifecycle.startedCount;
-          spanAttrs["openclaw.harness.items.completed"] = evt.itemLifecycle.completedCount;
-          spanAttrs["openclaw.harness.items.active"] = evt.itemLifecycle.activeCount;
-        }
-      } else {
-        spanAttrs["error.type"] = errorType;
-        if (evt.cleanupFailed) {
-          spanAttrs["openclaw.harness.cleanup_failed"] = true;
-        }
-      }
-      // Redacted message goes on the span only, never the low-cardinality metric attrs.
-      const redactedError = normalizeOtelErrorMessage(privateData.errorMessage);
-      if (redactedError) {
-        spanAttrs["openclaw.error"] = redactedError;
-      }
-      // CLI harnesses attach content at completion rather than startup, so the
-      // prompt must be consumable here as well; setSpanAttrs below preserves any
-      // input.value already recorded on the tracked span at startup.
-      const inputValue = runtime.captureContent
-        ? normalizeOtelContentValue(privateData.harnessContent?.userPrompt)
-        : undefined;
-      if (inputValue) {
-        spanAttrs["input.value"] = inputValue;
-      }
-      const outputValue = runtime.captureContent
-        ? normalizeOtelContentValue(privateData.harnessContent?.finalResponse)
-        : undefined;
-      if (outputValue) {
-        spanAttrs["output.value"] = outputValue;
-      }
-      const trustedTrace = runtime.trustedTraceContext(evt, metadata);
-      const trackedSpan = trustedTrace?.spanId
-        ? runtime.activeTrustedSpans.get(trustedTrace.spanId)
-        : undefined;
-      const span =
-        trackedSpan ??
-        runtime.spanWithDuration("openclaw.harness.run", spanAttrs, evt.durationMs, {
-          parentContext: runtime.activeTrustedParentContext(evt, metadata),
-          endTimeMs: timing?.endedAtUnixMs ?? evt.ts,
-          startTimeMs: timing?.startedAtUnixMs,
-        });
-      runtime.setSpanAttrs(span, spanAttrs);
-      if (evt.type === "harness.run.error" || evt.outcome === "error") {
-        span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError ?? errorType });
-      }
-      // Aborted runs also retain their context for late children.
-      if (trackedSpan && trustedTrace?.spanId) {
-        runtime.completeTrackedLifecycleSpan(
-          trustedTrace,
-          trackedSpan,
-          timing?.endedAtUnixMs ?? evt.ts,
-        );
-        return;
-      }
-      runtime.bindTrustedSpan(evt, metadata, span, "harness.run");
-      span.end(timing?.endedAtUnixMs ?? evt.ts);
-    },
-    recordContextAssembled(
-      evt: Extract<DiagnosticEventPayload, { type: "context.assembled" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "context.assembled"(evt, metadata) {
       if (!runtime.tracesEnabled) {
         return;
       }
@@ -272,10 +251,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
       );
       span.end(evt.ts);
     },
-    recordContextStages(
-      evt: Extract<DiagnosticEventPayload, { type: "context.stages" }>,
-      metadata: DiagnosticEventMetadata,
-    ) {
+    "context.stages"(evt, metadata) {
       if (!runtime.tracesEnabled || !metadata.trusted) {
         return;
       }
@@ -298,7 +274,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
         span.end(stage.endedAt);
       }
     },
-    recordModelFailover(evt: ModelFailoverDiagnosticEvent, metadata: DiagnosticEventMetadata) {
+    "model.failover"(evt, metadata) {
       const metricAttrs: Record<string, string> = {
         "openclaw.failover.reason": normalizeDiagnosticValue(evt.reason, "unknown"),
         "openclaw.failover.suspended":
@@ -343,5 +319,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
       });
       span.end(evt.ts);
     },
-  };
+    "harness.run.completed": recordHarnessRunFinished,
+    "harness.run.error": recordHarnessRunFinished,
+  } satisfies DiagnosticHandlers;
 }

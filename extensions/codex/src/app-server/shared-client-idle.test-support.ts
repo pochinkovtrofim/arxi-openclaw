@@ -1,17 +1,18 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
 import {
-  claimCodexAppServerLiveThread,
-  retainCodexAppServerLiveThread,
-  releaseCodexAppServerLiveThread,
-  protectCodexAppServerLiveThread,
+  claimCodexAppServerLiveThread as claimThread,
+  retainCodexAppServerLiveThread as retainThread,
+  releaseCodexAppServerLiveThread as releaseThread,
+  protectCodexAppServerLiveThread as protectThread,
 } from "./client-runtime.js";
 import { CodexAppServerClient } from "./client.js";
 import { createCodexTestHostCapabilities } from "./host-capability.test-support.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
 import { listCodexAppServerModels } from "./models.js";
 import { CodexNativeProcessAuthority } from "./native-process-authority.js";
 import {
-  captureSharedCodexAppServerCatalogLifetime,
+  captureCodexAppServerClientLifetime,
   clearSharedCodexAppServerClientIfCurrentAndUnclaimed,
   getLeasedSharedCodexAppServerClient,
   releaseLeasedSharedCodexAppServerClient,
@@ -20,91 +21,100 @@ import { createClientHarness } from "./test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 export function registerSharedClientIdleTests() {
-  it("retires an idle discovery client after the grace and reacquires on demand", async () => {
+  it("reuses discovery across minute polls, then retires after five idle minutes", async () => {
     vi.useFakeTimers();
     const start = vi.spyOn(CodexAppServerClient, "start");
     const first = createIdleLifecycleHarness();
     const second = createIdleLifecycleHarness();
     start.mockResolvedValueOnce(first.client).mockResolvedValueOnce(second.client);
-    const read = () => listCodexAppServerModels();
-    expect((await read()).models).toMatchObject([{ id: "fixture-model" }]);
-    const current = captureSharedCodexAppServerCatalogLifetime(first.client);
-    await vi.advanceTimersByTimeAsync(29_999);
+    const read = async () =>
+      expect((await listCodexAppServerModels()).models).toMatchObject([{ id: "fixture-model" }]);
+    await read();
+    const assertCurrent = captureCodexAppServerClientLifetime(first.client, "connection");
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(first.client.getCloseError()).toBeUndefined();
-    expect((await read()).models).toMatchObject([{ id: "fixture-model" }]);
+    await read();
     expect(start).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(current()).toBe(true);
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(assertCurrent).not.toThrow();
     await vi.advanceTimersByTimeAsync(1);
     expect(first.client.getCloseError()).toBeDefined();
-    expect(current()).toBe(false);
-    expect((await read()).models).toMatchObject([{ id: "fixture-model" }]);
+    expect(assertCurrent).toThrow("connection changed");
+    await read();
     expect(start).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["lease", "claimed", "retained", "ephemeral", "protected", "releasing"] as const)(
-    "idle retirement waits for %s ownership to settle",
-    async (kind) => {
-      vi.useFakeTimers();
-      const harness = createIdleLifecycleHarness();
-      vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
-      const client = await getLeasedSharedCodexAppServerClient();
-      const releaseGate = createDeferred<void>();
-      let finish: () => Promise<unknown>;
-      if (kind === "lease") {
-        finish = async () => releaseLeasedSharedCodexAppServerClient(client);
-      } else {
-        if (kind === "claimed") {
-          const thread = await claimCodexAppServerLiveThread(client, "thread");
-          expect(thread).toBeDefined();
-          finish = async () => thread!.release("thread");
-        } else if (kind === "protected") {
-          const unprotect = protectCodexAppServerLiveThread(client, "thread");
-          finish = async () => unprotect();
-        } else {
-          expect(
-            await retainCodexAppServerLiveThread(
-              client,
-              "thread",
-              async () => releaseGate.promise,
-              undefined,
-              undefined,
-              kind === "ephemeral" ? {} : undefined,
-            ),
-          ).toBe(true);
-          if (kind === "releasing") {
-            const releasing = releaseCodexAppServerLiveThread(client, "thread");
-            finish = async () => {
-              releaseGate.resolve();
-              await releasing;
-            };
-          } else {
-            finish = async () => {
-              releaseGate.resolve();
-              await releaseCodexAppServerLiveThread(client, "thread");
-            };
-          }
-        }
-        releaseLeasedSharedCodexAppServerClient(client);
-      }
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(client.getCloseError()).toBeUndefined();
-      await finish();
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(client.getCloseError()).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(client.getCloseError()).toBeDefined();
-    },
-  );
+  it.each([
+    "lease",
+    "claimed",
+    "retained",
+    "ephemeral",
+    "protected",
+    "releasing",
+    "background",
+  ] as const)("idle retirement waits for %s ownership to settle", async (kind) => {
+    vi.useFakeTimers();
+    const harness = createIdleLifecycleHarness();
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
+    const { send } = harness;
+    const client = await getLeasedSharedCodexAppServerClient();
+    const releaseGate = createDeferred<void>();
+    const failure = vi.fn();
+    let finish: () => Promise<unknown>;
+    if (kind === "lease") {
+      finish = async () => releaseLeasedSharedCodexAppServerClient(client);
+    } else if (kind === "claimed") {
+      const thread = await claimThread(client, "thread");
+      expect(thread).toBeDefined();
+      finish = async () => thread!.release("thread");
+    } else if (kind === "protected") {
+      const unprotect = protectThread(client, "thread");
+      finish = async () => unprotect();
+    } else if (kind === "background") {
+      const authority = new CodexNativeProcessAuthority(createCodexTestHostCapabilities(), failure);
+      const turn = { threadId: "thread", turnId: "turn" };
+      authority.bindTurn(client, turn.threadId, turn.turnId);
+      const confirm = authority.prepareBackgroundCommands(client, turn, new Map([["item", "pid"]]));
+      confirm(new Map([["item", "pid"]]));
+      authority.release();
+      finish = async () =>
+        send({
+          method: "item/completed",
+          params: { ...turn, item: { id: "item", type: "commandExecution", processId: "pid" } },
+        });
+    } else {
+      const waitForRelease = async () => releaseGate.promise;
+      const retention = kind === "ephemeral" ? {} : undefined;
+      expect(
+        await retainThread(client, "thread", waitForRelease, undefined, undefined, retention),
+      ).toBe(true);
+      const releasing = kind === "releasing" && releaseThread(client, "thread");
+      finish = async () => {
+        releaseGate.resolve();
+        await (releasing || releaseThread(client, "thread"));
+      };
+    }
+    if (kind !== "lease") {
+      releaseLeasedSharedCodexAppServerClient(client);
+    }
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(client.getCloseError()).toBeUndefined();
+    await finish();
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(client.getCloseError()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.getCloseError()).toBeDefined();
+    expect(failure).not.toHaveBeenCalled();
+  });
 
   it("one-shot cleanup keeps a client with another conversation's live thread until idle retirement", async () => {
     vi.useFakeTimers();
     const harness = createIdleLifecycleHarness();
     const start = vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
     const client = await getLeasedSharedCodexAppServerClient();
-    const catalogCurrent = captureSharedCodexAppServerCatalogLifetime(client);
-    expect(await retainCodexAppServerLiveThread(client, "owner-thread")).toBe(true);
-    const oneShotThread = await claimCodexAppServerLiveThread(client, "one-shot-thread");
+    const assertCurrent = captureCodexAppServerClientLifetime(client, "connection");
+    expect(await retainThread(client, "owner-thread")).toBe(true);
+    const oneShotThread = await claimThread(client, "one-shot-thread");
     expect(oneShotThread).toBeDefined();
     releaseLeasedSharedCodexAppServerClient(client);
 
@@ -112,21 +122,21 @@ export function registerSharedClientIdleTests() {
       { found: true, closed: false, activeLeases: 0, pendingAcquires: 0, peerThreads: true },
     );
     expect(client.getCloseError()).toBeUndefined();
-    expect(catalogCurrent()).toBe(true);
+    expect(assertCurrent).not.toThrow();
 
     await oneShotThread!.release("one-shot-thread");
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(catalogCurrent()).toBe(true);
+    expect(assertCurrent).not.toThrow();
     await expect(getLeasedSharedCodexAppServerClient()).resolves.toBe(client);
     releaseLeasedSharedCodexAppServerClient(client);
     expect(start).toHaveBeenCalledOnce();
 
-    await releaseCodexAppServerLiveThread(client, "owner-thread");
-    await vi.advanceTimersByTimeAsync(29_999);
+    await releaseThread(client, "owner-thread");
+    await vi.advanceTimersByTimeAsync(299_999);
     expect(client.getCloseError()).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     expect(client.getCloseError()).toBeDefined();
-    expect(catalogCurrent()).toBe(false);
+    expect(assertCurrent).toThrow("connection changed");
   });
 
   it("abandoned-startup cleanup without a thread treats any live thread as a peer", async () => {
@@ -134,7 +144,7 @@ export function registerSharedClientIdleTests() {
     const harness = createIdleLifecycleHarness();
     vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
     const client = await getLeasedSharedCodexAppServerClient();
-    expect(await retainCodexAppServerLiveThread(client, "owner-thread")).toBe(true);
+    expect(await retainThread(client, "owner-thread")).toBe(true);
     releaseLeasedSharedCodexAppServerClient(client);
 
     expect(clearSharedCodexAppServerClientIfCurrentAndUnclaimed(client)).toEqual({
@@ -152,11 +162,11 @@ export function registerSharedClientIdleTests() {
     const harness = createIdleLifecycleHarness();
     vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
     const client = await getLeasedSharedCodexAppServerClient();
-    const catalogCurrent = captureSharedCodexAppServerCatalogLifetime(client);
-    const oneShotThread = await claimCodexAppServerLiveThread(client, "one-shot-thread");
+    const assertCurrent = captureCodexAppServerClientLifetime(client, "connection");
+    const oneShotThread = await claimThread(client, "one-shot-thread");
     expect(oneShotThread).toBeDefined();
     // A native child can defer the run's own release past its cleanup.
-    const unprotect = protectCodexAppServerLiveThread(client, "one-shot-thread");
+    const unprotect = protectThread(client, "one-shot-thread");
     await oneShotThread!.release("one-shot-thread");
     releaseLeasedSharedCodexAppServerClient(client);
 
@@ -164,64 +174,24 @@ export function registerSharedClientIdleTests() {
       { found: true, closed: true, activeLeases: 0, pendingAcquires: 0, peerThreads: false },
     );
     expect(client.getCloseError()).toBeDefined();
-    expect(catalogCurrent()).toBe(false);
+    expect(assertCurrent).toThrow("connection changed");
     unprotect();
-  });
-
-  it("idle retirement preserves a confirmed background terminal until its completion receipt", async () => {
-    vi.useFakeTimers();
-    const harness = createIdleLifecycleHarness();
-    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
-    const client = await getLeasedSharedCodexAppServerClient();
-    const failure = vi.fn();
-    const authority = new CodexNativeProcessAuthority(createCodexTestHostCapabilities(), failure);
-    const turn = { threadId: "thread", turnId: "turn" };
-    authority.bindTurn(client, turn.threadId, turn.turnId);
-    const confirm = authority.prepareBackgroundCommands(client, turn, new Map([["item", "pid"]]));
-    confirm(new Map([["item", "pid"]]));
-    authority.release();
-    releaseLeasedSharedCodexAppServerClient(client);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(client.getCloseError()).toBeUndefined();
-    harness.send({
-      method: "item/completed",
-      params: { ...turn, item: { id: "item", type: "commandExecution", processId: "pid" } },
-    });
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(client.getCloseError()).toBeDefined();
-    expect(failure).not.toHaveBeenCalled();
   });
 }
 
 function createIdleLifecycleHarness() {
+  const responses = {
+    initialize: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` },
+    "model/list": {
+      data: [createModelFixture("fixture-model")],
+    },
+    "thread/unsubscribe": {},
+  };
   return createClientHarness({
     onWrite: (line, send) => {
-      const request = JSON.parse(line) as { id?: number; method: string };
-      if (request.method === "initialize") {
-        send({ id: request.id, result: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` } });
-      } else if (request.method === "model/list") {
-        send({
-          id: request.id,
-          result: {
-            data: [
-              {
-                id: "fixture-model",
-                model: "fixture-model",
-                displayName: "Fixture",
-                description: "Fixture",
-                hidden: false,
-                isDefault: true,
-                inputModalities: ["text"],
-                supportedReasoningEfforts: [],
-                defaultReasoningEffort: "medium",
-                supportsPersonality: false,
-              },
-            ],
-            nextCursor: null,
-          },
-        });
-      } else if (request.method === "thread/unsubscribe") {
-        send({ id: request.id, result: {} });
+      const request = JSON.parse(line) as { id?: number; method: keyof typeof responses };
+      if (Object.hasOwn(responses, request.method)) {
+        send({ id: request.id, result: responses[request.method] });
       }
     },
   });

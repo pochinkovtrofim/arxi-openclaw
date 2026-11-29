@@ -246,12 +246,18 @@ describe("runCodexAppServerAttempt context-engine overflow recovery", () => {
                 "thread/resume",
                 "thread/inject_items",
                 "turn/start",
+                // The abandoned thread's subscription is released before the fresh thread
+                // starts, so its warm claim cannot pin the shared app-server (#276).
+                "thread/unsubscribe",
                 "configRequirements/read",
                 "config/read",
                 "configRequirements/read",
                 "thread/start",
                 "turn/start",
               ]);
+              expect(
+                harness.requests.find(({ method }) => method === "thread/unsubscribe")?.params,
+              ).toEqual({ threadId: "thread-old" });
               await harness.notify({
                 method: "turn/completed",
                 params: {

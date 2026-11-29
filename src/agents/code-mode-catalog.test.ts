@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createCodeModeCatalogBindings } from "./code-mode-catalog.js";
-import type { CatalogSource } from "./tool-search-types.js";
+import type { CatalogSource } from "./tool-search-protocol.js";
 
 const entry = (id: string, source: CatalogSource = "openclaw") => ({
   id,

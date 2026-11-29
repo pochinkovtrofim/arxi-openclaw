@@ -1,11 +1,12 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { z } from "zod";
+import type { CodexStdioChild } from "./stdio-worker.js";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
   isDeadProcessState,
@@ -14,6 +15,10 @@ import {
   readCodexAppServerProcessCommand,
   readCodexAppServerProcessSnapshot,
 } from "./transport-process-snapshot.js";
+
+const loadPluginStateStoreRuntime = createLazyRuntimeModule(
+  () => import("openclaw/plugin-sdk/plugin-state-store-runtime"),
+);
 
 // Startup tolerates transient host load; signal containment retains its shorter budget.
 const PROCESS_REGISTRATION_INSPECTION_MS = 10_000;
@@ -37,18 +42,6 @@ const registrationSchema = z.object({ parent: processIdentity, child: childIdent
 type ProcessRegistration = z.infer<typeof registrationSchema>;
 const registrationCleanup = new WeakMap<object, Promise<void>>();
 const linuxStartIdentity = /^([a-f0-9-]{36}):\d+$/;
-type RegisteredTransportIdentity = Readonly<
-  Pick<ProcessRegistration["child"], "pid" | "startedAt">
->;
-const registeredTransportIdentities = new WeakMap<object, RegisteredTransportIdentity>();
-
-/** Registration-time direct transport identity, not descendant identity or current liveness. */
-export function getCodexAppServerRegisteredTransportIdentity(
-  child: object,
-): RegisteredTransportIdentity | undefined {
-  return registeredTransportIdentities.get(child);
-}
-
 // Source and dist copies must not stop or resume the same orphan concurrently.
 const processReaper = resolveGlobalSingleton(
   Symbol.for("openclaw.codexAppServerProcessReaper"),
@@ -68,8 +61,7 @@ function fingerprintProcessCommand(command: string): string {
 
 async function openProcessRegistrationStore() {
   const env = { ...process.env, OPENCLAW_STATE_DIR: resolveStateDir() };
-  const { createPluginStateKeyedStore } =
-    await import("openclaw/plugin-sdk/plugin-state-store-runtime");
+  const { createPluginStateKeyedStore } = await loadPluginStateStoreRuntime();
   return createPluginStateKeyedStore<ProcessRegistration>("codex", {
     namespace: "app-server-processes",
     maxEntries: 512,
@@ -95,7 +87,7 @@ async function sweepRegisteredCodexAppServerOrphans(
   const deadline = performance.now() + PROCESS_REGISTRATION_INSPECTION_MS;
   const currentLinuxBootId =
     process.platform === "linux" && entries.length > 0
-      ? readCodexAppServerLinuxBootId(deadline)
+      ? await readCodexAppServerLinuxBootId(deadline)
       : undefined;
   for (const entry of entries) {
     if (performance.now() >= deadline) {
@@ -190,7 +182,7 @@ export function createCodexAppServerProcessReaperService(): OpenClawPluginServic
 
 /** Reap previous owners before spawn; commit this child's identity before initialization. */
 export async function prepareCodexAppServerProcessRegistration(): Promise<
-  (child: ChildProcessWithoutNullStreams) => Promise<void>
+  (child: CodexStdioChild) => Promise<void>
 > {
   const store =
     process.platform === "win32" ? undefined : await reapRegisteredCodexAppServerOrphans();
@@ -250,9 +242,5 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
         "Cannot register the Codex child process: the child exited during registration. Retry.",
       );
     }
-    registeredTransportIdentities.set(
-      child,
-      Object.freeze({ pid: value.child.pid, startedAt: value.child.startedAt }),
-    );
   };
 }

@@ -1,6 +1,12 @@
 // Stores durable delivery queue entries through their connection-bound owner.
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import {
+  failedDeliveryQueueHealthAdmission,
+  isDeliveryQueueTombstonePruneDue,
+  nextDeliveryQueueTombstoneExpiryAdmission,
+  type FailedDeliveryQueueHealth,
+} from "./delivery-queue-cache.js";
 import type { DeliveryQueueReadMode } from "./delivery-queue-sqlite-bound.js";
 import {
   countPendingDeliveryQueueEntriesInDatabase,
@@ -18,6 +24,7 @@ import {
   type DeliveryQueueStateContext,
 } from "./delivery-queue-state-context.js";
 import { executeDeliveryQueueOperation } from "./delivery-queue-worker-store.js";
+import { peekSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 
 export type {
   DeliveryQueueCompletionRetention,
@@ -65,8 +72,16 @@ export function loadDeliveryQueueEntries(
 export async function countFailedDeliveryQueueEntries(
   stateDir?: string,
   context?: DeliveryQueueStateContext,
-): Promise<Array<{ queueName: string; count: number; oldestFailedAt?: number }>> {
-  return executeDeliveryQueueOperation(context, stateDir, {
+): Promise<FailedDeliveryQueueHealth> {
+  const captured = context ?? captureDeliveryQueueStateContext(stateDir);
+  const cached = peekSqliteDatabaseAdmissionForPath(
+    captured.workerContext.admission.databasePath,
+    failedDeliveryQueueHealthAdmission,
+  );
+  if (cached !== undefined) {
+    return cached;
+  }
+  return executeDeliveryQueueOperation(captured, undefined, {
     type: "deliveryQueue.countFailed",
     input: undefined,
   });
@@ -139,7 +154,15 @@ export async function pruneExpiredDeliveryQueueTombstones(
   stateDir?: string,
   context?: DeliveryQueueStateContext,
 ): Promise<void> {
-  await executeDeliveryQueueOperation(context, stateDir, {
+  const captured = context ?? captureDeliveryQueueStateContext(stateDir);
+  const expiry = peekSqliteDatabaseAdmissionForPath(
+    captured.workerContext.admission.databasePath,
+    nextDeliveryQueueTombstoneExpiryAdmission,
+  );
+  if (!isDeliveryQueueTombstonePruneDue(expiry, Date.now())) {
+    return;
+  }
+  await executeDeliveryQueueOperation(captured, undefined, {
     type: "deliveryQueue.pruneTombstones",
     input: undefined,
   });

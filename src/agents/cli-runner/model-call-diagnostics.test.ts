@@ -1,4 +1,3 @@
-// Verifies Claude CLI model diagnostics stay listener-gated and memory-bounded.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,6 +7,11 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPrivateData,
 } from "../../infra/diagnostic-events.js";
+import type {
+  DiagnosticModelCallCompletedEvent,
+  DiagnosticModelCallErrorEvent,
+  DiagnosticModelCallStartedEvent,
+} from "../../infra/diagnostic-model-call-types.js";
 import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
@@ -26,6 +30,19 @@ vi.mock("./cli-live-session-registry.js", async (importOriginal) => ({
   getCliLiveSessionStartReason: () => startReason.value,
 }));
 
+type ModelCallEvent =
+  | DiagnosticModelCallStartedEvent
+  | DiagnosticModelCallCompletedEvent
+  | DiagnosticModelCallErrorEvent;
+const isModelCallEvent = (event: DiagnosticEventPayload): event is ModelCallEvent =>
+  event.type.startsWith("model.call.");
+const isRequestCompleted = (
+  event: DiagnosticEventPayload,
+): event is DiagnosticModelCallCompletedEvent =>
+  event.type === "model.call.completed" && event.observationUnit === "request";
+const usageOf = (event: ModelCallEvent | undefined) =>
+  event?.type === "model.call.started" ? undefined : event?.usage;
+
 const CONTENT_LIMIT_BYTES = 128 * 1024;
 
 function createContext(): PreparedCliRunContext {
@@ -35,14 +52,7 @@ function createContext(): PreparedCliRunContext {
     normalizedModel: "claude-test",
     params: {
       config: {
-        diagnostics: {
-          enabled: true,
-          otel: {
-            enabled: true,
-            traces: true,
-            captureContent: true,
-          },
-        },
+        diagnostics: { enabled: true, otel: { enabled: true, traces: true, captureContent: true } },
       },
       runId: "claude-diagnostics-test",
       agentId: "claude-diagnostics-agent",
@@ -51,75 +61,75 @@ function createContext(): PreparedCliRunContext {
   } as PreparedCliRunContext;
 }
 
-function createOutputDiagnostics(captureOutputMessages: (messages: unknown) => void) {
+const createDiagnostics = (prompt = "hello", systemPrompt?: string) =>
+  createClaudeCliModelCallDiagnostics({
+    context: createContext(),
+    prompt,
+    systemPrompt,
+    transport: "stdio",
+  });
+
+async function captureModelContent(
+  observe: (
+    diagnostics: NonNullable<ReturnType<typeof createClaudeCliModelCallDiagnostics>>,
+  ) => void,
+  text = "final visible answer",
+  prompt = "hello",
+  systemPrompt?: string,
+) {
+  let completed: DiagnosticEventPrivateData | undefined;
   const stop = onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
     if (event.type === "model.call.completed") {
-      captureOutputMessages(privateData.modelContent?.outputMessages);
+      completed = privateData;
     }
   });
-  const diagnostics = expectDefined(
-    createClaudeCliModelCallDiagnostics({
-      context: createContext(),
-      prompt: "hello",
-      transport: "stdio",
-    }),
-    "Claude CLI diagnostics",
-  );
-  return { diagnostics, stop };
+  try {
+    const diagnostics = expectDefined(
+      createDiagnostics(prompt, systemPrompt),
+      "Claude CLI diagnostics",
+    );
+    diagnostics.emitStarted();
+    observe(diagnostics);
+    diagnostics.emitCompleted({ text });
+    await waitForDiagnosticEventsDrained();
+    return expectDefined(completed?.modelContent, "model content");
+  } finally {
+    stop();
+  }
 }
 
-describe("Claude CLI model-call diagnostics", () => {
-  beforeEach(() => {
-    resetDiagnosticEventsForTest();
-  });
+const thinkingBlocks = (length: number) =>
+  Array.from({ length }, (_, index) => ({
+    type: "thinking",
+    thinking: `reason-${index}`,
+  }));
 
-  afterEach(() => {
-    resetDiagnosticEventsForTest();
-  });
+describe("Claude CLI model-call diagnostics", () => {
+  beforeEach(resetDiagnosticEventsForTest);
+  afterEach(resetDiagnosticEventsForTest);
 
   it("does not create diagnostics without an active event listener", () => {
-    expect(
-      createClaudeCliModelCallDiagnostics({
-        context: createContext(),
-        prompt: "hello",
-        transport: "stdio",
-      }),
-    ).toBeUndefined();
+    expect(createDiagnostics()).toBeUndefined();
   });
 
   it("bounds large prompt and assistant content during a burst", async () => {
-    let completedPrivateData: DiagnosticEventPrivateData | undefined;
-    const stop = onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
-      if (event.type === "model.call.completed") {
-        completedPrivateData = privateData;
-      }
-    });
     const largeText = "€".repeat(256 * 1024);
-    const diagnostics = expectDefined(
-      createClaudeCliModelCallDiagnostics({
-        context: createContext(),
-        prompt: largeText,
-        systemPrompt: largeText,
-        transport: "stdio",
-      }),
-      "Claude CLI diagnostics",
+    const content = await captureModelContent(
+      (diagnostics) => {
+        for (let index = 0; index < 250; index += 1) {
+          diagnostics.observeAssistantMessage({
+            content: [{ type: "text", text: `${index}:${largeText}` }],
+          });
+        }
+      },
+      "done",
+      largeText,
+      largeText,
     );
-
-    diagnostics.emitStarted();
-    for (let index = 0; index < 250; index += 1) {
-      diagnostics.observeAssistantMessage({
-        content: [{ type: "text", text: `${index}:${largeText}` }],
-      });
-    }
-    diagnostics.emitCompleted({ text: "done" } as CliOutput);
-    await waitForDiagnosticEventsDrained();
-    stop();
-
-    const modelContent = expectDefined(completedPrivateData?.modelContent, "model content");
-    const inputJson = JSON.stringify(modelContent.inputMessages);
-    const outputJson = JSON.stringify(modelContent.outputMessages);
+    const inputJson = JSON.stringify(content.inputMessages);
+    const outputJson = JSON.stringify(content.outputMessages);
     expect(Buffer.byteLength(inputJson, "utf8")).toBeLessThanOrEqual(CONTENT_LIMIT_BYTES + 256);
-    expect(Buffer.byteLength(modelContent.systemPrompt ?? "", "utf8")).toBeLessThanOrEqual(
+    expect(Buffer.byteLength(content.systemPrompt ?? "", "utf8")).toBeLessThanOrEqual(
       CONTENT_LIMIT_BYTES,
     );
     expect(Buffer.byteLength(outputJson, "utf8")).toBeLessThanOrEqual(CONTENT_LIMIT_BYTES);
@@ -127,133 +137,105 @@ describe("Claude CLI model-call diagnostics", () => {
   });
 
   it("bounds serialized escaped content across many envelopes", async () => {
-    let outputMessages: unknown;
-    const { diagnostics, stop } = createOutputDiagnostics((messages) => {
-      outputMessages = messages;
-    });
-
-    diagnostics.emitStarted();
-    for (let index = 0; index < 199; index += 1) {
-      diagnostics.observeAssistantMessage({ content: `part-${index}:\u0000`.repeat(100) });
-    }
-    diagnostics.emitCompleted({ text: "done" } as CliOutput);
-    await waitForDiagnosticEventsDrained();
-    stop();
-
+    const { outputMessages } = await captureModelContent((diagnostics) => {
+      for (let index = 0; index < 199; index += 1) {
+        diagnostics.observeAssistantMessage({ content: `part-${index}:\u0000`.repeat(100) });
+      }
+    }, "done");
     expect(Buffer.byteLength(JSON.stringify(outputMessages), "utf8")).toBeLessThanOrEqual(
       CONTENT_LIMIT_BYTES,
     );
   });
 
   it("keeps fallback response text when prior non-text envelopes fill the limit", async () => {
-    let outputMessages: unknown;
-    const { diagnostics, stop } = createOutputDiagnostics((messages) => {
-      outputMessages = messages;
+    const { outputMessages } = await captureModelContent((diagnostics) => {
+      for (const block of thinkingBlocks(200)) {
+        diagnostics.observeAssistantMessage({ content: [block] });
+      }
     });
-
-    diagnostics.emitStarted();
-    for (let index = 0; index < 200; index += 1) {
-      diagnostics.observeAssistantMessage({
-        content: [{ type: "thinking", thinking: `reason-${index}` }],
-      });
-    }
-    diagnostics.emitCompleted({ text: "final visible answer" } as CliOutput);
-    await waitForDiagnosticEventsDrained();
-    stop();
-
     expect(outputMessages).toHaveLength(200);
     expect(JSON.stringify(outputMessages)).toContain("final visible answer");
     expect(JSON.stringify(outputMessages)).toContain("...(truncated)");
   });
 
   it("keeps fallback response text when non-text content fills the byte budget", async () => {
-    let outputMessages: unknown;
-    const { diagnostics, stop } = createOutputDiagnostics((messages) => {
-      outputMessages = messages;
+    const { outputMessages } = await captureModelContent((diagnostics) => {
+      diagnostics.observeAssistantMessage({
+        content: [{ type: "thinking", thinking: "€".repeat(256 * 1024) }],
+      });
     });
-
-    diagnostics.emitStarted();
-    diagnostics.observeAssistantMessage({
-      content: [{ type: "thinking", thinking: "€".repeat(256 * 1024) }],
-    });
-    diagnostics.emitCompleted({ text: "final visible answer" } as CliOutput);
-    await waitForDiagnosticEventsDrained();
-    stop();
-
     const outputJson = JSON.stringify(outputMessages);
     expect(outputJson).toContain("final visible answer");
     expect(outputJson).toContain("...(truncated)");
     expect(Buffer.byteLength(outputJson, "utf8")).toBeLessThanOrEqual(CONTENT_LIMIT_BYTES + 512);
   });
 
-  it("keeps the fallback reserve after empty text content", async () => {
-    let outputMessages: unknown;
-    const { diagnostics, stop } = createOutputDiagnostics((messages) => {
-      outputMessages = messages;
-    });
+  it.each([{ content: "" }, { content: [{ type: "text", text: "" }] }])(
+    "keeps the fallback reserve after empty text content (%j)",
+    async ({ content }) => {
+      const { outputMessages } = await captureModelContent((diagnostics) => {
+        diagnostics.observeAssistantMessage({ content });
+        diagnostics.observeAssistantMessage({ content: thinkingBlocks(200) });
+      });
+      const outputJson = JSON.stringify(outputMessages);
+      expect(outputJson).toContain("final visible answer");
+      expect(outputJson).toContain("...(truncated)");
+    },
+  );
 
-    diagnostics.emitStarted();
-    diagnostics.observeAssistantMessage({ content: "" });
-    diagnostics.observeAssistantMessage({
-      content: Array.from({ length: 200 }, (_, index) => ({
-        type: "thinking",
-        thinking: `reason-${index}`,
-      })),
-    });
-    diagnostics.emitCompleted({ text: "final visible answer" } as CliOutput);
-    await waitForDiagnosticEventsDrained();
-    stop();
-
-    const outputJson = JSON.stringify(outputMessages);
-    expect(outputJson).toContain("final visible answer");
-    expect(outputJson).toContain("...(truncated)");
-  });
+  it.each(["tool_use", "server_tool_use", "mcp_tool_use"])(
+    "captures visible assistant content without opaque %s fields",
+    async (toolType) => {
+      const { outputMessages } = await captureModelContent((diagnostics) => {
+        diagnostics.observeAssistantMessage({
+          content: [
+            { type: "text", text: "Visible reply" },
+            { type: "thinking", thinking: "Visible reasoning", signature: "opaque-signature" },
+            { type: toolType, name: "lookup", id: "call-1", input: { hidden: "tool arguments" } },
+            { type: "text", text: 42 },
+            null,
+          ],
+          stop_reason: "tool_use",
+        });
+      }, "Visible reply");
+      expect(outputMessages).toEqual([
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Visible reply" },
+            { type: "thinking", thinking: "Visible reasoning" },
+            { type: "tool_call", name: "lookup", id: "call-1" },
+          ],
+          stopReason: "tool_use",
+        },
+      ]);
+    },
+  );
 
   it("bounds text probing after the capture budget is exhausted", async () => {
-    let outputMessages: unknown;
-    const { diagnostics, stop } = createOutputDiagnostics((messages) => {
-      outputMessages = messages;
+    const { outputMessages } = await captureModelContent((diagnostics) => {
+      diagnostics.observeAssistantMessage({ content: thinkingBlocks(198) });
+      diagnostics.observeAssistantMessage({
+        content: [
+          ...Array.from({ length: 10_000 }, () => ({ type: "thinking", thinking: "later" })),
+          { type: "text", text: "outside-probe-window" },
+        ],
+      });
     });
-
-    diagnostics.emitStarted();
-    diagnostics.observeAssistantMessage({
-      content: Array.from({ length: 198 }, (_, index) => ({
-        type: "thinking",
-        thinking: `reason-${index}`,
-      })),
-    });
-    diagnostics.observeAssistantMessage({
-      content: [
-        ...Array.from({ length: 10_000 }, () => ({ type: "thinking", thinking: "later" })),
-        { type: "text", text: "outside-probe-window" },
-      ],
-    });
-    diagnostics.emitCompleted({ text: "final visible answer" } as CliOutput);
-    await waitForDiagnosticEventsDrained();
-    stop();
-
     const outputJson = JSON.stringify(outputMessages);
     expect(outputJson).toContain("final visible answer");
     expect(outputJson).not.toContain("outside-probe-window");
   });
 
   it("counts the truncation marker within the output item limit", async () => {
-    let outputMessages: unknown;
-    const { diagnostics, stop } = createOutputDiagnostics((messages) => {
-      outputMessages = messages;
-    });
-
-    diagnostics.emitStarted();
-    diagnostics.observeAssistantMessage({
-      content: Array.from({ length: 201 }, (_, index) => ({
-        type: "text",
-        text: `part-${index}`,
-      })),
-    });
-    diagnostics.emitCompleted({ text: "done" } as CliOutput);
-    await waitForDiagnosticEventsDrained();
-    stop();
-
+    const { outputMessages } = await captureModelContent((diagnostics) => {
+      diagnostics.observeAssistantMessage({
+        content: Array.from({ length: 201 }, (_, index) => ({
+          type: "text",
+          text: `part-${index}`,
+        })),
+      });
+    }, "done");
     const messages = outputMessages as Array<{ content?: unknown[] }>;
     const itemCount = messages.reduce((sum, message) => sum + (message.content?.length ?? 0), 0);
     expect(itemCount).toBe(200);
@@ -330,7 +312,8 @@ describe("Claude CLI model-call diagnostics", () => {
       await waitForDiagnosticEventsDrained();
 
       const modelEvents = events.filter(
-        (event) => event.type === "model.call.started" || event.type === "model.call.completed",
+        (event): event is DiagnosticModelCallStartedEvent | DiagnosticModelCallCompletedEvent =>
+          event.type === "model.call.started" || event.type === "model.call.completed",
       );
       const turn = modelEvents.filter((event) => event.observationUnit === "turn");
       const steps = modelEvents.filter((event) => event.observationUnit === "request");
@@ -380,8 +363,8 @@ describe("Claude CLI model-call diagnostics", () => {
         usage: { input: 30, output: 5, cacheRead: 110, total: 145 },
       });
       const sum = (key: "input" | "output" | "cacheRead" | "total") =>
-        (done1?.usage?.[key] ?? 0) + (done2?.usage?.[key] ?? 0);
-      expect(turn[1]?.usage).toEqual({ input: 40, output: 25, cacheRead: 210, total: 275 });
+        (usageOf(done1)?.[key] ?? 0) + (usageOf(done2)?.[key] ?? 0);
+      expect(usageOf(turn[1])).toEqual({ input: 40, output: 25, cacheRead: 210, total: 275 });
       expect(sum("input")).toBe(40);
       expect(sum("output")).toBe(25);
       expect(sum("cacheRead")).toBe(210);
@@ -451,9 +434,7 @@ describe("Claude CLI model-call diagnostics", () => {
       diagnostics.observeStep({ kind: "message_stop" });
       diagnostics.emitCompleted({ text: "x" } as CliOutput);
       await waitForDiagnosticEventsDrained();
-      const done = events.filter(
-        (event) => event.type === "model.call.completed" && event.observationUnit === "request",
-      );
+      const done = events.filter(isRequestCompleted);
       expect(done.map((event) => event.usage)).toEqual([
         { input: 2, output: 40, cacheRead: 0, cacheWrite: 158_721, total: 158_763 },
         { input: 2, output: 7, cacheRead: 0, cacheWrite: 158_721, total: 158_730 },
@@ -489,7 +470,7 @@ describe("Claude CLI model-call diagnostics", () => {
       failed.diagnostics.emitError(new Error("again"));
       await waitForDiagnosticEventsDrained();
       const failedTypes = failed.events
-        .filter((event) => event.type.startsWith("model.call."))
+        .filter(isModelCallEvent)
         .map((event) => `${event.observationUnit}:${event.type}`);
       expect(failedTypes).toEqual([
         "turn:model.call.started",
@@ -507,7 +488,7 @@ describe("Claude CLI model-call diagnostics", () => {
       await waitForDiagnosticEventsDrained();
       expect(
         completed.events
-          .filter((event) => event.type.startsWith("model.call."))
+          .filter(isModelCallEvent)
           .map((event) => `${event.observationUnit}:${event.type}`),
       ).toEqual([
         "turn:model.call.started",

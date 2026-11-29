@@ -1,15 +1,18 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { handleMcpJsonRpc } from "./mcp-http.handlers.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
 
-function tool(name: string): AnyAgentTool & { execute: ReturnType<typeof vi.fn> } {
+function tool(name: string): AnyAgentTool & { execute: Mock<AnyAgentTool["execute"]> } {
   return {
     name,
     label: name,
     description: `${name} tool`,
     parameters: { type: "object", properties: {} } as never,
-    execute: vi.fn(async () => ({ content: [{ type: "text", text: `${name} ran` }], details: {} })),
+    execute: vi.fn<AnyAgentTool["execute"]>(async () => ({
+      content: [{ type: "text", text: `${name} ran` }],
+      details: {},
+    })),
   };
 }
 

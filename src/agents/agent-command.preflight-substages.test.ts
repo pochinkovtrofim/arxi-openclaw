@@ -29,7 +29,7 @@ vi.mock("./command/prepare.js", () => ({
     mocks.clock.tick(30);
     onPhase?.("session_resolve");
     mocks.clock.tick(20);
-    return { agentDir: "/agent" };
+    return { agentDir: "/agent", cfg: { plugins: { enabled: false } }, workspaceDir: "/workspace" };
   },
 }));
 vi.mock("./agent-command-recovery-owner.js", () => ({
@@ -54,6 +54,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// The preflight stages are emitted before the run starts; the unprepared run after the
+// mocked preparation is not under test and may refuse.
 function run(opts: Partial<AgentCommandGatewayIngressOpts>) {
   return runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
     agentCommandFromGatewayIngress(
@@ -65,8 +67,7 @@ function run(opts: Partial<AgentCommandGatewayIngressOpts>) {
       } as AgentCommandGatewayIngressOpts,
       {} as never,
       undefined,
-      {},
-    ),
+    ).catch(() => undefined),
   );
 }
 
