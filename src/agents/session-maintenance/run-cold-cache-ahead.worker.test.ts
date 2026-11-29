@@ -41,9 +41,22 @@ vi.mock("../command/runtime-loaders.js", () => ({
 const MINUTE = 60_000;
 // The early run starts three minutes before the 1 h prompt cache expires.
 const AHEAD_MS = 57 * MINUTE;
+// Claude Code day memory arms earlier when the Owner's VM may sleep for the night
+// (00:00-08:00 local). These are daytime cases: an Owner zone where it is noon now.
+const daytimeZone = (() => {
+  const hour = new Date(Date.now() + 30 * MINUTE).getUTCHours();
+  let offset = 12 - hour;
+  if (offset < -12) {
+    offset += 24;
+  } else if (offset > 14) {
+    offset -= 24;
+  }
+  return offset === 0 ? "UTC" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`;
+})();
 const cfg: OpenClawConfig = {
   agents: {
     defaults: {
+      userTimezone: daytimeZone,
       model: { primary: "anthropic/claude-opus-5-5" },
       models: { "anthropic/claude-opus-5-5": { params: { cacheRetention: "long" } } },
     },
