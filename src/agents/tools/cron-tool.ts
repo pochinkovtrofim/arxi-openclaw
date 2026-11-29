@@ -238,6 +238,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             agentId: opts.agentId,
           })
         : undefined;
+      const creatorExecToolTarget = resolveCronCreatorExecToolTarget(opts?.creatorToolAllowlist);
       const callerIdentity =
         callerAgentId && opts?.agentSessionKey?.trim()
           ? {
@@ -247,6 +248,14 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               ...(assertCurrentRun ? { receiptAuthority: assertCurrentRun } : {}),
               ...(readCronSelfRemoveOnlyJobId(opts)
                 ? { cronSelfManagementJobId: readCronSelfRemoveOnlyJobId(opts) }
+                : {}),
+              // The saved execution class survives an edit only when the gateway sees the capture.
+              ...(opts?.creatorToolAllowlistCaptureRef?.value?.version === 1 &&
+              opts.creatorToolAllowlistCaptureRef.value.source === "final-executable-surface"
+                ? {
+                    cronToolsAllowCapture: "final-executable-surface" as const,
+                    ...(creatorExecToolTarget ? { cronExecToolTarget: creatorExecToolTarget } : {}),
+                  }
                 : {}),
             }
           : undefined;
