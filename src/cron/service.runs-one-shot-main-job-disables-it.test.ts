@@ -146,10 +146,9 @@ it.each([
   },
 );
 
-it.each([
-  ["legacy session", { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" }],
-  ["owner session", { owner: { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" } }],
-] as const)(
+// An owned job without the opt-out gets a repair turn instead of this notice
+// (service.failure-repair.test.ts).
+it.each([["legacy session", { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" }]] as const)(
   "notifies the %s after refusing a main-session event without enqueuing a replay",
   async (_name, origin) => {
     await using f = await fixture({
