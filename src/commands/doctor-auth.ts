@@ -28,6 +28,7 @@ import {
 } from "../agents/auth-profiles/path-resolve.js";
 import { resolveAuthStorePathForDisplay } from "../agents/auth-profiles/paths.js";
 import { withAuthProfileReaderCleanup } from "../agents/auth-profiles/reader-cleanup.js";
+import { resolveRuntimeAuthLeaseDir } from "../agents/auth-profiles/shared-main-dir.js";
 import { prepareAgentAuthProfileRowsRead } from "../agents/auth-profiles/sqlite-read.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { buildProviderAuthRecoveryHint } from "../agents/provider-auth-recovery-hint.js";
@@ -108,7 +109,11 @@ export async function collectCopilotAmbientTokenFindings(
 export async function collectSharedAuthStoreFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly HealthFinding[]> {
-  if ((await prepareSharedAuthStoreOwnership(env)).location !== "legacy-main") {
+  // A Ro credential lease is never relocated, so there is nothing to surface.
+  if (
+    resolveRuntimeAuthLeaseDir(env) ||
+    (await prepareSharedAuthStoreOwnership(env)).location !== "legacy-main"
+  ) {
     return [];
   }
   const databasePath = resolveSharedAuthStorePath(env);

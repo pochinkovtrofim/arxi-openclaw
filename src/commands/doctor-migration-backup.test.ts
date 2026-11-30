@@ -211,6 +211,49 @@ describe("Doctor full migration backups", () => {
     },
   );
 
+  it("keeps a Ro credential lease out of the group, so a repair after the next boot still runs", async () => {
+    // The host re-imports the lease on each boot's own filesystem: a backup beside it would
+    // vanish at reboot while the durable members stay, and Doctor would refuse forever.
+    const leaseDir = tempDirs.make("openclaw-runtime-auth-");
+    const lease = path.join(leaseDir, "openclaw-agent.sqlite");
+    seedDatabase(lease, "lease before migration");
+    const env = { ...fixture.env, ARXI_AUTH_SCHEMA_MIGRATION_DIR: leaseDir };
+    const inventory = [fixture.agent, lease];
+    const repair = () =>
+      capture({ env, pendingDatabasePaths: inventory, databasePaths: inventory });
+
+    await repair();
+    expect(listBackups(lease)).toEqual([]);
+    const durable = [fixture.shared, fixture.agent].flatMap(listBackups);
+    expect(durable).toHaveLength(2);
+
+    // Next boot: a fresh lease at the same path, the durable group still on disk.
+    fs.rmSync(leaseDir, { recursive: true, force: true });
+    seedDatabase(lease, "lease after reboot");
+    await repair();
+    expect(listBackups(lease)).toEqual([]);
+    expect([fixture.shared, fixture.agent].flatMap(listBackups)).toEqual(durable);
+  });
+
+  it("repairs an Owner whose earlier group named the lease after the lease's backup vanished", async () => {
+    const leaseDir = tempDirs.make("openclaw-runtime-auth-");
+    const lease = path.join(leaseDir, "openclaw-agent.sqlite");
+    seedDatabase(lease, "lease before migration");
+    const inventory = [fixture.agent, lease];
+    // A runtime before this fix captured the lease into the group.
+    await capture({ env: fixture.env, pendingDatabasePaths: inventory, databasePaths: inventory });
+    expect(listBackups(lease)).toHaveLength(1);
+    fs.rmSync(leaseDir, { recursive: true, force: true });
+    seedDatabase(lease, "lease after reboot");
+    const env = { ...fixture.env, ARXI_AUTH_SCHEMA_MIGRATION_DIR: leaseDir };
+
+    await capture({ env, pendingDatabasePaths: inventory, databasePaths: inventory });
+    expect(listBackups(lease)).toEqual([]);
+    // The durable members got a fresh group; the old one stays for cleanup.
+    expect(listBackups(fixture.shared)).toHaveLength(2);
+    expect(listBackups(fixture.agent)).toHaveLength(2);
+  });
+
   it("starts a new coherent group for a replaced database without removing older backups", async () => {
     await backup();
     const originalSharedBackup = listBackups(fixture.shared)[0]!;
