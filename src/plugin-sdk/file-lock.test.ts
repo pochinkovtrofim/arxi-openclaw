@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { threadId } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -146,37 +147,58 @@ describe("acquireFileLock", () => {
     }
   });
 
-  it.runIf(process.platform === "linux")(
-    "reclaims a definite-only sidecar left by an earlier incarnation of this process",
-    async () => {
-      // A restored VM snapshot resumes the same pid and start time as the
-      // Gateway that left this sidecar behind when the VM was killed.
-      const filePath = path.join(tempDir, "openclaw.sqlite.cron-authority");
-      const lockPath = `${filePath}.lock`;
-      const starttime = getFileLockProcessStartTime(process.pid);
-      expect(starttime).not.toBeNull();
-      await fs.writeFile(
-        lockPath,
-        JSON.stringify({ pid: process.pid, createdAt: "2000-01-01T00:00:00Z", starttime }),
-      );
-      const options = {
-        retries: { retries: 0, factor: 1, minTimeout: 1, maxTimeout: 1 },
-        stale: 0,
-        staleRecovery: "remove-if-definitely-stale",
-      } as const;
+  // A restored VM snapshot resumes the same pid and start time as the Gateway
+  // that left the sidecar behind when the VM was killed. Every policy but
+  // fail-closed must recover it (oauth-profile-lock.test.ts has the production
+  // case: an OAuth refresh lock).
+  describe.runIf(process.platform === "linux")("a sidecar left by an earlier incarnation of this process", () => {
+    const earlierIncarnation = (extra: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        pid: process.pid,
+        createdAt: "2000-01-01T00:00:00Z",
+        starttime: getFileLockProcessStartTime(process.pid),
+        ...extra,
+      });
 
-      const held = await acquireFileLock(filePath, options);
+    it.each([
+      ["definite-only", { ...staleOptions, stale: 0, staleRecovery: "remove-if-definitely-stale" }],
+      ["default", { ...ownerOptions }],
+      ["remove-if-unchanged", { ...ownerOptions, staleRecovery: "remove-if-unchanged" }],
+    ] as const)("is reclaimed by a %s lock", async (_policy, options) => {
+      expect(getFileLockProcessStartTime(process.pid)).not.toBeNull();
+      await fs.writeFile(lockPath, earlierIncarnation());
+
+      const held = await acquire(options);
       const reclaimed = JSON.parse(await fs.readFile(lockPath, "utf8"));
       expect(reclaimed.createdAt).not.toBe("2000-01-01T00:00:00Z");
+      expect(reclaimed.threadId).toBe(threadId);
 
       // The same process holding it for real still excludes a second holder.
-      await expect(acquireFileLock(filePath, options)).rejects.toMatchObject({
-        code: FILE_LOCK_TIMEOUT_ERROR_CODE,
-      });
+      await timesOut(acquire(options));
       expect(JSON.parse(await fs.readFile(lockPath, "utf8"))).toEqual(reclaimed);
       await held.release();
-    },
-  );
+    });
+
+    it("stays held when it names another thread of this process", async () => {
+      // Each worker thread has its own lock manager, so this thread cannot tell
+      // whether that thread still holds it.
+      const bytes = earlierIncarnation({ threadId: threadId + 1 });
+      await fs.writeFile(lockPath, bytes);
+
+      await timesOut(acquire(ownerOptions));
+      expect(await fs.readFile(lockPath, "utf8")).toBe(bytes);
+    });
+
+    it("stays held under a fail-closed policy", async () => {
+      const bytes = earlierIncarnation();
+      await fs.writeFile(lockPath, bytes);
+
+      await expect(acquire({ ...ownerOptions, staleRecovery: "fail-closed" })).rejects.toMatchObject({
+        code: expect.stringMatching(/^file_lock_(stale|timeout)$/),
+      });
+      expect(await fs.readFile(lockPath, "utf8")).toBe(bytes);
+    });
+  });
 
   it("does not unlink an ownerless sidecar while its creator still holds it", async () => {
     const owner = await fs.open(lockPath, "wx");
