@@ -141,3 +141,31 @@ it("refuses a lease beyond the active cap instead of queueing on the entry", asy
   expect(created.close).toHaveBeenCalledOnce();
   expect(new PinnedDispatcherPool().envProxyTunnels).toBe(false);
 });
+
+it("retires every entry for fresh connections while an active lease keeps its own", async () => {
+  const pool = new PinnedDispatcherPool();
+  const idle = closableDispatcher();
+  const streaming = closableDispatcher();
+  const replacement = closableDispatcher();
+  const idleLease = pool.acquire({ key: "origin-a/pin-a", createDispatcher: () => idle.dispatcher });
+  await idleLease?.release();
+  const streamingLease = pool.acquire({
+    key: "origin-b/pin-b",
+    createDispatcher: () => streaming.dispatcher,
+  });
+
+  pool.retireAll();
+
+  expect(idle.close).toHaveBeenCalledOnce();
+  expect(streaming.close).not.toHaveBeenCalled();
+  const fresh = pool.acquire({
+    key: "origin-a/pin-a",
+    createDispatcher: () => replacement.dispatcher,
+  });
+  expect(fresh?.dispatcher).toBe(replacement.dispatcher);
+  expect(fresh?.reused).toBe(false);
+  await streamingLease?.release();
+  expect(streaming.close).toHaveBeenCalledOnce();
+  await fresh?.release();
+  await pool.closeAll();
+});

@@ -27,6 +27,11 @@ function getProviderTransportDispatcherPool(): PinnedDispatcherPool {
   return activePool;
 }
 
+/** Sends later provider requests over new connections; in-flight requests finish on theirs. */
+export function retireProviderTransportConnections(): void {
+  activePool?.retireAll();
+}
+
 /** Closes the current generation while allowing an in-process Gateway restart to create another. */
 export async function closeProviderTransportDispatcherPool(): Promise<void> {
   const pool = activePool;
