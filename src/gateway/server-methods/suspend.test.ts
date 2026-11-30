@@ -14,6 +14,15 @@ const agentDatabases = vi.hoisted(() => ({
   suspendMemory: vi.fn(),
 }));
 const runtimeConfig = vi.hoisted(() => ({ agents: {} }));
+const connections = vi.hoisted(() => ({ retireProvider: vi.fn(), renewGlobal: vi.fn() }));
+
+vi.mock("../../agents/provider-transport-dispatcher-pool.js", () => ({
+  retireProviderTransportConnections: connections.retireProvider,
+}));
+
+vi.mock("../../infra/net/undici-global-dispatcher.js", () => ({
+  renewGlobalUndiciDispatcherConnections: connections.renewGlobal,
+}));
 
 vi.mock("../../infra/gateway-suspend-coordinator.js", () => ({
   prepareGatewaySuspend: coordinator.prepare,
@@ -275,5 +284,54 @@ describe("gateway suspend handlers", () => {
     await vi.waitFor(() => expect(resumeMemory).toHaveBeenCalledWith({ cfg: runtimeConfig }));
     options.resumeScheduling();
     expect(resumeMemory).toHaveBeenCalledOnce();
+  });
+
+  it("renews pooled HTTP connections before due runs after a ready suspension", async () => {
+    coordinator.prepare.mockReturnValueOnce({ status: "busy", reason: "active-work" });
+    await invoke("gateway.suspend.prepare", { requestId: "request-connections" });
+    const options = coordinator.prepare.mock.calls[0]?.[0];
+    // Drop a renewal left by an earlier ready suspension in this module.
+    options.resumeScheduling();
+    connections.retireProvider.mockClear();
+    connections.renewGlobal.mockClear();
+
+    // A suspension that never became ready froze nothing: its sockets stay.
+    options.resumeScheduling();
+    expect(connections.retireProvider).not.toHaveBeenCalled();
+    expect(connections.renewGlobal).not.toHaveBeenCalled();
+
+    coordinator.status.mockReturnValue({ status: "ready", suspensionId: "s", expiresAtMs: 1 });
+    agentDatabases.suspendMemory.mockResolvedValue({ resume: vi.fn(), errors: [] });
+    agentDatabases.closeIdleExecutions.mockResolvedValue({ closed: 0, busy: 0 });
+    agentDatabases.closeIdle.mockReturnValue({ closed: 0, borrowed: 0, transaction: 0, failed: 0 });
+    await invoke("gateway.suspend.status", { suspensionId: "s" });
+    expect(connections.retireProvider).not.toHaveBeenCalled();
+
+    const order: string[] = [];
+    connections.retireProvider.mockImplementation(() => order.push("provider"));
+    connections.renewGlobal.mockImplementation(() => order.push("global"));
+    const cron = {
+      pauseScheduling: vi.fn(),
+      resumeScheduling: vi.fn(() => order.push("cron")),
+    };
+    coordinator.prepare.mockReturnValueOnce({ status: "busy", reason: "active-work" });
+    const respond = vi.fn();
+    const prepare = expectDefined(suspendHandlers["gateway.suspend.prepare"], "prepare handler");
+    await prepare({
+      params: { requestId: "request-connections" },
+      respond,
+      context: {
+        cron,
+        logGateway: { warn: vi.fn(), info: vi.fn() },
+        getRuntimeConfig: () => runtimeConfig,
+      },
+    } as unknown as Parameters<typeof prepare>[0]);
+    coordinator.prepare.mock.calls.at(-1)?.[0].resumeScheduling();
+    expect(order).toEqual(["provider", "global", "cron"]);
+
+    // One renewal per ready suspension.
+    coordinator.prepare.mock.calls.at(-1)?.[0].resumeScheduling();
+    expect(connections.retireProvider).toHaveBeenCalledOnce();
+    coordinator.status.mockReset();
   });
 });

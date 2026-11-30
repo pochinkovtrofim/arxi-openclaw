@@ -335,6 +335,55 @@ describe("ensureGlobalUndiciEnvProxyDispatcher", () => {
   });
 });
 
+describe("renewGlobalUndiciDispatcherConnections", () => {
+  it("moves later fetches to an identically tuned Agent and closes the old one", async () => {
+    getDefaultAutoSelectFamily.mockReturnValue(false);
+    api.ensureGlobalUndiciDispatcherStreamTimeouts({ timeoutMs: 1_900_000 });
+    const pooled = getCurrentDispatcher() as { options?: Record<string, unknown> };
+    const close = vi.fn();
+    Object.assign(pooled, { close });
+
+    api.renewGlobalUndiciDispatcherConnections();
+
+    const renewed = getCurrentDispatcher() as { options?: Record<string, unknown> };
+    expect(renewed).toBeInstanceOf(Agent);
+    expect(renewed).not.toBe(pooled);
+    expect(renewed.options).toEqual(pooled.options);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  });
+
+  it("moves the env proxy dispatcher Ro's Gateway runs with to a fresh one", async () => {
+    vi.mocked(resolveEnvHttpProxyAgentOptions).mockReturnValue(DEFAULT_PROXY_OPTIONS);
+    api.ensureGlobalUndiciEnvProxyDispatcher();
+    api.ensureGlobalUndiciDispatcherStreamTimeouts({ timeoutMs: 1_900_000 });
+    const pooled = getCurrentDispatcher() as { options?: Record<string, unknown> };
+    const close = vi.fn();
+    Object.assign(pooled, { close });
+
+    api.renewGlobalUndiciDispatcherConnections();
+
+    const renewed = getCurrentDispatcher() as { options?: Record<string, unknown> };
+    expect(renewed).toBeInstanceOf(EnvHttpProxyAgent);
+    expect(renewed).not.toBe(pooled);
+    expect(renewed.options).toEqual(pooled.options);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    // The proxy bootstrap still counts as applied: no second replacement.
+    setGlobalDispatcher.mockClear();
+    api.ensureGlobalUndiciEnvProxyDispatcher();
+    expect(setGlobalDispatcher).not.toHaveBeenCalled();
+  });
+
+  it("leaves a Proxyline managed dispatcher to own its connections", () => {
+    const dispatcher = installProxyDispatcher(new ManagedDispatcher());
+
+    api.renewGlobalUndiciDispatcherConnections();
+
+    expect(setGlobalDispatcher).not.toHaveBeenCalled();
+    expect(getCurrentDispatcher()).toBe(dispatcher);
+    expect((dispatcher as InstanceType<typeof ManagedDispatcher>).closed).toBe(false);
+  });
+});
+
 describe("forceResetGlobalDispatcher", () => {
   it("does not import undici when proxy env is cleared", () => {
     setCurrentDispatcher(new EnvHttpProxyAgent());

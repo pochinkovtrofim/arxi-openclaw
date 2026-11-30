@@ -119,6 +119,16 @@ export class PinnedDispatcherPool {
     return this.createLease(entry, false);
   }
 
+  /**
+   * Moves every new request to fresh connections, for when the peer behind
+   * pooled idle sockets may have been replaced. Active leases keep their transport.
+   */
+  retireAll(): void {
+    for (const entry of this.entries.values()) {
+      this.retireEntry(entry);
+    }
+  }
+
   async closeAll(): Promise<void> {
     this.closed = true;
     const entries = [...this.entries.values()];

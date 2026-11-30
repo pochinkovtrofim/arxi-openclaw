@@ -7,6 +7,7 @@ import {
   validateGatewaySuspendStatusParams,
   validateGatewaySuspendHandoffParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { retireProviderTransportConnections } from "../../agents/provider-transport-dispatcher-pool.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronSuspendWakeSnapshot } from "../../cron/service-contract.js";
 import { inspectPendingDeliveryQueueDeferrals } from "../../infra/delivery-queue-sqlite.js";
@@ -16,6 +17,7 @@ import {
   prepareGatewaySuspend,
   resumeGatewaySuspend,
 } from "../../infra/gateway-suspend-coordinator.js";
+import { renewGlobalUndiciDispatcherConnections } from "../../infra/net/undici-global-dispatcher.js";
 import { getNextDeferredOutboundDeliveryAtMs } from "../../infra/outbound/delivery-queue-deferred-wake.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../../infra/outbound/delivery-queue-namespaces.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -114,6 +116,28 @@ function resumeMemoryAfterSuspension(context: GatewayRequestContext): void {
     });
 }
 
+// A ready suspension may freeze this process while its host replaces the
+// services behind pooled sockets: Ro's host restarts the egress behind every
+// guest connection on each wake. A socket pooled before then may be dead after,
+// and the first scheduled run would spend its one MCP connect on it.
+let connectionsMayBeStale = false;
+
+function renewConnectionsAfterSuspension(context: GatewayRequestContext): void {
+  if (!connectionsMayBeStale) {
+    return;
+  }
+  connectionsMayBeStale = false;
+  try {
+    retireProviderTransportConnections();
+    renewGlobalUndiciDispatcherConnections();
+    suspendLog.info("pooled HTTP connections renewed after suspension");
+  } catch (error) {
+    context.logGateway.warn(
+      `pooled HTTP connection renewal after suspension failed: ${String(error)}`,
+    );
+  }
+}
+
 /**
  * A ready suspension may end in VM eviction without exit hooks. Closing idle
  * agent databases first leaves clean-close receipts, so the next process skips
@@ -204,6 +228,8 @@ export const suspendHandlers: GatewayRequestHandlers = {
       ...(params.drain === true ? { drain: true } : {}),
       pauseScheduling: () => context.cron.pauseScheduling(),
       resumeScheduling: () => {
+        // Before scheduling resumes, so due runs connect afresh.
+        renewConnectionsAfterSuspension(context);
         context.cron.resumeScheduling();
         resumeMemoryAfterSuspension(context);
       },
@@ -212,6 +238,9 @@ export const suspendHandlers: GatewayRequestHandlers = {
         combineGatewaySuspendWakeSnapshot(context.cron.getSuspendWakeSnapshot()),
       warn: (message) => context.logGateway.warn(message),
     });
+    if (result.status === "ready") {
+      connectionsMayBeStale = true;
+    }
     if (result.status === "ready" && params.requireEmptyOutbound === true) {
       let outboundEmpty: boolean;
       try {
@@ -249,6 +278,7 @@ export const suspendHandlers: GatewayRequestHandlers = {
     // Polling reports custody; only the handoff owner decides whether it can stop.
     let result = getGatewaySuspendStatus(suspensionId, params.includeLifecycle === true);
     if (result.status === "ready") {
+      connectionsMayBeStale = true;
       await closeIdleAgentDatabasesForSuspend(context);
       // Lease expiry, replacement, and new writes can race the awaited close.
       result = getGatewaySuspendStatus(suspensionId, params.includeLifecycle === true);

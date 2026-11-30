@@ -6,7 +6,10 @@ import {
   type EnvHttpProxyAgentProxyOptions,
 } from "./proxy-env.js";
 import { resolveActiveManagedProxyTlsOptions } from "./proxy/managed-proxy-undici.js";
-import { setGlobalUndiciStreamTimeoutMs } from "./undici-dispatcher-options.js";
+import {
+  globalUndiciStreamTimeoutMs,
+  setGlobalUndiciStreamTimeoutMs,
+} from "./undici-dispatcher-options.js";
 import {
   createUndiciAutoSelectFamilyConnectOptions,
   resolveUndiciAutoSelectFamily,
@@ -245,6 +248,32 @@ export function ensureGlobalUndiciDispatcherStreamTimeouts(opts?: { timeoutMs?: 
     lastAppliedTimeoutKey = nextKey;
   } catch {
     // Best-effort hardening only.
+  }
+}
+
+/**
+ * Moves later root fetches to an identically configured Agent or EnvHttpProxyAgent
+ * with no pooled sockets. The replaced dispatcher closes once its in-flight
+ * requests end. A proxyline-managed dispatcher owns its connections and stays.
+ */
+export function renewGlobalUndiciDispatcherConnections(): void {
+  const runtime = loadUndiciGlobalDispatcherDeps();
+  const current = resolveCurrentDispatcherInfo(runtime);
+  if (current === null || current.kind === "proxyline-managed") {
+    return;
+  }
+  lastAppliedTimeoutKey = null;
+  ensureGlobalUndiciDispatcherStreamTimeouts({ timeoutMs: globalUndiciStreamTimeoutMs });
+  let next: unknown;
+  try {
+    next = runtime.getGlobalDispatcher();
+  } catch {
+    return;
+  }
+  if (next !== current.dispatcher) {
+    void Promise.resolve()
+      .then(() => current.dispatcher.close())
+      .catch(() => {});
   }
 }
 
