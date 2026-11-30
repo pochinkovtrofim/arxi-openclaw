@@ -1,6 +1,7 @@
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
+import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { executeScheduledPluginCommandDispatch } from "../plugins/plugin-command-runtime.js";
 import { listPluginCommandScheduleHosts } from "../plugins/plugin-command-schedule-hosts.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
@@ -54,7 +55,9 @@ function createGatewayCronAgentJobRunner(
       deps: params.deps,
       cronStorePath: params.storePath,
       agentId,
-      sessionKey: `cron:${job.id}`,
+      // A declared `session:<name>` job runs detached in its named session (timer-session-route):
+      // its run key is that session, or the workspace binding refuses it before start.
+      sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget) ?? `cron:${job.id}`,
       trigger: "cron",
       lane: "cron",
     });
