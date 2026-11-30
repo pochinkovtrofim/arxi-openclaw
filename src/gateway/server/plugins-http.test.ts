@@ -38,6 +38,7 @@ import {
 import { authorizeOperatorScopesForMethod, CLI_DEFAULT_OPERATOR_SCOPES } from "../method-scopes.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { createSuspensionCronDouble } from "../server-methods.suspension-admission.test-support.js";
 import { isApprovalRecordVisibleToClient } from "../server-methods/approval-record-lookup.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
@@ -853,12 +854,7 @@ describe("plugin suspension admission", () => {
   });
 
   it("keeps entitled Gateway suspension dispatch outside the plugin route root", async () => {
-    const cron = {
-      pauseScheduling: vi.fn(),
-      resumeScheduling: vi.fn(),
-      getSuspensionBlockerCount: vi.fn(() => 0),
-      getSuspendWakeSnapshot: vi.fn(() => ({ complete: true as const, nextWakeAtMs: null })),
-    };
+    const cron = createSuspensionCronDouble();
     const context = {
       getRuntimeConfig: () => ({}),
       trackExecution: trackAsyncWork,

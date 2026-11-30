@@ -24,7 +24,9 @@ import * as snapshotSource from "./sqlite-snapshot-source.js";
 // `hostname` import: the lease records the named one, its process namespace the other.
 const renamedHost = vi.hoisted(() => ({ value: undefined as string | undefined }));
 vi.mock("node:os", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:os")>();
+  const actual = await importOriginal<
+    typeof import("node:os") & { default: typeof import("node:os") }
+  >();
   const hostname = () => renamedHost.value ?? actual.hostname();
   return { ...actual, hostname, default: { ...actual.default, hostname } };
 });

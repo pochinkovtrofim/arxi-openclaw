@@ -21,7 +21,10 @@ import { runSessionMutation } from "../sessions/session-controller.lifecycle.js"
 import { createDeferredCore } from "../shared/deferred.js";
 import { getGatewayProcessInstanceId } from "./process-instance.js";
 import type { handleGatewayRequest } from "./server-methods.js";
-import { dispatchSuspensionRequest as dispatch } from "./server-methods.suspension-admission.test-support.js";
+import {
+  createSuspensionCronDouble,
+  dispatchSuspensionRequest as dispatch,
+} from "./server-methods.suspension-admission.test-support.js";
 import { suspendHandlers } from "./server-methods/suspend.js";
 
 function expectStatus(respond: unknown, fields: Record<string, unknown>) {
@@ -144,11 +147,7 @@ export function registerSuspensionHandoffLifecycleTests() {
       const writing = createDeferredCore();
       const written = createDeferredCore();
       let mutation: Promise<void> | undefined;
-      const cron = {
-        pauseScheduling: vi.fn(),
-        resumeScheduling: vi.fn(),
-        getSuspensionBlockerCount: () => 0,
-      };
+      const cron = createSuspensionCronDouble();
       const host = createHost();
       const context = {
         getRuntimeConfig: () => ({}),

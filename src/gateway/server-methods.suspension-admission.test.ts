@@ -26,7 +26,10 @@ import { createGatewayMethodRegistry } from "./methods/registry.js";
 import { getGatewayProcessInstanceId } from "./process-instance.js";
 import { runWithGatewayRequestEnvelope } from "./server-methods.js";
 import { createRequestGate, expectRejected } from "./server-methods.request-gate.test-support.js";
-import { dispatchSuspensionRequest } from "./server-methods.suspension-admission.test-support.js";
+import {
+  createSuspensionCronDouble,
+  dispatchSuspensionRequest,
+} from "./server-methods.suspension-admission.test-support.js";
 import {
   registerSuspensionHandoffLifecycleTests,
   registerSuspensionHandoffAuthorizationTests,
@@ -75,12 +78,7 @@ function createSuspendContext(
     warn: vi.fn(),
   },
 ) {
-  const cron = {
-    pauseScheduling: vi.fn(),
-    resumeScheduling: vi.fn(),
-    getSuspensionBlockerCount: vi.fn(() => 0),
-    getSuspendWakeSnapshot: vi.fn(() => ({ complete: true as const, nextWakeAtMs: null })),
-  };
+  const cron = createSuspensionCronDouble();
   const context = {
     getRuntimeConfig: () => ({}),
     cron,
