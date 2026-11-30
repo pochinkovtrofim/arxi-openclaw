@@ -107,35 +107,38 @@ it("runs a declared job in its named session on detached execution", async () =>
 it.each([
   ["agenda reminder", "session:arxi-agenda", { kind: "at", at: new Date(1).toISOString() }],
   ["steward", "session:arxi-proactive-steward", { kind: "every", everyMs: 60_000 }],
-] as const)("runs a declared %s under the key its workspace binding accepts", async (_, target, schedule) => {
-  const job = await addAgentTurnJob(state, "declared-reminder", "hello", {
-    agentId: "main",
-    sessionKey: "agent:main:main",
-    sessionTarget: target,
-    schedule,
-    declarationKey: `arxi:test:${target}`,
-  });
-  await state.cron.run(job.id, "force");
-  const options = expectDefined(
-    runCronIsolatedAgentTurnMock.mock.calls[0],
-    "declared turn",
-  )[0] as unknown as { cfg: OpenClawConfig; job: CronJob; agentId: string; sessionKey: string };
-  const { agentSessionKey } = resolveCronRunSessionKeys({
-    job: options.job,
-    sessionKey: options.sessionKey,
-    agentId: options.agentId,
-    cfg: options.cfg,
-  });
-  expect(agentSessionKey).toBe(
-    resolveCronAgentSessionKey({
-      sessionKey: expectDefined(resolveCronSessionTargetSessionKey(target), "target"),
+] as const)(
+  "runs a declared %s under the key its workspace binding accepts",
+  async (_, target, schedule) => {
+    const job = await addAgentTurnJob(state, "declared-reminder", "hello", {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionTarget: target,
+      schedule,
+      declarationKey: `arxi:test:${target}`,
+    });
+    await state.cron.run(job.id, "force");
+    const options = expectDefined(
+      runCronIsolatedAgentTurnMock.mock.calls[0],
+      "declared turn",
+    )[0] as unknown as { cfg: OpenClawConfig; job: CronJob; agentId: string; sessionKey: string };
+    const { agentSessionKey } = resolveCronRunSessionKeys({
+      job: options.job,
+      sessionKey: options.sessionKey,
       agentId: options.agentId,
       cfg: options.cfg,
-      mainKey: options.cfg.session?.mainKey,
-    }),
-  );
-  expect(agentSessionKey).toBe(`agent:main:${target.slice("session:".length)}`);
-});
+    });
+    expect(agentSessionKey).toBe(
+      resolveCronAgentSessionKey({
+        sessionKey: expectDefined(resolveCronSessionTargetSessionKey(target), "target"),
+        agentId: options.agentId,
+        cfg: options.cfg,
+        mainKey: options.cfg.session?.mainKey,
+      }),
+    );
+    expect(agentSessionKey).toBe(`agent:main:${target.slice("session:".length)}`);
+  },
+);
 
 it.each(["current", "isolated"] as const)(
   "keeps %s turns on detached execution despite a captured result conversation",
