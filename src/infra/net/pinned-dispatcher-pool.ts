@@ -124,7 +124,7 @@ export class PinnedDispatcherPool {
    * pooled idle sockets may have been replaced. Active leases keep their transport.
    */
   retireAll(): void {
-    for (const entry of [...this.entries.values()]) {
+    for (const entry of this.entries.values()) {
       this.retireEntry(entry);
     }
   }
