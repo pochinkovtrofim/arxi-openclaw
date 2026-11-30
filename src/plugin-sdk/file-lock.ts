@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { threadId } from "node:worker_threads";
 import {
   acquireFileLock as acquireFsSafeFileLock,
@@ -12,6 +13,7 @@ import {
   isLockOwnerDefinitelyStale,
   shouldRemoveDeadOwnerOrExpiredLock,
 } from "../infra/stale-lock-file.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
 /** Retry and stale-recovery policy for acquiring a filesystem lock. */
@@ -71,6 +73,8 @@ export type FileLockStaleError = Error & {
 const FILE_LOCK_MANAGER_KEY = "openclaw.plugin-sdk.file-lock";
 const STALE_FILE_LOCK_RECLAIM_MANAGER_KEY = "openclaw.plugin-sdk.stale-file-lock-reclaim";
 let currentProcessStartTime: number | null | undefined;
+const fileLockLog = createSubsystemLogger("infra/file-lock");
+const reportedTakeovers = new Set<string>();
 
 function getCurrentProcessStartTime(): number | null {
   if (currentProcessStartTime === undefined) {
@@ -102,15 +106,22 @@ function createCurrentProcessLockPayload(): Record<string, unknown> {
 function isAbandonedByThisProcess(payload: unknown, normalizedTargetPath: string): boolean {
   const owner = asNullableRecord(payload);
   const starttime = getCurrentProcessStartTime();
-  return (
+  const abandoned =
     owner?.pid === process.pid &&
     starttime !== null &&
     owner.starttime === starttime &&
     (owner.threadId ?? 0) === threadId &&
     !createFileLockManager(FILE_LOCK_MANAGER_KEY)
       .heldEntries()
-      .some((entry) => entry.normalizedTargetPath === normalizedTargetPath)
-  );
+      .some((entry) => entry.normalizedTargetPath === normalizedTargetPath);
+  if (abandoned && !reportedTakeovers.has(normalizedTargetPath)) {
+    // Which lock a killed process left is otherwise invisible once it is taken.
+    reportedTakeovers.add(normalizedTargetPath);
+    fileLockLog.warn("taking over a lock left by an earlier incarnation of this process", {
+      lock: path.basename(normalizedTargetPath),
+    });
+  }
+  return abandoned;
 }
 
 function sameStatValue(left: number | bigint, right: number | bigint): boolean {
