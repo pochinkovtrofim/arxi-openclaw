@@ -147,7 +147,10 @@ it("retires every entry for fresh connections while an active lease keeps its ow
   const idle = closableDispatcher();
   const streaming = closableDispatcher();
   const replacement = closableDispatcher();
-  const idleLease = pool.acquire({ key: "origin-a/pin-a", createDispatcher: () => idle.dispatcher });
+  const idleLease = pool.acquire({
+    key: "origin-a/pin-a",
+    createDispatcher: () => idle.dispatcher,
+  });
   await idleLease?.release();
   const streamingLease = pool.acquire({
     key: "origin-b/pin-b",

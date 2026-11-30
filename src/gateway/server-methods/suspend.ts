@@ -132,7 +132,9 @@ function renewConnectionsAfterSuspension(context: GatewayRequestContext): void {
     renewGlobalUndiciDispatcherConnections();
     suspendLog.info("pooled HTTP connections renewed after suspension");
   } catch (error) {
-    context.logGateway.warn(`pooled HTTP connection renewal after suspension failed: ${String(error)}`);
+    context.logGateway.warn(
+      `pooled HTTP connection renewal after suspension failed: ${String(error)}`,
+    );
   }
 }
 
@@ -236,6 +238,9 @@ export const suspendHandlers: GatewayRequestHandlers = {
         combineGatewaySuspendWakeSnapshot(context.cron.getSuspendWakeSnapshot()),
       warn: (message) => context.logGateway.warn(message),
     });
+    if (result.status === "ready") {
+      connectionsMayBeStale = true;
+    }
     if (result.status === "ready" && params.requireEmptyOutbound === true) {
       let outboundEmpty: boolean;
       try {

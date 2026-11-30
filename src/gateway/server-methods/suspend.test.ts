@@ -332,5 +332,6 @@ describe("gateway suspend handlers", () => {
     // One renewal per ready suspension.
     coordinator.prepare.mock.calls.at(-1)?.[0].resumeScheduling();
     expect(connections.retireProvider).toHaveBeenCalledOnce();
+    coordinator.status.mockReset();
   });
 });
