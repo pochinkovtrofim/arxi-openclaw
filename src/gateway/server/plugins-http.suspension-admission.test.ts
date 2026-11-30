@@ -17,6 +17,7 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
+import { createSuspensionCronDouble } from "../server-methods.suspension-admission.test-support.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { makeMockHttpResponse } from "../test-http-response.js";
 import { createGatewayTestRegistry } from "./__tests__/test-utils.js";
@@ -229,12 +230,7 @@ describe("plugin HTTP suspension admission", () => {
   });
 
   it("keeps entitled Gateway suspension dispatch outside the plugin route root", async () => {
-    const cron = {
-      pauseScheduling: vi.fn(),
-      resumeScheduling: vi.fn(),
-      getSuspensionBlockerCount: vi.fn(() => 0),
-      getSuspendWakeSnapshot: vi.fn(() => ({ complete: true as const, nextWakeAtMs: null })),
-    };
+    const cron = createSuspensionCronDouble();
     const context = {
       trackExecution: trackAsyncWork,
       cron,
