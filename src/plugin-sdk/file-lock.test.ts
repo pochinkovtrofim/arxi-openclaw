@@ -157,6 +157,7 @@ describe("acquireFileLock", () => {
         pid: process.pid,
         createdAt: "2000-01-01T00:00:00Z",
         starttime: getFileLockProcessStartTime(process.pid),
+        threadId,
         ...extra,
       });
 
