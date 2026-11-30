@@ -151,55 +151,87 @@ describe("acquireFileLock", () => {
   // that left the sidecar behind when the VM was killed. Every policy but
   // fail-closed must recover it (oauth-profile-lock.test.ts has the production
   // case: an OAuth refresh lock).
-  describe.runIf(process.platform === "linux")("a sidecar left by an earlier incarnation of this process", () => {
-    const earlierIncarnation = (extra: Record<string, unknown> = {}) =>
-      JSON.stringify({
-        pid: process.pid,
-        createdAt: "2000-01-01T00:00:00Z",
-        starttime: getFileLockProcessStartTime(process.pid),
-        threadId,
-        ...extra,
+  describe.runIf(process.platform === "linux")(
+    "a sidecar left by an earlier incarnation of this process",
+    () => {
+      const earlierIncarnation = (extra: Record<string, unknown> = {}) =>
+        JSON.stringify({
+          pid: process.pid,
+          createdAt: "2000-01-01T00:00:00Z",
+          starttime: getFileLockProcessStartTime(process.pid),
+          threadId,
+          ...extra,
+        });
+
+      it.each([
+        [
+          "definite-only",
+          { ...staleOptions, stale: 0, staleRecovery: "remove-if-definitely-stale" },
+        ],
+        ["default", { ...ownerOptions }],
+        ["remove-if-unchanged", { ...ownerOptions, staleRecovery: "remove-if-unchanged" }],
+      ] as const)("is reclaimed by a %s lock", async (_policy, options) => {
+        expect(getFileLockProcessStartTime(process.pid)).not.toBeNull();
+        await fs.writeFile(lockPath, earlierIncarnation());
+
+        const held = await acquire(options);
+        const reclaimed = JSON.parse(await fs.readFile(lockPath, "utf8"));
+        expect(reclaimed.createdAt).not.toBe("2000-01-01T00:00:00Z");
+        expect(reclaimed.threadId).toBe(threadId);
+
+        // The same process holding it for real still excludes a second holder.
+        await timesOut(acquire(options));
+        expect(JSON.parse(await fs.readFile(lockPath, "utf8"))).toEqual(reclaimed);
+        await held.release();
       });
 
-    it.each([
-      ["definite-only", { ...staleOptions, stale: 0, staleRecovery: "remove-if-definitely-stale" }],
-      ["default", { ...ownerOptions }],
-      ["remove-if-unchanged", { ...ownerOptions, staleRecovery: "remove-if-unchanged" }],
-    ] as const)("is reclaimed by a %s lock", async (_policy, options) => {
-      expect(getFileLockProcessStartTime(process.pid)).not.toBeNull();
-      await fs.writeFile(lockPath, earlierIncarnation());
-
-      const held = await acquire(options);
-      const reclaimed = JSON.parse(await fs.readFile(lockPath, "utf8"));
-      expect(reclaimed.createdAt).not.toBe("2000-01-01T00:00:00Z");
-      expect(reclaimed.threadId).toBe(threadId);
-
-      // The same process holding it for real still excludes a second holder.
-      await timesOut(acquire(options));
-      expect(JSON.parse(await fs.readFile(lockPath, "utf8"))).toEqual(reclaimed);
-      await held.release();
-    });
-
-    it("stays held when it names another thread of this process", async () => {
-      // Each worker thread has its own lock manager, so this thread cannot tell
-      // whether that thread still holds it.
-      const bytes = earlierIncarnation({ threadId: threadId + 1 });
-      await fs.writeFile(lockPath, bytes);
-
-      await timesOut(acquire(ownerOptions));
-      expect(await fs.readFile(lockPath, "utf8")).toBe(bytes);
-    });
-
-    it("stays held under a fail-closed policy", async () => {
-      const bytes = earlierIncarnation();
-      await fs.writeFile(lockPath, bytes);
-
-      await expect(acquire({ ...ownerOptions, staleRecovery: "fail-closed" })).rejects.toMatchObject({
-        code: expect.stringMatching(/^file_lock_(stale|timeout)$/),
+      it("never lets two acquirers on this thread hold it at once", async () => {
+        // Every sidecar a sibling acquirer writes names this process and thread
+        // too; the takeover must not mistake one being created or released.
+        const options = {
+          ...ownerOptions,
+          retries: { retries: 200, factor: 1, minTimeout: 1, maxTimeout: 2 },
+        };
+        let holders = 0;
+        let overlapped = false;
+        await Promise.all(
+          Array.from({ length: 8 }, async () => {
+            for (let round = 0; round < 5; round += 1) {
+              const held = await acquire(options);
+              holders += 1;
+              overlapped ||= holders > 1;
+              await new Promise((resolve) => setImmediate(resolve));
+              holders -= 1;
+              await held.release();
+            }
+          }),
+        );
+        expect(overlapped).toBe(false);
       });
-      expect(await fs.readFile(lockPath, "utf8")).toBe(bytes);
-    });
-  });
+
+      it("stays held when it names another thread of this process", async () => {
+        // Each worker thread has its own lock manager, so this thread cannot tell
+        // whether that thread still holds it.
+        const bytes = earlierIncarnation({ threadId: threadId + 1 });
+        await fs.writeFile(lockPath, bytes);
+
+        await timesOut(acquire(ownerOptions));
+        expect(await fs.readFile(lockPath, "utf8")).toBe(bytes);
+      });
+
+      it("stays held under a fail-closed policy", async () => {
+        const bytes = earlierIncarnation();
+        await fs.writeFile(lockPath, bytes);
+
+        await expect(
+          acquire({ ...ownerOptions, staleRecovery: "fail-closed" }),
+        ).rejects.toMatchObject({
+          code: expect.stringMatching(/^file_lock_(stale|timeout)$/),
+        });
+        expect(await fs.readFile(lockPath, "utf8")).toBe(bytes);
+      });
+    },
+  );
 
   it("does not unlink an ownerless sidecar while its creator still holds it", async () => {
     const owner = await fs.open(lockPath, "wx");

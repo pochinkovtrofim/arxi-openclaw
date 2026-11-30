@@ -103,6 +103,12 @@ function createCurrentProcessLockPayload(): Record<string, unknown> {
 // per thread, and names its thread (a sidecar from before the thread was
 // recorded was written on the main thread), so one naming this exact process
 // and thread that the manager does not hold was abandoned by that incarnation.
+// The manager never shows a sibling acquirer its own sidecar outside its held
+// map: fs-safe reserves the path's admission before it creates the sidecar and
+// frees it only once the lock is held, and a release unlinks the sidecar
+// before it drops the entry (fs-safe 0.27.1, sidecar-lock-acquire.js). This
+// assumes no two VMs restored from one snapshot share a state disk at once:
+// they would name the same process.
 function isAbandonedByThisProcess(payload: unknown, normalizedTargetPath: string): boolean {
   const owner = asNullableRecord(payload);
   const starttime = getCurrentProcessStartTime();
