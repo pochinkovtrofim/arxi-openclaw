@@ -59,7 +59,7 @@ import {
   resolveSharedAuthStorePath,
 } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
-import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
+import { resolveRuntimeAuthLeaseDir, resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
 import { prepareFreshSharedAuthStoreWriteAsync } from "./shared-store-bootstrap-async.js";
 import {
   isSharedAuthProfileWrite,
@@ -178,7 +178,7 @@ function resolveAuthProfileDatabaseOptions(
     };
   }
   const dir = resolveUserPath(agentDir);
-  const configuredAuthDir = env.ARXI_AUTH_AGENT_DIR?.trim();
+  const configuredAuthDir = resolveRuntimeAuthLeaseDir(env);
   const ownerDir = configuredAuthDir ? resolveUserPath(configuredAuthDir, env) : dir;
   // Callers that pass the resolved shared-main directory address the same
   // relocated legacy store as the implicit path above, so it stays owned by main.
@@ -196,7 +196,7 @@ function resolveAuthProfileDatabaseOptions(
 
 /** Filename-only consumers do not need reverse agent ownership discovery. */
 export function resolveAuthProfileDatabasePath(agentDir: string): string {
-  const configuredAuthDir = process.env.ARXI_AUTH_AGENT_DIR?.trim();
+  const configuredAuthDir = resolveRuntimeAuthLeaseDir();
   return agentDir
     ? path.join(resolveUserPath(configuredAuthDir || agentDir), "openclaw-agent.sqlite")
     : resolveSharedAuthStorePath();
@@ -218,7 +218,7 @@ export async function resolveAuthProfileDatabaseOwnerIdAsync(agentDir: string): 
   const directory = path.dirname(resolveAuthProfileDatabasePath(agentDir));
   // Same ownership as resolveAuthProfileDatabaseOptions: the relocated shared-main
   // directory belongs to the implicit main agent, not to a custom-* id.
-  if (process.env.ARXI_AUTH_AGENT_DIR?.trim()) {
+  if (resolveRuntimeAuthLeaseDir()) {
     return LEGACY_IMPLICIT_AGENT_ID;
   }
   const registered = await resolveRegisteredAgentIdForDirAsync(directory);

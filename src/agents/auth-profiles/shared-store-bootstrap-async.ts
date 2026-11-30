@@ -20,7 +20,7 @@ import {
   parseSharedAuthStoreOwnership,
   resolveSharedAuthStoreOwnershipAsync,
 } from "./path-resolve.js";
-import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
+import { resolveRuntimeAuthLeaseDir, resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
 import {
   hasInspectedLegacySharedAuthOwnership,
   isSharedAuthProfileWrite,
@@ -44,7 +44,9 @@ export async function prepareFreshSharedAuthStoreWriteAsync(params: {
     previous &&
     (!sharedWrite ||
       previous.location === "state-db" ||
-      hasInspectedLegacySharedAuthOwnership(previous))
+      hasInspectedLegacySharedAuthOwnership(previous) ||
+      // A Ro credential lease stays the shared store; a first write never moves it to state.
+      resolveRuntimeAuthLeaseDir(params.env))
   ) {
     params.assertCurrent?.();
     return sharedWrite;

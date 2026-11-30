@@ -12,7 +12,7 @@ import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-rea
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
-import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
+import { resolveRuntimeAuthLeaseDir, resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
 import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
 import type { SharedAuthStoreOwnership } from "./types.js";
 
@@ -65,9 +65,47 @@ export function parseSharedAuthStoreOwnership(value: unknown): SharedAuthStoreOw
   throw new InvalidSharedAuthStoreOwnershipError(value);
 }
 
+/**
+ * A Ro credential lease owns the shared-main store for the whole process, whatever an
+ * earlier runtime recorded in durable state ("state-db" holds no lease logins). Every
+ * ownership answer below goes through this one check.
+ */
+// One object: bootstrap and binding checks compare prepared ownership by identity.
+const RUNTIME_AUTH_LEASE_OWNERSHIP: SharedAuthStoreOwnership = Object.freeze({
+  location: "legacy-main",
+});
+
+function runtimeAuthLeaseOwnership(
+  env?: NodeJS.ProcessEnv,
+  pin: { databasePath?: string } | false = {},
+): SharedAuthStoreOwnership | undefined {
+  if (!resolveRuntimeAuthLeaseDir(env)) {
+    return undefined;
+  }
+  if (pin) {
+    // Pin the root like any first answer, so a launcher that later drops the variable keeps it.
+    const databasePath =
+      pin.databasePath ?? path.resolve(resolveOpenClawStateSqlitePath(env ?? process.env));
+    if (
+      !sharedAuthStoreOwnershipByDatabasePath.has(databasePath) &&
+      sharedAuthStoreOwnershipByDatabasePath.size >= SHARED_AUTH_STORE_OWNERSHIP_CACHE_LIMIT
+    ) {
+      throw new Error(
+        "Shared auth store ownership cache exceeded its process root limit; restart OpenClaw.",
+      );
+    }
+    sharedAuthStoreOwnershipByDatabasePath.set(databasePath, RUNTIME_AUTH_LEASE_OWNERSHIP);
+  }
+  return RUNTIME_AUTH_LEASE_OWNERSHIP;
+}
+
 export function getPreparedSharedAuthStoreOwnership(
   env: NodeJS.ProcessEnv,
 ): SharedAuthStoreOwnership | undefined {
+  const lease = runtimeAuthLeaseOwnership(env);
+  if (lease) {
+    return lease;
+  }
   return sharedAuthStoreOwnershipByDatabasePath.get(
     path.resolve(resolveOpenClawStateSqlitePath(env)),
   );
@@ -88,8 +126,9 @@ function cacheSharedOwnership(databasePath: string, read: () => unknown): Shared
 export function resolveSharedAuthStoreOwnership(
   env: NodeJS.ProcessEnv = process.env,
 ): SharedAuthStoreOwnership {
-  if (env.ARXI_AUTH_AGENT_DIR?.trim()) {
-    return { location: "legacy-main" };
+  const lease = runtimeAuthLeaseOwnership(env);
+  if (lease) {
+    return lease;
   }
   const databasePath = path.resolve(resolveOpenClawStateSqlitePath(env));
   const cached = sharedAuthStoreOwnershipByDatabasePath.get(databasePath);
@@ -105,6 +144,12 @@ export function resolveSharedAuthStoreOwnership(
 export async function resolveSharedAuthStoreOwnershipAsync(
   context: OpenClawStateWorkerContext,
 ): Promise<SharedAuthStoreOwnership> {
+  const lease = runtimeAuthLeaseOwnership(undefined, {
+    databasePath: context.admission.databasePath,
+  });
+  if (lease) {
+    return lease;
+  }
   const databasePath = context.admission.databasePath;
   const cached = sharedAuthStoreOwnershipByDatabasePath.get(databasePath);
   if (cached) {
@@ -138,6 +183,10 @@ export async function prepareSharedAuthStoreOwnership(
 export function inspectSharedAuthStoreOwnership(
   env: NodeJS.ProcessEnv = process.env,
 ): SharedAuthStoreOwnership {
+  const lease = runtimeAuthLeaseOwnership(env, false);
+  if (lease) {
+    return lease;
+  }
   return parseSharedAuthStoreOwnership(
     readConfigMachineState<unknown>(
       SHARED_AUTH_STORE_STATE_KEY,
@@ -160,6 +209,10 @@ export function noteCommittedSharedAuthStoreOwnership(
 export async function reloadSharedAuthStoreOwnership(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<SharedAuthStoreOwnership> {
+  const lease = runtimeAuthLeaseOwnership(env);
+  if (lease) {
+    return lease;
+  }
   const context = captureOpenClawStateWorkerContext({ env });
   const value = await readConfigMachineStateAsync(
     SHARED_AUTH_STORE_STATE_KEY,

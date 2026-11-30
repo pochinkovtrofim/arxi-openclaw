@@ -34,7 +34,7 @@ import {
   resolveSharedAuthStorePath,
 } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
-import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
+import { resolveRuntimeAuthLeaseDir, resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
 import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
 import type { SharedAuthStoreOwnership } from "./types.js";
 
@@ -329,6 +329,10 @@ export function publishFreshSharedAuthStoreHandoff(
 }
 
 function initializeFreshSharedAuthStore(env: NodeJS.ProcessEnv): void {
+  // A Ro credential lease stays the shared store; a first write never moves it to state.
+  if (resolveRuntimeAuthLeaseDir(env)) {
+    return;
+  }
   const ownership = prepareSharedAuthStoreOwnershipForNative(env);
   if (ownership.location === "state-db" || inspectedLegacySharedAuthOwnerships.has(ownership)) {
     return;
