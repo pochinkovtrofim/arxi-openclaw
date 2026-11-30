@@ -17,6 +17,41 @@ function parseResult(...lines: string[]) {
   return parseFrame({ type: "result", subtype: "success", result: lines.join("\n") });
 }
 
+it("names Claude Code's own lost sign-in, and nothing broader, as signed out", () => {
+  for (const message of [
+    "Not logged in · Please run /login",
+    "OAuth token revoked · Please run /login",
+    "Failed to authenticate: OAuth session expired and could not be refreshed",
+    "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+  ]) {
+    expect(backend.classifyErrorCode?.(message)).toBe("claude_cli_signed_out");
+  }
+  for (const message of [
+    "API Error: 403 permission_error: this model is not available on your plan",
+    "The session token in the page has expired",
+    "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. Retry, or sign in again",
+    // An exit with no error record classifies the raw stream: a tool result
+    // quoting the program's words is not the program's own message.
+    [
+      JSON.stringify({ type: "system", subtype: "init" }),
+      JSON.stringify({
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", content: "Not logged in · Please run /login" }],
+        },
+      }),
+    ].join("\n"),
+    JSON.stringify({ type: "tool_result", content: "Not logged in · Please run /login" }),
+    JSON.stringify({
+      type: "tool_result",
+      content: "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+    }),
+    "The page says: if you see Not logged in · Please run /login\nthen sign in again",
+  ]) {
+    expect(backend.classifyErrorCode?.(message)).not.toBe("claude_cli_signed_out");
+  }
+});
+
 it("classifies the native Claude refresh-lock diagnostic as contention", () => {
   const message =
     "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, and if it persists close other Claude Code processes or sign in again";
@@ -29,7 +64,7 @@ it.each([
   "OAuth refresh token is no longer valid; run /login to re-authenticate",
   "Failed to refresh OAuth token: request failed",
 ])("does not classify an authentication or transport failure as contention: %s", (message) => {
-  expect(backend.classifyErrorCode?.(message)).toBeUndefined();
+  expect(backend.classifyErrorCode?.(message)).not.toBe("refresh_contention");
 });
 
 const statusEvent = (fields: Record<string, unknown>) => ({

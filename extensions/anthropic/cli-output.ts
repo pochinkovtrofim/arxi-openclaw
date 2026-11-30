@@ -11,12 +11,30 @@ const CLAUDE_RAW_TOOL_OUTPUT_ERROR =
 export function classifyClaudeCliErrorCode(message: string): string | undefined {
   // Claude Code reports refresh-lock contention as server_error, distinct from
   // authentication_failed for a dead refresh token. Keep that recovery fact.
-  return /Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh\b/i.test(
-    message,
-  )
-    ? "refresh_contention"
+  if (
+    /Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh\b/i.test(
+      message,
+    )
+  ) {
+    return "refresh_contention";
+  }
+  // Claude Code itself says its login is gone ("Not logged in · Please run
+  // /login", "OAuth token revoked · Please run /login", "Failed to
+  // authenticate. API Error: 401 …") or cannot be renewed.
+  // Only signing in again helps, unlike the broad auth reason, which a 403 or
+  // a tool result's wording can also produce. Only the program's own one-line
+  // message counts: an exit with no error record classifies the raw stream,
+  // whose tool results may quote the same words.
+  return CLAUDE_CLI_SIGNED_OUT.some((pattern) => pattern.test(message))
+    ? "claude_cli_signed_out"
     : undefined;
 }
+
+const CLAUDE_CLI_SIGNED_OUT = [
+  /^(?!\s*[{[])[^\n]{0,600}·\s*please run \/login\.?\s*$/i,
+  /^\s*failed to authenticate:\s*oauth session expired and could not be refreshed[^\n]{0,200}$/i,
+  /^\s*failed to authenticate\.\s*api error:\s*401\b[^\n{]{0,200}$/i,
+];
 
 const RAW_INVOKE_TAG_RE = /<invoke(?=[ \t>])[^<>\r\n]*>/gu;
 const RAW_PARAMETER_TAG_RE = /<parameter(?=[ \t>])[^<>\r\n]*>/gu;
