@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import path from "node:path";
+import { threadId } from "node:worker_threads";
 import {
   acquireFileLock as acquireFsSafeFileLock,
   createFileLockManager,
@@ -11,6 +13,7 @@ import {
   isLockOwnerDefinitelyStale,
   shouldRemoveDeadOwnerOrExpiredLock,
 } from "../infra/stale-lock-file.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
 /** Retry and stale-recovery policy for acquiring a filesystem lock. */
@@ -70,6 +73,8 @@ export type FileLockStaleError = Error & {
 const FILE_LOCK_MANAGER_KEY = "openclaw.plugin-sdk.file-lock";
 const STALE_FILE_LOCK_RECLAIM_MANAGER_KEY = "openclaw.plugin-sdk.stale-file-lock-reclaim";
 let currentProcessStartTime: number | null | undefined;
+const fileLockLog = createSubsystemLogger("infra/file-lock");
+const reportedTakeovers = new Set<string>();
 
 function getCurrentProcessStartTime(): number | null {
   if (currentProcessStartTime === undefined) {
@@ -81,6 +86,8 @@ function getCurrentProcessStartTime(): number | null {
 function createCurrentProcessLockPayload(): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     pid: process.pid,
+    // Each worker has its own lock manager; the thread says whose it is.
+    threadId,
     createdAt: new Date().toISOString(),
   };
   const starttime = getCurrentProcessStartTime();
@@ -92,20 +99,35 @@ function createCurrentProcessLockPayload(): Record<string, unknown> {
 
 // A VM snapshot restore or a deterministic boot resumes the same pid and start
 // time, so a sidecar left by an earlier incarnation of this process looks live
-// forever. Every definite-only sidecar is taken through this manager on the
-// main thread, so one it does not hold that names this exact process was
-// abandoned by that incarnation.
+// forever. Every sidecar this module writes is taken through this manager, one
+// per thread, and names its thread (a sidecar from before the thread was
+// recorded was written on the main thread), so one naming this exact process
+// and thread that the manager does not hold was abandoned by that incarnation.
+// The manager never shows a sibling acquirer its own sidecar outside its held
+// map: fs-safe reserves the path's admission before it creates the sidecar and
+// frees it only once the lock is held, and a release unlinks the sidecar
+// before it drops the entry (fs-safe 0.27.1, sidecar-lock-acquire.js). This
+// assumes no two VMs restored from one snapshot share a state disk at once:
+// they would name the same process.
 function isAbandonedByThisProcess(payload: unknown, normalizedTargetPath: string): boolean {
   const owner = asNullableRecord(payload);
   const starttime = getCurrentProcessStartTime();
-  return (
+  const abandoned =
     owner?.pid === process.pid &&
     starttime !== null &&
     owner.starttime === starttime &&
+    (owner.threadId ?? 0) === threadId &&
     !createFileLockManager(FILE_LOCK_MANAGER_KEY)
       .heldEntries()
-      .some((entry) => entry.normalizedTargetPath === normalizedTargetPath)
-  );
+      .some((entry) => entry.normalizedTargetPath === normalizedTargetPath);
+  if (abandoned && !reportedTakeovers.has(normalizedTargetPath)) {
+    // Which lock a killed process left is otherwise invisible once it is taken.
+    reportedTakeovers.add(normalizedTargetPath);
+    fileLockLog.warn("taking over a lock left by an earlier incarnation of this process", {
+      lock: path.basename(normalizedTargetPath),
+    });
+  }
+  return abandoned;
 }
 
 function sameStatValue(left: number | bigint, right: number | bigint): boolean {
@@ -205,11 +227,15 @@ export async function acquireFileLock(
               isAbandonedByThisProcess(params.payload, params.normalizedTargetPath))
           );
         }
-        return shouldRemoveDeadOwnerOrExpiredLock({
-          payload: asNullableRecord(params.payload),
-          staleMs: params.staleMs,
-          nowMs: params.nowMs,
-        });
+        return (
+          shouldRemoveDeadOwnerOrExpiredLock({
+            payload: asNullableRecord(params.payload),
+            staleMs: params.staleMs,
+            nowMs: params.nowMs,
+          }) ||
+          (!params.heldByThisProcess &&
+            isAbandonedByThisProcess(params.payload, params.normalizedTargetPath))
+        );
       },
       ...(staleRecovery === "remove-if-unchanged" || staleRecovery === "remove-if-definitely-stale"
         ? {
@@ -224,10 +250,12 @@ export async function acquireFileLock(
                   isAbandonedByThisProcess(snapshot.payload, snapshot.normalizedTargetPath)
                 );
               }
-              return shouldRemoveDeadOwnerOrExpiredLock({
-                payload: asNullableRecord(snapshot.payload),
-                staleMs: options.stale,
-              });
+              return (
+                shouldRemoveDeadOwnerOrExpiredLock({
+                  payload: asNullableRecord(snapshot.payload),
+                  staleMs: options.stale,
+                }) || isAbandonedByThisProcess(snapshot.payload, snapshot.normalizedTargetPath)
+              );
             },
           }
         : {}),
