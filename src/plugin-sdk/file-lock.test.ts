@@ -200,7 +200,9 @@ describe("acquireFileLock", () => {
               const held = await acquire(options);
               holders += 1;
               overlapped ||= holders > 1;
-              await new Promise((resolve) => setImmediate(resolve));
+              await new Promise((resolve) => {
+                setImmediate(resolve);
+              });
               holders -= 1;
               await held.release();
             }
