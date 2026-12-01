@@ -53,6 +53,7 @@ import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.j
 import {
   admitHostCurrentConversationActions,
   isHostDirectOwnerReply,
+  isHostGroupReply,
   resolveHostAdmittedConversation,
 } from "./agent-run-host-admission.js";
 import { dispatchAgentRunWithMedia } from "./agent-run-media.js";
@@ -388,7 +389,11 @@ async function executeAgentRun(
         });
         hostAdmittedActionCapability = admitHostCurrentConversationActions(runContext, {
           cfg: params.cfgForAgent ?? params.cfg,
-          directOwnerReply,
+          currentChatType: directOwnerReply
+            ? "direct"
+            : isHostGroupReply(params, runContext, { hostAdmission })
+              ? "group"
+              : undefined,
           admittedMessageId: hostAdmission?.messageId,
           agentId: ingressAgentId,
           runId: params.runId,
