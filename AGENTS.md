@@ -92,6 +92,13 @@ when installing dependencies or running checks. All commands execute on the serv
   checks, and a direct diff review. Use `$autoreview` only when explicitly
   requested or a concrete unresolved risk calls for independent review. Broaden
   or repeat proof only for accepted fixes, failures, or new evidence.
+- Before merge, a code change passes the release's fork suites at its rebased
+  head, from a monorepo checkout of `origin/main`:
+  `node ops/scripts/checks.mjs run --fork <head> --only fork,fork-changed,fork-ops`.
+  They run in the release's own container (root, no network, its own `/tmp` and
+  tools), so focused tests elsewhere do not stand in for them. A release reuses
+  the pass by the fork's files; a head that never passed is first tested inside
+  the release, an hour in.
 - Auth, isolation, durability, migrations, public protocols, delivery, ordering,
   recovery, packaging, and releases need their applicable boundary/regression
   and integration gates for the changed contract; the category alone does not
