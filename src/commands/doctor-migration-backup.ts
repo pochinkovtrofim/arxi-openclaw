@@ -51,6 +51,7 @@ import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js"
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
+import { isArxiCredentialLeaseDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../state/openclaw-database-preflight.types.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
@@ -166,7 +167,10 @@ export async function backupDoctorMigrationDatabases(params: {
   }
 > {
   const sharedPath = resolveOpenClawStateSqlitePath(params.env);
-  const pending = new Set(params.pendingDatabasePaths);
+  // The Ro credential lease is the host's per-boot copy: never part of a durable group.
+  const durable = (pathname: string) => !isArxiCredentialLeaseDatabasePath(pathname, params.env);
+  const pending = new Set(params.pendingDatabasePaths.filter(durable));
+  const databasePaths = params.databasePaths.filter(durable);
   if (
     !isStatePostgres() &&
     existsSync(sharedPath) &&
@@ -194,7 +198,7 @@ export async function backupDoctorMigrationDatabases(params: {
     ? params.verifiedSnapshots?.filter((snapshot) => snapshot.role !== "global")
     : params.verifiedSnapshots;
   const integrityChecks = new Map<string, SqliteIntegrityCheckOptions>();
-  for (const pathname of new Set([...pending, ...params.databasePaths, sharedPath])) {
+  for (const pathname of new Set([...pending, ...databasePaths, sharedPath])) {
     const engine = pathname === sharedPath ? stateEngineInput() : agentEngineInput();
     if (engine || !existsSync(pathname)) {
       continue;
@@ -220,7 +224,7 @@ export async function backupDoctorMigrationDatabases(params: {
   }
   const postgresPaths = new Map(
     [
-      ...new Set([...pending, ...params.databasePaths, ...(isStatePostgres() ? [sharedPath] : [])]),
+      ...new Set([...pending, ...databasePaths, ...(isStatePostgres() ? [sharedPath] : [])]),
     ].flatMap((pathname) => {
       const input = pathname === sharedPath ? stateEngineInput() : agentEngineInput();
       return input ? [[pathname, input] as const] : [];
@@ -245,7 +249,7 @@ export async function backupDoctorMigrationDatabases(params: {
       ...params,
       verifiedSnapshots,
       pendingDatabasePaths: nativePaths,
-      databasePaths: params.databasePaths.filter((pathname) => !postgresPaths.has(pathname)),
+      databasePaths: databasePaths.filter((pathname) => !postgresPaths.has(pathname)),
       authority: { assertCurrent: () => maintenance.assertAdmission() },
       stateFamilyBackedUp: postgresPaths.has(sharedPath) ? true : undefined,
       retainSharedImage,
@@ -367,7 +371,11 @@ export async function backupDoctorSqliteDatabases(params: {
   /** Fresh credential capture needs the shared image, including on disposable rehearsals. */
   retainSharedImage?: boolean;
 }): Promise<MigrationMessages & { snapshots?: readonly { sourcePath: string; path: string }[] }> {
-  const pending = new Set(params.pendingDatabasePaths);
+  // A Ro credential lease is the host's copy on a per-boot filesystem; a member there would
+  // vanish at the next boot and leave a "completed" group that refuses every later repair.
+  const durable = (pathname: string) => !isArxiCredentialLeaseDatabasePath(pathname, params.env);
+  const pending = new Set(params.pendingDatabasePaths.filter(durable));
+  const databasePaths = params.databasePaths.filter(durable);
   if (pending.size === 0) {
     return { changes: [], warnings: [] };
   }
@@ -389,11 +397,11 @@ export async function backupDoctorSqliteDatabases(params: {
     ? undefined
     : createDoctorRehearsalDatabaseCoverage(params.env);
   disposable?.admit(
-    [...pending, ...params.databasePaths].filter(
+    [...pending, ...databasePaths].filter(
       (pathname) => !params.retainSharedImage || pathname !== sharedPath,
     ),
   );
-  const retainedPaths = [...new Set([...pending, ...params.databasePaths])].filter(
+  const retainedPaths = [...new Set([...pending, ...databasePaths])].filter(
     (pathname) => !disposable?.excludes(pathname),
   );
   if (retainedPaths.length === 0) {

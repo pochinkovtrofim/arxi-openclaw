@@ -11,7 +11,10 @@ import {
   noteCommittedSharedAuthStoreOwnership,
 } from "../agents/auth-profiles/path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative as resolveSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.native.js";
-import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
+import {
+  resolveRuntimeAuthLeaseDir,
+  resolveSharedMainAuthAgentDir,
+} from "../agents/auth-profiles/shared-main-dir.js";
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacyRowsReadOnlyAsync,
@@ -558,7 +561,8 @@ export async function detectSharedAuthStoreMigration(params: {
   const env = { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir };
   const [main, owner] = resolveSharedAuthMigrationSources(params.config, env);
   let source: SharedAuthStoreMigrationDetection = { ...main, hasLegacy: false };
-  if (params.doctorOnlyStateMigrations !== true) {
+  // A Ro credential lease is host custody: its logins never move into durable state.
+  if (params.doctorOnlyStateMigrations !== true || resolveRuntimeAuthLeaseDir(env)) {
     return source;
   }
   const inspect = () =>
@@ -614,7 +618,7 @@ export async function migrateSharedAuthStore(params: {
   now?: () => number;
   integrityCheck?: "quick" | "full";
 }): Promise<MigrationMessages> {
-  if (!params.detected.hasLegacy) {
+  if (!params.detected.hasLegacy || resolveRuntimeAuthLeaseDir(params.env)) {
     return { changes: [], warnings: [] };
   }
   const heldWarning = `Shared auth migration skipped: store held for agent ${params.detected.ownerId ?? "main"} at ${sanitizeForLog(params.detected.sourcePath)}; run openclaw doctor --fix after restoring the agent.`;

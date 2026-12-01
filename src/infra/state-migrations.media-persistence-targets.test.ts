@@ -328,11 +328,12 @@ it.each([19, 21])(
     );
     expect(after.prepare("SELECT count(*) AS count FROM session_nodes").get()?.count).toBe(0);
     after.close();
+    // The lease is the host's per-boot copy, never durable agent database state.
     expect(
       listOpenClawRegisteredAgentDatabases({
         env,
         includeIncompatibleSchemaVersions: true,
       }),
-    ).toEqual([expect.objectContaining({ agentId: "main", path: databasePath })]);
+    ).toEqual([]);
   },
 );

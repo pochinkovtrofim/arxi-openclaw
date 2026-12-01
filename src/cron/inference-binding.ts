@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveRuntimeAuthLeaseDir } from "../agents/auth-profiles/shared-main-dir.js";
 import type { ProviderModelRouteAuthRequirement } from "../plugin-sdk/provider-model-types.js";
 
 /** Scheduler-owned identity, not a user model pin or a copy of credential material. */
@@ -25,7 +26,7 @@ export type CronInferenceBinding = {
  * repairs with the Gateway's logins withheld, so it could adopt none.
  */
 export function cronJobsFollowOwnerAccount(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.ARXI_AUTH_AGENT_DIR?.trim());
+  return Boolean(resolveRuntimeAuthLeaseDir(env));
 }
 
 /** The account a run is held to; none where jobs follow the Owner's current account. */

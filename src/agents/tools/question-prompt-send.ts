@@ -4,6 +4,7 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { resolveControlUiSessionLinkBase } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runWithQuestionChannelDeliveries } from "../../infra/question-channel-runtime.js";
+import { resolveRuntimeAuthLeaseDir } from "../auth-profiles/shared-main-dir.js";
 import { buildAgentHarnessQuestionPromptPayload } from "../harness/user-input-bridge.js";
 
 /** Tools whose call opens a question a person must answer before the turn continues. */
@@ -48,7 +49,7 @@ export async function sendQuestionToolPrompt(params: {
     if (!binding) {
       return;
     }
-    if (process.env.ARXI_AUTH_AGENT_DIR?.trim()) {
+    if (resolveRuntimeAuthLeaseDir()) {
       const allowedHosts = binding.allowedHosts?.length
         ? ` Allowed hosts: ${binding.allowedHosts.join(", ")}.`
         : "";

@@ -13,6 +13,7 @@ import { resolveOpenClawAgentDatabaseDiscoveryPaths } from "../state/openclaw-ag
 import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
+  isArxiCredentialLeaseDatabasePath,
   isPersistentOpenClawAgentDatabasePath,
 } from "../state/openclaw-agent-db.paths.js";
 import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
@@ -31,15 +32,7 @@ export type AgentDatabaseMigrationTarget = {
 type CandidateTarget = Omit<AgentDatabaseMigrationTarget, "realPath">;
 
 function isArxiCredentialOnlyDatabase(realPath: string, env: NodeJS.ProcessEnv): boolean {
-  const configuredDir = env.ARXI_AUTH_AGENT_DIR?.trim();
-  if (!configuredDir || !path.isAbsolute(configuredDir)) {
-    return false;
-  }
-  try {
-    return fs.realpathSync.native(path.join(configuredDir, "openclaw-agent.sqlite")) === realPath;
-  } catch {
-    return false;
-  }
+  return isArxiCredentialLeaseDatabasePath(realPath, env);
 }
 
 export type PreparedAgentDatabaseMigrationDiscovery = {

@@ -377,11 +377,61 @@ function canonicalPathForRegistryBoundary(pathname: string): string {
     : path.join(identity.parentRealPath, ...unresolvedSegments);
 }
 
+/**
+ * Ro's host imports an Owner's model logins into a lease database on each boot's own root
+ * filesystem (`ARXI_AUTH_AGENT_DIR`; Doctor's wake repair names it
+ * `ARXI_AUTH_SCHEMA_MIGRATION_DIR`). The host keeps the lease and is its rollback, so it is
+ * neither durable registry state nor part of a durable backup group: a group member there
+ * disappears at the next boot while the group's durable members stay, and Doctor then refuses
+ * every later repair (2026-11-30). Worker environments omit these names; the process has them.
+ */
+export function isArxiCredentialLeaseDatabasePath(
+  pathname: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const directories = new Set(
+    [
+      env.ARXI_AUTH_AGENT_DIR,
+      env.ARXI_AUTH_SCHEMA_MIGRATION_DIR,
+      process.env.ARXI_AUTH_AGENT_DIR,
+      process.env.ARXI_AUTH_SCHEMA_MIGRATION_DIR,
+    ]
+      .map((directory) => directory?.trim())
+      .filter((directory): directory is string => Boolean(directory && path.isAbsolute(directory))),
+  );
+  if (directories.size === 0) {
+    return false;
+  }
+  const lexicalCandidate = path.resolve(pathname);
+  const leases = [...directories].map((directory) =>
+    path.join(path.resolve(directory), "openclaw-agent.sqlite"),
+  );
+  if (leases.includes(lexicalCandidate)) {
+    return true;
+  }
+  let realCandidate: string;
+  try {
+    realCandidate = realpathSync.native(pathname);
+  } catch {
+    return false;
+  }
+  return leases.some((lease) => {
+    try {
+      return realpathSync.native(lease) === realCandidate;
+    } catch {
+      return false; // An absent lease cannot alias the candidate.
+    }
+  });
+}
+
 /** Named import artifacts are offline archives, not durable runtime discovery state. */
 export function isPersistentOpenClawAgentDatabasePath(
   pathname: string,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  if (isArxiCredentialLeaseDatabasePath(pathname, env)) {
+    return false;
+  }
   const lexicalCandidate = path.resolve(pathname);
   const lexicalImportsDir = path.join(path.resolve(resolveStateDir(env)), "imports");
   if (isPathInside(lexicalImportsDir, lexicalCandidate)) {

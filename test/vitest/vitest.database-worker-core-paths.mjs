@@ -1441,6 +1441,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/auth-profiles/store-owner-publication.test.ts",
   "src/agents/auth-profiles/usage.inherited-owner.test.ts",
   "src/agents/auth-profiles/arxi-auth-lease.authorization.test.ts",
+  "src/infra/arxi-credential-lease.state.test.ts",
   "test/helpers/stage-live-auth-profiles.test.ts",
   "src/agents/embedded-agent-runner/run/failover-retry-controller.inline-auth.worker.test.ts",
   "src/agents/embedded-agent-runner/run/auth-profile-shared-usage.worker.test.ts",
