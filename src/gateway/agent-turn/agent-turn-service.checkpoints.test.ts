@@ -40,11 +40,16 @@ vi.mock("./agent-request-routing.js", () => ({
     agentId: "main",
   }),
 }));
+vi.mock("../../config/sessions/session-actor-storage-acquisition.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../config/sessions/session-actor-storage-acquisition.js")
+  >()),
+  acquireSessionActorStorage: takes(20, { actor: { release: async () => {} } }),
+}));
 vi.mock("../../config/sessions/session-actor-storage-binding.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../config/sessions/session-actor-storage-binding.js")
   >()),
-  acquireSessionActorStorage: takes(20, { actor: { release: async () => {} } }),
   runWithSessionActorStorage: (_storage: unknown, run: () => Promise<void>) => run(),
 }));
 vi.mock("./agent-content-phase.js", () => ({
@@ -96,6 +101,10 @@ vi.mock("./agent-admission-controller.js", () => ({
     acquire: takes(50, undefined),
     respondToOutcome: () => admission.outcome,
     hasOutcome: () => false,
+    // An abort already registered: the turn reuses it, so this trace keeps
+    // only the steps under test.
+    getAdmittedRunAbort: () => ({}),
+    setAdmittedRunAbort: vi.fn(),
   }),
 }));
 vi.mock("./agent-session-persist.js", () => ({
