@@ -235,6 +235,25 @@ describe("Doctor full migration backups", () => {
     expect([fixture.shared, fixture.agent].flatMap(listBackups)).toEqual(durable);
   });
 
+  it("keeps the lease out of a cold-boot repair, which names it only as the lease", async () => {
+    // guest-entry's cold-boot repair hands Doctor a maintenance auth dir and no migration dir;
+    // a stale registry row can still make preflight list the lease as pending.
+    const leaseDir = tempDirs.make("openclaw-runtime-auth-");
+    const lease = path.join(leaseDir, "openclaw-agent.sqlite");
+    seedDatabase(lease, "lease before migration");
+    const env = {
+      ...fixture.env,
+      ARXI_AUTH_AGENT_DIR: tempDirs.make("openclaw-maintenance-auth-"),
+      ARXI_AUTH_SCHEMA_MIGRATION_DIR: "",
+      ARXI_AUTH_LEASE_DIR: leaseDir,
+    };
+    const inventory = [fixture.agent, lease];
+
+    await capture({ env, pendingDatabasePaths: inventory, databasePaths: inventory });
+    expect(listBackups(lease)).toEqual([]);
+    expect([fixture.shared, fixture.agent].flatMap(listBackups)).toHaveLength(2);
+  });
+
   it("repairs an Owner whose earlier group named the lease after the lease's backup vanished", async () => {
     const leaseDir = tempDirs.make("openclaw-runtime-auth-");
     const lease = path.join(leaseDir, "openclaw-agent.sqlite");
