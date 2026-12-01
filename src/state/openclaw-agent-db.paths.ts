@@ -379,8 +379,8 @@ function canonicalPathForRegistryBoundary(pathname: string): string {
 
 /**
  * Ro's host imports an Owner's model logins into a lease database on each boot's own root
- * filesystem (`ARXI_AUTH_AGENT_DIR`; Doctor's wake repair names it
- * `ARXI_AUTH_SCHEMA_MIGRATION_DIR`). The host keeps the lease and is its rollback, so it is
+ * filesystem (`ARXI_AUTH_AGENT_DIR`; every Doctor repair names it `ARXI_AUTH_LEASE_DIR`, and
+ * the one that migrates it also `ARXI_AUTH_SCHEMA_MIGRATION_DIR`). The host keeps the lease and is its rollback, so it is
  * neither durable registry state nor part of a durable backup group: a group member there
  * disappears at the next boot while the group's durable members stay, and Doctor then refuses
  * every later repair (2026-11-30). Worker environments omit these names; the process has them.
@@ -392,8 +392,10 @@ export function isArxiCredentialLeaseDatabasePath(
   const directories = new Set(
     [
       env.ARXI_AUTH_AGENT_DIR,
+      env.ARXI_AUTH_LEASE_DIR,
       env.ARXI_AUTH_SCHEMA_MIGRATION_DIR,
       process.env.ARXI_AUTH_AGENT_DIR,
+      process.env.ARXI_AUTH_LEASE_DIR,
       process.env.ARXI_AUTH_SCHEMA_MIGRATION_DIR,
     ]
       .map((directory) => directory?.trim())
