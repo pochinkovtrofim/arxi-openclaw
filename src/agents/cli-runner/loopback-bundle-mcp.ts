@@ -106,8 +106,10 @@ export async function prepareCliLoopbackBundleMcp(params: {
       sessionKey: run.sessionKey,
       agentId: params.agentId,
       agentDir: params.agentDir,
-      // Shared servers only; requester-scoped servers follow below.
+      // Shared servers only; requester-scoped servers follow below, bound to
+      // this turn's requester.
       requesterSenderId: undefined,
+      staticOnly: true,
       agentAccountId: run.agentAccountId,
       messageChannel: run.messageChannel ?? run.messageProvider,
     });
@@ -118,8 +120,9 @@ export async function prepareCliLoopbackBundleMcp(params: {
     try {
       // The listed catalog must not depend on which turn asks for it, so
       // requester-scoped tools come from the session's advertised catalog.
-      // Calls bind to this turn's verified sender; a senderless turn
-      // (completion, automation, child run) gets an explicit refusal.
+      // Calls bind to this turn's verified sender. A senderless turn
+      // (completion, automation, child run) binds the servers that accept agent
+      // and session identity as a background caller; the others refuse calls.
       requesterScoped = await materializeRequesterScopedMcpToolsForHarnessRunCore({
         workspaceDir: params.workspaceDir,
         cfg: params.config,
@@ -150,7 +153,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
         ];
     if (refusedServers.length > 0) {
       cliBackendLog.info(
-        `requester-scoped MCP servers stay listed but refuse calls on this turn because it has no verified sender: ${refusedServers.toSorted().join(", ")}`,
+        `requester-scoped MCP servers on a turn without a verified sender (background identity, or refused where a sender is required): ${refusedServers.toSorted().join(", ")}`,
       );
     }
     // Claude received server instructions over its native connection; keep

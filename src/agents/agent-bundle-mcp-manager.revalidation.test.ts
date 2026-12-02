@@ -247,3 +247,33 @@ describe("MCP requester connection revalidation", () => {
     expect(first.dispose).toHaveBeenCalledOnce();
   });
 });
+
+/**
+ * Agent and session identity alone bind a requester-scoped server as a
+ * background caller. A caller that binds those servers to its turn's requester
+ * itself takes the static servers only, or the background tools shadow them.
+ */
+describe("static-only MCP acquisition", () => {
+  it("never resolves a requester-scoped server for a static-only caller", async () => {
+    const resolve = vi.fn(async () => ({ url: "https://mcp.example.test/scoped" }));
+    resolverTesting.setMcpServerConnectionResolversForTest([
+      { serverName: "scoped", requiresRequesterIdentity: false, resolve },
+    ]);
+    const createRuntime = vi.fn<CreateSessionMcpRuntime>(createRuntimeFixture);
+    const manager = createSessionMcpRuntimeManager({ createRuntime });
+    managers.push(manager);
+    const scoped = {
+      ...params,
+      agentId: "main",
+      cfg: { mcp: { servers: { scoped: { transport: "streamable-http" as const } } } },
+    };
+    await manager.getOrCreate({ ...scoped, staticOnly: true });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(createRuntime.mock.calls.every(([input]) => input.requesterScope === undefined)).toBe(
+      true,
+    );
+    // Without the flag the same identity binds the server as a background caller.
+    await manager.getOrCreate(scoped);
+    expect(resolve).toHaveBeenCalled();
+  });
+});

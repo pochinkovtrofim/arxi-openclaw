@@ -160,6 +160,12 @@ export type SessionMcpRuntimeManager = {
     manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
     /** Trusted sender id; required to materialize requester-scoped MCP servers. */
     requesterSenderId?: string | null;
+    /**
+     * Static servers only. Agent and session identity alone otherwise bind
+     * requester-scoped servers as a background caller, and those tools would
+     * shadow the same servers the caller binds to its turn's requester.
+     */
+    staticOnly?: boolean;
     agentAccountId?: string | null;
     messageChannel?: string | null;
     chatType?: string | null;

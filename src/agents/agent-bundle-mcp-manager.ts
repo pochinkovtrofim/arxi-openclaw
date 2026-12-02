@@ -80,7 +80,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         normalizeOptionalString(params.agentId) && normalizeOptionalString(params.sessionKey),
       );
       const requester =
-        senderId || hasHostIdentity
+        !params.staticOnly && (senderId || hasHostIdentity)
           ? {
               senderId,
               runtimeKey: buildMcpRequesterRuntimeCacheKey({

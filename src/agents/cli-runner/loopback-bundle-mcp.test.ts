@@ -42,6 +42,9 @@ async function acquiredFor(run: Partial<RunCliAgentParams>) {
   // The session's shared runtime stays turn-independent; requester-scoped servers
   // are materialized for this turn's conversation and verified sender.
   expect(mocks.acquireSessionMcpRuntime.mock.calls[0]?.[0].requesterSenderId).toBeUndefined();
+  // Static servers only: identity alone would bind the requester-scoped ones as
+  // a background caller, and those tools would shadow the turn's own below.
+  expect(mocks.acquireSessionMcpRuntime.mock.calls[0]?.[0].staticOnly).toBe(true);
   expect(mocks.materializeRequesterScoped).toHaveBeenCalledOnce();
   return mocks.materializeRequesterScoped.mock.calls[0]?.[0];
 }
