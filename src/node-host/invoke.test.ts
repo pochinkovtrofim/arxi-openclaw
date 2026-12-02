@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayClient as TestGatewayClient } from "../../packages/gateway-client/src/client.js";
 import type { FsListDirResult } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
@@ -15,6 +15,7 @@ import {
 import type { GatewayClient } from "../gateway/client.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import * as mutableFilePolicy from "../infra/system-run-mutable-file-policy.js";
 import { logWarn } from "../logger.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { testApi as loggerTest } from "../logging/logger.test-support.js";
@@ -534,6 +535,11 @@ describe("node host invoke", () => {
   it.runIf(process.platform !== "win32")(
     "reports current allow-always coverage for prepared shell-wrapped system.run commands",
     async () => {
+      // A root runner can write /bin/echo, so its policy rightly withholds allow-always;
+      // this case is about coverage of a binary an ordinary account cannot change.
+      const mutable = vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload");
+      mutable.mockResolvedValue(false);
+      onTestFinished(() => mutable.mockRestore());
       const { result } = await invokeCommand("system.run.prepare", {
         command: ["/bin/sh", "-lc", "/bin/echo ok"],
         rawCommand: "/bin/echo ok",

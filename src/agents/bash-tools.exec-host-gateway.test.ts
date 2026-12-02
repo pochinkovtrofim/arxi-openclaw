@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
@@ -26,6 +26,7 @@ import {
   buildCwdBoundHashedArgPattern,
   resolvePolicyTargetCandidatePath,
 } from "../infra/exec-command-resolution.js";
+import * as mutableFilePolicy from "../infra/system-run-mutable-file-policy.js";
 import {
   getActiveGatewayRootWorkCount,
   markGatewayRestartDraining,
@@ -201,6 +202,15 @@ vi.mock("../infra/command-analysis/inline-eval.js", async (importOriginal) => ({
 let processGatewayAllowlist: typeof import("./bash-tools.exec-host-gateway.js").processGatewayAllowlist;
 type GatewayAllowlistParams = Parameters<typeof processGatewayAllowlist>[0];
 type GatewayResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
+
+// A root runner can write every system binary, so the mutable-file policy rightly
+// withholds reusable approvals for them. These cases are about allowlist and trust
+// decisions for binaries an ordinary account cannot change, whoever runs the test.
+function treatSystemBinariesAsProtected() {
+  const mutable = vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload");
+  mutable.mockResolvedValue(false);
+  onTestFinished(() => mutable.mockRestore());
+}
 
 const expectCall = (mock: unknown, fields: object) =>
   expect(mock).toHaveBeenCalledWith(expect.objectContaining(fields));
@@ -876,6 +886,7 @@ describe("processGatewayAllowlist", () => {
   });
 
   it("binds mixed allowlist authorization to exact trust when it bypasses an unavailable plan", async () => {
+    treatSystemBinariesAsProtected();
     const command = "ls *.ts";
     const allowlistEntry: ExecAllowlistEntry = {
       pattern: "/usr/bin/ls",
@@ -913,6 +924,7 @@ describe("processGatewayAllowlist", () => {
     if (process.platform === "win32") {
       return;
     }
+    treatSystemBinariesAsProtected();
 
     const command = "sh -c 'git status'";
     const env = { PATH: "/usr/bin:/bin" };
@@ -1004,6 +1016,7 @@ describe("processGatewayAllowlist", () => {
   });
 
   it("allows durable exact-command trust to bypass the synchronous allowlist miss", async () => {
+    treatSystemBinariesAsProtected();
     const command = "/bin/echo durable";
     mockAllowlist({
       analysisOk: false,
