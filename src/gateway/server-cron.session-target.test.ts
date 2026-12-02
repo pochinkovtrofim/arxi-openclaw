@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { assert, afterEach, beforeEach, expect, it } from "vitest";
+import { assert, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveCronAgentSessionKey,
@@ -10,6 +10,7 @@ import {
   resolveCronSessionTargetSessionKey,
 } from "../cron/session-target.js";
 import type { CronJob } from "../cron/types.js";
+import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import {
   addAgentTurnJob,
   createCronConfig,
@@ -30,6 +31,14 @@ beforeEach(({ task }) => {
 afterEach(async () => {
   assert(typeof state.cron.stopAndDrain === "function", "Gateway cron drain is unavailable");
   await state.cron.stopAndDrain();
+  // A refused run's failure alert is detached Gateway work that the cron drain does not join, and
+  // it lazy-loads channel selection only after the test is over. This file must not end under it:
+  // Vitest rejects a module fetch still pending at file end, and the failed modules stay cached
+  // for the next file in this shared worker, which then fails at import.
+  await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0), {
+    timeout: 30_000,
+    interval: 10,
+  });
 });
 
 const opaqueKey = "agent:main:dingtalk:group:cid3tmd4xb19xjfk/wogxwy2a==";
