@@ -23,6 +23,7 @@ import {
 } from "../../sessions/user-turn-transcript.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
+import { expirePluginApprovalsForOwnerInput } from "../server-methods/approval-run-cancellation.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
 import type { GatewayClient, GatewayRequestContext } from "../server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
@@ -84,7 +85,7 @@ function notSteerable(reason: string, extra?: { activeRunId?: string }): AgentSt
 export async function steerActiveAgentRun(params: {
   request: AgentSteerParams;
   client: GatewayClient | null;
-  context: Pick<GatewayRequestContext, "dedupe" | "logGateway">;
+  context: Pick<GatewayRequestContext, "dedupe" | "logGateway" | "pluginApprovalManager">;
 }): Promise<AgentSteerResult> {
   const { request, client, context } = params;
   // Only the local host that started the run may continue it. Internal runtime
@@ -135,7 +136,7 @@ export async function steerActiveAgentRun(params: {
 async function steer(
   request: AgentSteerParams,
   client: GatewayClient,
-  context: Pick<GatewayRequestContext, "dedupe" | "logGateway">,
+  context: Pick<GatewayRequestContext, "dedupe" | "logGateway" | "pluginApprovalManager">,
   identity: string,
 ): Promise<AgentSteerResult> {
   const cfg = getRuntimeConfig();
@@ -220,6 +221,20 @@ async function steer(
   if (!activeFingerprint) {
     return notSteerable("injection_unavailable", { activeRunId: target.runId });
   }
+  const steeredRunId = target.runId;
+  // The run may sit in an approval wait and read the message only after it (Claude
+  // Code reads queued input between tool rounds). Once the run holds the message,
+  // waits that opted in end as their timeout would, so the Owner is answered now.
+  const endOwnerInputApprovals = () => {
+    const manager = context.pluginApprovalManager;
+    if (!manager) {
+      return;
+    }
+    const expired = expirePluginApprovalsForOwnerInput({ manager, runId: steeredRunId });
+    void expired.catch((error: unknown) => {
+      context.logGateway.warn(`agent.steer owner-input approvals failed: ${formatForLog(error)}`);
+    });
+  };
   // An uncertain receipt is indeterminate: the run keeps its answer and the host reports the gap.
   const finalized = await steerSessionControllerOperation({
     operation,
@@ -234,6 +249,7 @@ async function steer(
       debounceMs: 0,
       // An own property like a user turn; the agent RPC never negotiates gateway suggestions.
       taskSuggestionDeliveryMode: undefined,
+      onQueueSubmitted: endOwnerInputApprovals,
     },
   });
   if (finalized.status === "rejected") {

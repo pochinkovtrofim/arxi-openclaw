@@ -207,6 +207,7 @@ export function createPluginApprovalHandlers(
             (sessionOwner?.ok ? sessionOwner.agentId : sanitizeMeta(p.agentId)),
           sessionKey,
           runId: trustedAgentRuntime?.operationalRunInstance.runId ?? null,
+          ...(p.endOnOwnerInput === true ? { endOnOwnerInput: true } : {}),
           turnSourceChannel: normalizeNullableString(turnSource.turnSourceChannel),
           turnSourceTo: normalizeNullableString(turnSource.turnSourceTo),
           turnSourceAccountId: normalizeNullableString(turnSource.turnSourceAccountId),

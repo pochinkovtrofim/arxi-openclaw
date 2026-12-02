@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { withMessageInjectionAdmission } from "../auto-reply/reply/message-injection-authority.js";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
 import type {
+  ReplyBackendMessageInjectionV2,
   ReplyBackendQueueMessageOptions,
   ReplyOperation,
   ReplyToolAuthorityPreparation,
@@ -16,6 +17,8 @@ export async function attachLocalSteeringBackend(
     sessionFile: string;
     runId: string;
     beforeAdmission?: (preparation: ReplyToolAuthorityPreparation) => Promise<void>;
+    /** A runtime's own injection, such as a native CLI's, in place of the recording one. */
+    messageInjectionV2?: ReplyBackendMessageInjectionV2;
   },
 ) {
   const queue = vi.fn((_text: string, _options?: ReplyBackendQueueMessageOptions) => {});
@@ -44,7 +47,7 @@ export async function attachLocalSteeringBackend(
     runId: options.runId,
     cancel: () => {},
     supportsTranscriptCommitWait: true,
-    messageInjectionV2: {
+    messageInjectionV2: options.messageInjectionV2 ?? {
       version: 2,
       isAvailable: () => true,
       queueMessage: async () => {

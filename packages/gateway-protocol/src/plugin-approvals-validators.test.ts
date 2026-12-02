@@ -48,6 +48,17 @@ describe("plugin approval protocol validators", () => {
     ).toBe(true);
   });
 
+  it("accepts the owner-input opt-in only as a boolean", () => {
+    const request = {
+      title: "Send the email",
+      description: "Email to the team",
+    };
+
+    expect(validatePluginApprovalRequestParams({ ...request, endOnOwnerInput: true })).toBe(true);
+    expect(validatePluginApprovalRequestParams({ ...request, endOnOwnerInput: false })).toBe(true);
+    expect(validatePluginApprovalRequestParams({ ...request, endOnOwnerInput: "yes" })).toBe(false);
+  });
+
   it("accepts bounded opaque plugin data only as an object", () => {
     const request = {
       title: "Apply workspace skill proposal",

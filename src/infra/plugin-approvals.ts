@@ -53,6 +53,8 @@ export type PluginApprovalRequestPayload = {
   sessionKey?: string | null;
   /** Host-derived source run; never accepted from plugin approval RPC params. */
   runId?: string | null;
+  /** Owner input steered into `runId` expires the approval like its timeout. */
+  endOnOwnerInput?: boolean;
   /** Host-derived grant binding; never accepted from plugin approval RPC params. */
   placementGrant?: PluginApprovalPlacementGrantBinding | null;
   turnSourceChannel?: string | null;
@@ -77,6 +79,8 @@ export type PluginApprovalResolved = {
   resolvedBy?: string | null;
   ts: number;
   request?: PluginApprovalRequestPayload;
+  /** An approval that ended undecided; channels show it as expired, not denied. */
+  terminalStatus?: "expired";
 };
 
 export const DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS = 120_000;

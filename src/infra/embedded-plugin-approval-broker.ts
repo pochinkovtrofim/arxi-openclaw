@@ -119,6 +119,19 @@ export class EmbeddedPluginApprovalBroker {
     return true;
   }
 
+  /** Owner input to a run ends its opted-in waits exactly as their timer would. */
+  expireForOwnerInput(runId: string): void {
+    for (const [id, entry] of this.pending) {
+      if (entry.record.request.endOnOwnerInput !== true || entry.record.request.runId !== runId) {
+        continue;
+      }
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.resolve(null);
+      this.notify({ event: "plugin.approval.removed", payload: { id } });
+    }
+  }
+
   stop(reason: unknown = new Error("embedded plugin approval broker stopped")): void {
     for (const [id, entry] of this.pending) {
       clearTimeout(entry.timer);

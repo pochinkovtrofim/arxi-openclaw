@@ -67,6 +67,7 @@ export function createSteeredCliMessageInjection(params: {
           }
         },
         {
+          ...(options?.onQueueSubmitted ? { onSubmitted: options.onQueueSubmitted } : {}),
           ...(isHostGeneratedInputProvenance(message?.provenance)
             ? { promptOrigin: "host" as const }
             : {}),

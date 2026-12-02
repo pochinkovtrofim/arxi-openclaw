@@ -404,6 +404,9 @@ async function requestPluginToolApprovalDecision(
           severity: approval.severity,
           allowedDecisions: approval.allowedDecisions,
           ...requestIdentity,
+          ...(approval.endOnOwnerInput === true && params.ctx?.runId
+            ? { endOnOwnerInput: true, runId: params.ctx.runId }
+            : {}),
         },
         timeoutMs,
         signal: params.signal,
@@ -446,6 +449,7 @@ async function requestPluginToolApprovalDecision(
       decision?: unknown;
       deliveryRoute?: string;
       expiresAtMs?: number;
+      terminalReason?: string | null;
     } = await withGatewayToolApprovalOwner(
       approval.pluginId,
       async () =>
@@ -467,6 +471,7 @@ async function requestPluginToolApprovalDecision(
               : {}),
             timeoutMs,
             twoPhase: !singlePhase,
+            ...(approval.endOnOwnerInput === true ? { endOnOwnerInput: true } : {}),
           },
           { expectFinal: singlePhase, signal: params.signal },
         ),
@@ -485,7 +490,8 @@ async function requestPluginToolApprovalDecision(
     let decision: unknown;
     if (hasImmediateDecision) {
       decision = requestResult?.decision;
-      if (decision === null) {
+      // A single-phase request also answers when its approval times out.
+      if (decision === null && requestResult.terminalReason !== "timeout") {
         notifyPluginApprovalResolution(approval, PluginApprovalResolutions.CANCELLED);
         return pluginApprovalFailure(
           params.baseParams,

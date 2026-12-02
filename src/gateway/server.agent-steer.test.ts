@@ -156,6 +156,9 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
     .spyOn(discovery, "discoverModelsAsync")
     .mockImplementation(actualDiscovery.discoverModelsAsync);
   onTestFinished(() => discoverySpy.mockRestore());
+  const approvals = await import("./server-methods/approval-run-cancellation.js");
+  const ownerInputSpy = vi.spyOn(approvals, "expirePluginApprovalsForOwnerInput");
+  onTestFinished(() => ownerInputSpy.mockRestore());
   await prepareGatewayReplyRuntimeForTest({ force: true });
   await writeSessionStore({
     entries: {
@@ -318,6 +321,14 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
     // The steer answers once the run reads the follow-up, after its current model turn.
     const steeredReply = rpcReq(harness.ws, "agent.steer", request);
     expect(await withinTest(disposition.promise, signal)).toBe("steered");
+    // The run holds the follow-up but reads it only after its current step, so
+    // approval waits that opted in end now rather than when that step returns.
+    await vi.waitFor(() => {
+      expect(ownerInputSpy).toHaveBeenCalledExactlyOnceWith({
+        manager: expect.any(Object),
+        runId,
+      });
+    });
     releaseModel.resolve();
     const steered = await steeredReply;
     expect(steered.ok, JSON.stringify(steered.error)).toBe(true);
@@ -325,6 +336,7 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
     const retried = await rpcReq(harness.ws, "agent.steer", request);
     expect(retried.payload).toEqual({ status: "steered", runId });
     expect(steerCalls).toHaveLength(1);
+    expect(ownerInputSpy).toHaveBeenCalledOnce();
     expect(JSON.stringify(steerCalls[0])).toContain("Under 120 euros, please.");
     const reused = await rpcReq(harness.ws, "agent.steer", { ...request, message: "Other text" });
     expect(reused.ok).toBe(false);

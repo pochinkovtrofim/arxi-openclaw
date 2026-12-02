@@ -40,3 +40,30 @@ describe("publishAppliedApprovalResolution for OpenClaw changes", () => {
     },
   );
 });
+
+describe("publishAppliedApprovalResolution for plugin approvals", () => {
+  // Channels finalize an undecided approval as expired, never as the user's deny.
+  it.each([
+    ["expired", "expired"],
+    ["denied", undefined],
+  ] as const)("publishes %s with terminal status %s", async (status, terminal) => {
+    const publishResolved = vi.fn();
+    await publishAppliedApprovalResolution({
+      record: {
+        id: "plugin:1",
+        kind: "plugin",
+        status,
+        decision: "deny",
+        resolvedAtMs: 1,
+      } as unknown as PublishParams["record"],
+      liveRecord: { request: {}, resolvedBy: null } as unknown as PublishParams["liveRecord"],
+      context: {
+        broadcast: vi.fn(),
+        broadcastToConnIds: vi.fn(),
+        approvalEvents: { publishResolved },
+      } as unknown as PublishParams["context"],
+    });
+    expect(publishResolved).toHaveBeenCalledOnce();
+    expect(publishResolved.mock.calls[0]?.[1]?.terminalStatus).toBe(terminal);
+  });
+});

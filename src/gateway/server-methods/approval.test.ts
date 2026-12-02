@@ -23,6 +23,7 @@ import * as operatorApprovalStore from "../operator-approval-store.js";
 import {
   cancelAgentRuntimeBoundApprovals,
   cancelUnboundRunApprovals,
+  expirePluginApprovalsForOwnerInput,
 } from "./approval-run-cancellation.js";
 import {
   bindApprovalHandlers as bindHandlers,
@@ -278,6 +279,46 @@ describe("unified approval handlers", () => {
       expect((await manager.getSnapshot(successor.record.id))?.resolvedAtMs).toBeUndefined();
       await manager.resolve(successor.record.id, "deny");
       await successor.decision;
+    }
+  });
+
+  it("expires a run's opted-in plugin approval on Owner input and refuses a later verdict", async () => {
+    const { managers, request } = createFixture();
+    const optedIn = await registerPlugin(managers.plugin, {
+      id: "plugin:owner-input",
+      request: { runId: "run-owner", endOnOwnerInput: true },
+    });
+    const plain = await registerPlugin(managers.plugin, {
+      id: "plugin:owner-input-plain",
+      request: { runId: "run-owner" },
+    });
+    const otherRun = await registerPlugin(managers.plugin, {
+      id: "plugin:owner-input-other-run",
+      request: { runId: "run-other", endOnOwnerInput: true },
+    });
+
+    expect(
+      await expirePluginApprovalsForOwnerInput({ runId: "run-owner", manager: managers.plugin }),
+    ).toBe(1);
+
+    await expect(optedIn.decision).resolves.toBeNull();
+    expect(await managers.plugin.getSnapshot(optedIn.record.id)).toMatchObject({
+      status: "expired",
+      terminalReason: "timeout",
+    });
+    for (const pending of [plain, otherRun]) {
+      expect((await managers.plugin.getSnapshot(pending.record.id))?.resolvedAtMs).toBeUndefined();
+    }
+    // A plugin that sends on a late press itself relies on this refusal.
+    const late = await request.resolve(optedIn.record.id, {
+      kind: "plugin",
+      decision: "allow-once",
+      context: createContext(),
+    });
+    expectRetained(late.result, { id: optedIn.record.id, status: "expired", reason: "timeout" });
+    for (const pending of [plain, otherRun]) {
+      await managers.plugin.resolve(pending.record.id, "deny");
+      await pending.decision;
     }
   });
 

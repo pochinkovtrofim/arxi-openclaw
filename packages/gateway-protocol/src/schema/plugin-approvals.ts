@@ -94,6 +94,8 @@ export const PluginApprovalRequestParamsSchema = closedObject({
   turnSourceThreadId: Type.Optional(Type.Union([Type.String(), Type.Number(), Type.Null()])),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_PLUGIN_APPROVAL_TIMEOUT_MS })),
   twoPhase: Type.Optional(Type.Boolean()),
+  /** Owner input steered into the requesting run expires the approval like its timeout. */
+  endOnOwnerInput: Type.Optional(Type.Boolean()),
 });
 
 /** Reviewer decision payload resolving one pending plugin approval request. */

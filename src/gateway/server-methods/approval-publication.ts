@@ -63,7 +63,9 @@ export async function publishAppliedApprovalResolution(params: {
     ...(params.record.kind === "system-agent" &&
     (params.record.status === "expired" || params.record.status === "cancelled")
       ? { terminalStatus: params.record.status }
-      : {}),
+      : params.record.kind === "plugin" && params.record.status === "expired"
+        ? { terminalStatus: "expired" as const }
+        : {}),
   };
   await runSideEffect("broadcast", () =>
     broadcastApprovalResolvedEvent({

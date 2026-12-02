@@ -47,6 +47,40 @@ describe("EmbeddedPluginApprovalBroker", () => {
     });
   });
 
+  it("ends only the opted-in waits of the run the Owner wrote into, like their timer", async () => {
+    const events: Array<{ event: string; payload: unknown }> = [];
+    const broker = new EmbeddedPluginApprovalBroker((event) => {
+      events.push(event);
+    });
+    const request = (runId: string, endOnOwnerInput?: boolean) =>
+      broker.request({
+        request: { ...requestPayload(), runId, ...(endOnOwnerInput ? { endOnOwnerInput } : {}) },
+        timeoutMs: 5_000,
+      });
+    const optedIn = request("run-owner", true);
+    const plain = request("run-owner");
+    const otherRun = request("run-other", true);
+    const [optedInRecord, plainRecord, otherRunRecord] = broker.listPending();
+
+    broker.expireForOwnerInput("run-owner");
+
+    await expect(optedIn).resolves.toEqual({ id: optedInRecord?.id, decision: null });
+    expect(broker.listPending().map((record) => record.id)).toEqual([
+      plainRecord?.id,
+      otherRunRecord?.id,
+    ]);
+    expect(events.at(-1)).toEqual({
+      event: "plugin.approval.removed",
+      payload: { id: optedInRecord?.id },
+    });
+    broker.stop();
+    await Promise.all(
+      [plain, otherRun].map((pending) =>
+        expect(pending).rejects.toThrow("embedded plugin approval broker stopped"),
+      ),
+    );
+  });
+
   it("rejects decisions outside the request decision set", async () => {
     const broker = new EmbeddedPluginApprovalBroker();
     const resultPromise = broker.request({

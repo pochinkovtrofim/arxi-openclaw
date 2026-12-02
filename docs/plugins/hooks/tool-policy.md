@@ -57,6 +57,8 @@ type BeforeToolCallResult = {
     scope?: ApprovalScope;
     severity?: "info" | "warning" | "critical";
     timeoutMs?: number;
+    timeoutReason?: string;
+    endOnOwnerInput?: boolean;
     allowedDecisions?: Array<"allow-once" | "allow-always" | "deny">;
     pluginId?: string;
     onResolution?: (
@@ -90,6 +92,9 @@ Guard behavior for typed lifecycle hooks:
   requested approval.
 - `onResolution` receives the resolved decision: `allow-once`, `allow-always`,
   `deny`, `timeout`, or `cancelled`.
+- `endOnOwnerInput: true` ends the approval wait when the user writes into the
+  waiting run, as a `timeout` with `timeoutReason`; see
+  [plugin permission requests](/plugins/plugin-permission-requests).
 
 For example, add this inside `register(api)` to ask before a host-owned
 `exec` call. No conversation-access opt-in is needed for `before_tool_call`:

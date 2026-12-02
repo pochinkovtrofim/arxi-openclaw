@@ -181,6 +181,41 @@ describe("runBeforeToolCallHook — embedded mode approvals", () => {
     expect(mockCallGatewayTool).not.toHaveBeenCalled();
   });
 
+  it("ends an opted-in embedded approval on Owner input with the plugin's timeout veto", async () => {
+    const broker = embeddedBroker();
+    const onResolution = vi.fn();
+    runBeforeToolCallMock.mockResolvedValue(
+      approvalResult({
+        endOnOwnerInput: true,
+        timeoutReason: "The owner has not answered the card yet.",
+        onResolution,
+      }),
+    );
+
+    const resultPromise = runBeforeToolCallHook({
+      toolName: "demo_write",
+      params: { path: "notes.md" },
+      ctx: { agentId: "main", sessionKey: "agent:main:main", runId: "run-owner" },
+    });
+    await vi.waitFor(() => {
+      expect(broker.listPending()).toHaveLength(1);
+    });
+    expect(broker.listPending()[0]?.request).toMatchObject({
+      endOnOwnerInput: true,
+      runId: "run-owner",
+    });
+    broker.expireForOwnerInput("run-owner");
+
+    await expect(resultPromise).resolves.toEqual({
+      blocked: true,
+      kind: "veto",
+      deniedReason: "plugin-approval",
+      reason: "The owner has not answered the card yet.",
+      params: { path: "notes.md" },
+    });
+    expect(onResolution).toHaveBeenCalledWith(PluginApprovalResolutions.TIMEOUT);
+  });
+
   it("does not allow embedded approvals when the broker stops", async () => {
     const broker = embeddedBroker();
     const onResolution = vi.fn();

@@ -1,4 +1,5 @@
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 // Settles run-bound approvals when a run stops or its tool permissions change.
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.js";
@@ -99,4 +100,25 @@ export function cancelUnboundRunApprovals<TPayload extends { runId?: string | nu
     matches: (pending) =>
       !pending.agentRuntimeDelegatedAuthority && pending.request.runId === params.runId,
   });
+}
+
+/**
+ * Owner input steered into a run ends the plugin approvals that run opted in
+ * with `endOnOwnerInput`, exactly as their timeout would: expired, not denied.
+ */
+export function expirePluginApprovalsForOwnerInput(params: {
+  runId: string;
+  manager: Pick<
+    ExecApprovalManager<PluginApprovalRequestPayload>,
+    "listLocalPendingRecords" | "expire"
+  >;
+}): Promise<number> {
+  const expirations = params.manager
+    .listLocalPendingRecords()
+    .filter(
+      (pending) =>
+        pending.request.endOnOwnerInput === true && pending.request.runId === params.runId,
+    )
+    .map((pending) => params.manager.expire(pending.id, "owner-input"));
+  return Promise.all(expirations).then((expired) => expired.filter(Boolean).length);
 }

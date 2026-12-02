@@ -1,5 +1,7 @@
 import type { SessionEntry } from "../config/sessions/types.js";
+import { getEmbeddedPluginApprovalBroker } from "../infra/embedded-plugin-approval-broker.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
+import { captureReplyMessageInjectionTarget } from "../sessions/session-controller.message-injection.js";
 import {
   steerSessionControllerOperation,
   type SessionControllerSteerResult,
@@ -16,6 +18,7 @@ export function steerEmbeddedSessionInput(params: {
   abortSignal: AbortSignal;
 }): Promise<SessionControllerSteerResult> {
   const { sessionEntry, abortSignal } = params;
+  const runId = captureReplyMessageInjectionTarget(params.operation)?.runId;
   return steerSessionControllerOperation({
     operation: params.operation,
     text: params.text,
@@ -37,6 +40,12 @@ export function steerEmbeddedSessionInput(params: {
         senderIsOwner: false,
         traceAuthorized: false,
         disableTools: false,
+      },
+      // Once the run holds this input, approval waits that opted in end as their timeout would.
+      onQueueSubmitted: () => {
+        if (runId) {
+          getEmbeddedPluginApprovalBroker()?.expireForOwnerInput(runId);
+        }
       },
     },
   });

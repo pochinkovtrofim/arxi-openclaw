@@ -1578,6 +1578,49 @@ describe("before_tool_call requireApproval handling", () => {
     ]);
   });
 
+  it.each([
+    {
+      label: "single-phase request",
+      responses: [{ id: "server-id", decision: null, terminalReason: "timeout" }],
+    },
+    {
+      label: "two-phase wait",
+      responses: [
+        { id: "server-id", status: "accepted" },
+        { id: "server-id", decision: null, terminalReason: "timeout" },
+      ],
+    },
+  ])(
+    "asks the Gateway to end the approval on Owner input and returns its timeout veto: $label",
+    async ({ responses }) => {
+      const onResolution = vi.fn();
+      setApproval({
+        endOnOwnerInput: true,
+        timeoutReason: "The owner has not answered the card yet.",
+        onResolution,
+      });
+      for (const response of responses) {
+        mockCallGateway.mockResolvedValueOnce(response);
+      }
+
+      const result = await requestApproval({ params: { to: "team" } });
+
+      expect(requireRecord(requireGatewayCall(0)[2], "approval request params")).toMatchObject({
+        endOnOwnerInput: true,
+      });
+      expect(result).toEqual({
+        blocked: true,
+        kind: "veto",
+        disposition: "timed_out",
+        deniedReason: "plugin-approval",
+        reason: "The owner has not answered the card yet.",
+        params: { to: "team" },
+      });
+      expect(onResolution).toHaveBeenCalledWith(PluginApprovalResolutions.TIMEOUT);
+      expect(mockCallGateway).toHaveBeenCalledTimes(responses.length);
+    },
+  );
+
   it.each([new Error("run cancelled"), "sessions_yield"])(
     "cancels approval and notifies the plugin when the run aborts: %s",
     async (abortReason) => {

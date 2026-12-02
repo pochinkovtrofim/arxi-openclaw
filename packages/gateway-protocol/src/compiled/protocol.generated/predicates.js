@@ -977,7 +977,7 @@ var External = [
     /(^channel$|^accountId$|^code$|^expectedOwnerId$)/u,
     /(^channel$|^accountId$|^requestId$)/u,
     /(^channel$|^accountId$)/u,
-    /(^pluginId$|^pluginData$|^title$|^description$|^detail$|^severity$|^scope$|^toolName$|^toolCallId$|^policySubject$|^mcpTool$|^allowedDecisions$|^agentId$|^sessionKey$|^approvalReviewerDeviceIds$|^turnSourceChannel$|^turnSourceTo$|^turnSourceAccountId$|^turnSourceThreadId$|^timeoutMs$|^twoPhase$)/u,
+    /(^pluginId$|^pluginData$|^title$|^description$|^detail$|^severity$|^scope$|^toolName$|^toolCallId$|^policySubject$|^mcpTool$|^allowedDecisions$|^agentId$|^sessionKey$|^approvalReviewerDeviceIds$|^turnSourceChannel$|^turnSourceTo$|^turnSourceAccountId$|^turnSourceThreadId$|^timeoutMs$|^twoPhase$|^endOnOwnerInput$)/u,
     /^.*$/u,
     /(^pluginKey$|^tool$)/u,
     /(^server$|^tool$)/u,
@@ -7950,7 +7950,10 @@ var External = [
       !("turnSourceThreadId" in value) ||
       check_1127(value.turnSourceThreadId)) &&
     (value.timeoutMs === void 0 || !("timeoutMs" in value) || check_1128(value.timeoutMs)) &&
-    (value.twoPhase === void 0 || !("twoPhase" in value) || check_181(value.twoPhase)),
+    (value.twoPhase === void 0 || !("twoPhase" in value) || check_181(value.twoPhase)) &&
+    (value.endOnOwnerInput === void 0 ||
+      !("endOnOwnerInput" in value) ||
+      check_181(value.endOnOwnerInput)),
   check_1115 = (value) =>
     (typeof value == "string" || value === null) &&
     (typeof value != "string" ||

@@ -924,6 +924,22 @@ describe("Claude native stdio boundary", () => {
     },
   );
 
+  it("reports held input before Claude Code reads it after the current tool round", async () => {
+    const { context, running, injection } = await startInjection("steer-held");
+    const order: string[] = [];
+    const receipt = injection.queueMessage("steering input", async (submit) => submit(), {
+      onSubmitted: () => order.push("submitted"),
+    });
+    const started = receipt.then(() => order.push("started"));
+
+    await vi.waitFor(() => expect(order).toEqual(["submitted"]));
+    await releaseFixture(context, "steer");
+    await started;
+
+    expect(order).toEqual(["submitted", "started"]);
+    expectFinalResults(await running, 1);
+  });
+
   it("rejects injected input when authority fails at the write", async () => {
     const { context, injection } = await startInjection("steer-merged");
     await expect(

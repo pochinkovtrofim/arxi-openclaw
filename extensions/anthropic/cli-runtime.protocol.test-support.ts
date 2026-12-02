@@ -225,6 +225,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         lifecycle("completed", firstInputUuid);
       }
       if (scenario !== "steer-refused") lifecycle("queued", message.uuid);
+      // A blocked tool round: Claude Code reads queued input only after it returns.
+      if (scenario === "steer-held") while (!existsSync("steer.release")) await delay(5);
       if (scenario === "steer-exit") {
         process.exit(1);
       }

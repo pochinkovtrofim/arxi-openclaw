@@ -1,6 +1,14 @@
 import { afterEach, expect, it } from "vitest";
+import { createSteeredCliMessageInjection } from "../agents/cli-runner/execute-plugin.steered-transcript.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import type { ReplyToolAuthorityPreparation } from "../sessions/session-controller.contracts.js";
+import {
+  EmbeddedPluginApprovalBroker,
+  setEmbeddedPluginApprovalBroker,
+} from "../infra/embedded-plugin-approval-broker.js";
+import type {
+  ReplyBackendMessageInjectionV2,
+  ReplyToolAuthorityPreparation,
+} from "../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { steerSessionControllerOperation } from "../sessions/session-controller.steer.js";
 import { testing } from "../sessions/session-controller.test-support.js";
@@ -17,6 +25,7 @@ const sessionEntry: SessionEntry = {
 
 async function createLocalTurn(
   beforeAdmission?: (preparation: ReplyToolAuthorityPreparation) => Promise<void>,
+  messageInjectionV2?: ReplyBackendMessageInjectionV2,
 ) {
   const operation = createReplyOperation({
     sessionKey: "agent:main:tui-steering",
@@ -29,6 +38,7 @@ async function createLocalTurn(
     sessionFile: "/tmp/local-steering-session.jsonl",
     runId: "local-run",
     beforeAdmission,
+    messageInjectionV2,
   });
   function steer(changes: Partial<Parameters<typeof steerEmbeddedSessionInput>[0]> = {}) {
     return steerEmbeddedSessionInput({
@@ -44,7 +54,10 @@ async function createLocalTurn(
   return { operation, queue, steer };
 }
 
-afterEach(() => testing.resetSessionControllerForTest());
+afterEach(() => {
+  setEmbeddedPluginApprovalBroker(null);
+  testing.resetSessionControllerForTest();
+});
 
 it("steers a local user turn through prepared controller admission", async () => {
   const { operation, queue, steer } = await createLocalTurn();
@@ -94,4 +107,62 @@ it("propagates source cancellation before native enqueue", async () => {
   resume.resolve();
   await expect(pending).rejects.toThrow("Local TUI stopped");
   expect(queue).not.toHaveBeenCalled();
+});
+
+it("ends the run's opted-in approval wait once the run accepts the Owner's input", async () => {
+  const broker = new EmbeddedPluginApprovalBroker();
+  setEmbeddedPluginApprovalBroker(broker);
+  const request = { title: "Send the email", description: "Email to the team" };
+  const optedIn = broker.request({
+    request: { ...request, runId: "local-run", endOnOwnerInput: true },
+    timeoutMs: 60_000,
+  });
+  const plain = broker.request({ request: { ...request, runId: "local-run" }, timeoutMs: 60_000 });
+  const plainId = broker.listPending()[1]?.id;
+  const { steer } = await createLocalTurn();
+
+  await expect(steer()).resolves.toMatchObject({ status: "accepted" });
+
+  await expect(optedIn).resolves.toMatchObject({ decision: null });
+  expect(broker.listPending().map((pending) => pending.id)).toEqual([plainId]);
+  broker.stop();
+  await expect(plain).rejects.toThrow("embedded plugin approval broker stopped");
+});
+
+it("ends the wait once a CLI run holds input it reads only after its blocked tool", async () => {
+  const broker = new EmbeddedPluginApprovalBroker();
+  setEmbeddedPluginApprovalBroker(broker);
+  const optedIn = broker.request({
+    request: {
+      title: "Send the email",
+      description: "Email to the team",
+      runId: "local-run",
+      endOnOwnerInput: true,
+    },
+    timeoutMs: 60_000,
+  });
+  // Claude Code starts queued input only after the tool that waits on the approval returns.
+  const started = createDeferredCore();
+  const { steer } = await createLocalTurn(
+    undefined,
+    createSteeredCliMessageInjection({
+      getInjection: () => ({
+        isAvailable: () => true,
+        queueMessage: async (_text, withCurrent, options) => {
+          await withCurrent(() => {});
+          options?.onSubmitted?.();
+          await started.promise;
+        },
+      }),
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      cwd: "/tmp",
+    }),
+  );
+
+  const steering = steer();
+
+  await expect(optedIn).resolves.toMatchObject({ decision: null });
+  started.resolve();
+  await expect(steering).resolves.toMatchObject({ status: "accepted" });
 });

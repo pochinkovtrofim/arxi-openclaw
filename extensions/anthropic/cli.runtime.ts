@@ -279,7 +279,9 @@ async function injectInput(
   turn: ClaudeCliTurn,
   text: string,
   withCurrent: (submit: () => void) => Promise<void>,
-  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext">,
+  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
+    onSubmitted?: () => void;
+  },
 ): Promise<void> {
   const uuid = randomUUID();
   const started = createDeferred<void>();
@@ -307,6 +309,12 @@ async function injectInput(
   } catch (error) {
     turn.injectedInputs.delete(uuid);
     throw error;
+  }
+  // Claude Code reads queued input only between tool rounds; the host may act on it now.
+  try {
+    options?.onSubmitted?.();
+  } catch {
+    // An observer cannot undo input the process already holds.
   }
   await started.promise;
 }

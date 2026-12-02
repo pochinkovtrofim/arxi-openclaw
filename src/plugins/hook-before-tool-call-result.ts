@@ -31,6 +31,8 @@ export type PluginHookBeforeToolCallResult = {
     timeoutMs?: number;
     /** Override timeout text and return the timeout as a blocked tool result. */
     timeoutReason?: string;
+    /** End the wait as its timeout would when the Owner writes into the waiting run. */
+    endOnOwnerInput?: boolean;
     allowedDecisions?: Array<"allow-once" | "allow-always" | "deny">;
     /** Opaque plugin-owned JSON retained with the approval, never common presentation. */
     pluginData?: Record<string, unknown>;

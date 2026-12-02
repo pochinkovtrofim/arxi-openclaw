@@ -315,6 +315,10 @@ export async function handlePendingApprovalRequest<
         decision: projectedDecision,
         createdAtMs: params.record.createdAtMs,
         expiresAtMs: params.record.expiresAtMs,
+        // As a wait does, an undecided end names why: a timeout is not a missing route.
+        ...(projectedDecision === null && params.record.terminalReason
+          ? { terminalReason: params.record.terminalReason }
+          : {}),
       },
       undefined,
     );

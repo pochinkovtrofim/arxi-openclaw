@@ -260,6 +260,39 @@ describe("createChannelApprovalHandlerFromCapability", () => {
     },
   );
 
+  it("finalizes a plugin approval that ended undecided as expired, not as a deny", async () => {
+    const buildResolvedResult = vi.fn().mockResolvedValue({ kind: "leave" });
+    const cancelDelivered = vi.fn();
+    const onFinalized = vi.fn();
+    const capability = makeNativeApprovalCapability({
+      eventKinds: ["plugin"],
+      buildResolvedResult,
+      cancelDelivered,
+      onFinalized,
+    });
+    const buildExpiredResult = vi.fn().mockResolvedValue({ kind: "leave" });
+    capability.nativeRuntime.presentation.buildExpiredResult = buildExpiredResult;
+    const approvalRuntime = await requireHandler({ capability });
+    const request = makePluginRequest("plugin:owner-input", {
+      turnSourceChannel: "test",
+      turnSourceTo: "origin-chat",
+    });
+
+    await approvalRuntime.handleRequested(request);
+    await approvalRuntime.handleResolved({
+      id: request.id,
+      decision: "deny",
+      ts: 1,
+      terminalStatus: "expired",
+    });
+
+    expect(buildExpiredResult).toHaveBeenCalledOnce();
+    expect(buildResolvedResult).not.toHaveBeenCalled();
+    expect(cancelDelivered).not.toHaveBeenCalled();
+    expect(onFinalized).toHaveBeenCalledWith(expect.objectContaining({ phase: "expired" }));
+    await approvalRuntime.stop();
+  });
+
   it.each(["resolved", "stop"] as const)(
     "continues %s cleanup after an unbind failure",
     async (phase) => {

@@ -87,6 +87,11 @@ Write prompt text for the person who will approve the action:
   that action.
 - `timeoutMs` defaults to 120000 (2 minutes) and is capped at 600000 (10
   minutes) regardless of the requested value.
+- `endOnOwnerInput: true` ends the wait as soon as the user writes into the
+  waiting run, exactly as the timeout would: the tool gets the `timeoutReason`
+  result and the approval expires, so a later decision on it is not applied.
+  Use it when the user should get an answer to a new message instead of waiting
+  for the approval.
 
 ## Declare approval scope
 

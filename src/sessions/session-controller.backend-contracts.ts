@@ -61,6 +61,11 @@ export type ReplyBackendQueueMessageOptions = {
   abortSignal?: AbortSignal;
   /** Releases arrival ordering once the runtime has actually accepted this queue item. */
   onQueueAccepted?: (accepted: boolean) => void;
+  /**
+   * The runtime holds this item but may read it only at its next boundary (a native
+   * CLI between tool rounds). Fires at most once, no later than acceptance.
+   */
+  onQueueSubmitted?: () => void;
   /** Releases per-input custody after commit, cancellation, or terminal rejection. */
   onQueueSettled?: () => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;

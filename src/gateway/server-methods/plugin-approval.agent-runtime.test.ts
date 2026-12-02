@@ -9,6 +9,7 @@ import {
 } from "../exec-approval-manager.test-support.js";
 import * as workerRunOwner from "../worker-environments/worker-turn-run-owner.js";
 import { waitForApprovalRequested } from "./approval-request.test-support.js";
+import { expirePluginApprovalsForOwnerInput } from "./approval-run-cancellation.js";
 import { createPluginApprovalHandlers } from "./plugin-approval.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -209,6 +210,36 @@ describe("plugin approval signed agent runtime", () => {
       expect(vi.mocked(opts.respond).mock.calls[0]?.[2]).toMatchObject({
         message: expect.stringContaining("signed plugin approval owner is unavailable"),
       });
+    });
+  });
+
+  it("ends an opted-in single-phase request on Owner input as a timeout, not a missing route", async (testContext) => {
+    const fixture = await approvalFixture(testContext, undefined, true);
+    const { manager } = fixture;
+    await fixture.run(async () => {
+      const opts = requestOptions({
+        request: {
+          title: "Send the email",
+          description: "Email to the team",
+          timeoutMs: 600_000,
+          endOnOwnerInput: true,
+        },
+        identity: { ...identityWithoutExecution(), approvalOwnerPluginId: "mail" },
+      });
+      const { pending, id } = await requestApproval(fixture, opts);
+      expect((await manager.getSnapshot(id))?.request).toMatchObject({
+        runId: "run-1",
+        endOnOwnerInput: true,
+      });
+
+      expect(await expirePluginApprovalsForOwnerInput({ runId: "run-1", manager })).toBe(1);
+      await pending;
+
+      expect(opts.respond).toHaveBeenCalledExactlyOnceWith(
+        true,
+        expect.objectContaining({ id, decision: null, terminalReason: "timeout" }),
+        undefined,
+      );
     });
   });
 

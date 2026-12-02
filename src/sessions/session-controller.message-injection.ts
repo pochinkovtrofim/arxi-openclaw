@@ -576,12 +576,23 @@ async function beginPreparedReplyMessageInjectionTarget(
       owner.acceptParticipant?.(participant);
     }
   };
+  let submitted = false;
+  const reportSubmitted = () => {
+    if (!submitted) {
+      submitted = true;
+      queueOptions?.onQueueSubmitted?.();
+    }
+  };
   const settleAcceptance = (accepted: boolean) => {
     if (acceptanceSettled) {
       return;
     }
     acceptanceSettled = true;
     acceptance.resolve(accepted);
+    if (accepted) {
+      // Runtimes without an earlier submission receipt hold the item once they accept it.
+      reportSubmitted();
+    }
     queueOptions?.onQueueAccepted?.(accepted);
   };
   const runtimeQueueOptions: ReplyBackendQueueMessageOptions = {
@@ -598,6 +609,7 @@ async function beginPreparedReplyMessageInjectionTarget(
             : {}),
         }
       : {}),
+    onQueueSubmitted: reportSubmitted,
     onQueueAccepted: (accepted) => {
       // Refuse only after ruling out uncertain question dispatch, which retains replay custody.
       if (accepted) {

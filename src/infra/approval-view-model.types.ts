@@ -118,5 +118,5 @@ export type ApprovalViewModel = PendingApprovalView | ResolvedApprovalView | Exp
 export type ApprovalRequest = ApprovalRequestInput;
 export type ApprovalResolved =
   | (ExecApprovalResolved & { applicationStatus?: never; terminalStatus?: never })
-  | (PluginApprovalResolved & { applicationStatus?: never; terminalStatus?: never })
+  | (PluginApprovalResolved & { applicationStatus?: never })
   | SystemAgentApprovalResolved;

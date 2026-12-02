@@ -243,7 +243,10 @@ export type CliBackendMessageInjection = {
     text: string,
     withCurrent: (submit: () => void) => Promise<void>,
     /** Per-input attribution and private context; never inherit the initial turn's. */
-    options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext">,
+    options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
+      /** Call once the native process holds the input, before it starts reading it. */
+      onSubmitted?: () => void;
+    },
   ): Promise<void>;
 };
 
