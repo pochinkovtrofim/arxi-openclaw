@@ -227,7 +227,10 @@ can still fail. It is not a disk-space limit or a universal OpenAI model limit.
 
 Inline images can consume many bytes while using comparatively few model tokens.
 Native Codex compaction uses token pressure, so image-heavy history can hit this
-transport limit first. Remote compaction also sends history to the model and can
+transport limit first. To keep token pressure ahead of it, OpenClaw re-encodes
+each dynamic tool image over 128 KiB as JPEG at the same pixel size before Codex
+sees it (transparency is flattened), so coordinates read off a screenshot still hold; the `computer` tool's
+frames keep their exact bytes. Remote compaction also sends history to the model and can
 fail for the same reason. A completed compaction does not guarantee that the next
 request's retained images fit the relay limit.
 

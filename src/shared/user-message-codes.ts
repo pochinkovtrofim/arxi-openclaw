@@ -55,6 +55,7 @@ export const FIXED_USER_MESSAGE_CODES = [
   "streaming_invalid",
   "timeout",
   "tls_certificate",
+  "tool_actions_may_have_run",
   "unknown_error",
 ] as const;
 

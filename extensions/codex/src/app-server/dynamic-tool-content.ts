@@ -1,9 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
-import { isToolResultError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { embeddedAgentLog, isToolResultError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sanitizeInlineImageDataUrl } from "openclaw/plugin-sdk/inline-image-data-url-runtime";
 import type { ImageContent, TextContent } from "openclaw/plugin-sdk/llm";
+import {
+  getImageMetadata,
+  IMAGE_REDUCE_QUALITY_STEPS,
+  resizeToJpeg,
+} from "openclaw/plugin-sdk/media-runtime";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
@@ -94,6 +99,68 @@ function enforceWholeSkillResult(
     : failedToolResult(
         `This Codex turn cannot deliver the whole skill within its ${maxChars}-character weighted output budget. No instructions were returned; use a harness with a larger instruction budget.`,
       );
+}
+
+/**
+ * What one tool-result image may add to the native Codex thread. Codex keeps every
+ * image inline and compacts by tokens, so full PNG screenshots (about 0.9 MiB each)
+ * filled the inference relay's 32 MiB request limit after 34 of them, with the
+ * thread at about 180k tokens. As JPEG under this budget, roughly 190 screenshots
+ * fit, so token compaction comes first.
+ */
+export const CODEX_TOOL_IMAGE_MAX_BYTES = 128 * 1024;
+
+/** Re-encodes oversized images as JPEG at the same pixel size, so coordinates read off them hold. */
+export async function compactToolResultImages(
+  result: AgentToolResult<unknown>,
+): Promise<AgentToolResult<unknown>> {
+  if (!result.content.some((item) => item.type === "image" && oversized(item))) {
+    return result;
+  }
+  const content = await Promise.all(
+    result.content.map(async (item) =>
+      item.type === "image" && oversized(item) ? await compactImage(item) : item,
+    ),
+  );
+  return { ...result, content };
+}
+
+// Base64 carries 3 bytes in 4 characters.
+const oversized = (image: ImageContent) =>
+  Math.floor((image.data.length * 3) / 4) > CODEX_TOOL_IMAGE_MAX_BYTES;
+
+async function compactImage(image: ImageContent): Promise<ImageContent> {
+  try {
+    const buffer = Buffer.from(image.data, "base64");
+    const meta = await getImageMetadata(buffer);
+    if (!meta) {
+      return image;
+    }
+    let smallest: Buffer | undefined;
+    for (const quality of IMAGE_REDUCE_QUALITY_STEPS) {
+      const jpeg = await resizeToJpeg({
+        buffer,
+        maxSide: Math.max(meta.width, meta.height),
+        quality,
+        withoutEnlargement: true,
+      });
+      if (!smallest || jpeg.byteLength < smallest.byteLength) {
+        smallest = jpeg;
+      }
+      if (jpeg.byteLength <= CODEX_TOOL_IMAGE_MAX_BYTES) {
+        break;
+      }
+    }
+    return smallest && smallest.byteLength < buffer.byteLength
+      ? { type: "image", data: smallest.toString("base64"), mimeType: "image/jpeg" }
+      : image;
+  } catch (error) {
+    // Without an image backend, or for bytes it cannot decode, the image goes as it came.
+    embeddedAgentLog.warn("codex tool image kept at its original size", {
+      error: error instanceof Error ? error.name : typeof error,
+    });
+    return image;
+  }
 }
 
 export function convertToolContents(

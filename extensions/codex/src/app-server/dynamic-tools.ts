@@ -64,7 +64,11 @@ import {
   type CodexDynamicToolSchemaQuarantine,
   type CodexToolDescriptor,
 } from "./dynamic-tool-catalog.js";
-import { convertToolContents, createCodexToolResultPresentation } from "./dynamic-tool-content.js";
+import {
+  compactToolResultImages,
+  convertToolContents,
+  createCodexToolResultPresentation,
+} from "./dynamic-tool-content.js";
 import {
   readDynamicToolErrorCode,
   readThrownDynamicToolErrorCode,
@@ -507,7 +511,10 @@ export function createCodexDynamicToolBridge(params: {
             isError: rawIsErrorForPresentation,
             result: event.result,
           });
-          const result = await presentSkillResult(toolName, middlewareResult);
+          const presented = await presentSkillResult(toolName, middlewareResult);
+          // The computer tool binds its coordinates to the exact frame bytes it returned.
+          const result =
+            toolName === "computer" ? presented : await compactToolResultImages(presented);
           presentationIsError = rawIsErrorForPresentation || isToolResultError(result);
           // A successful spawn is durable before presentation middleware can rewrite details.
           const acceptedSessionSpawn =

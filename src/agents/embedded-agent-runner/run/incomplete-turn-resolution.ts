@@ -2,6 +2,7 @@ import { hasOnlyAssistantReasoningContent } from "@openclaw/ai/internal/shared";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { renderUserMessage } from "../../../shared/user-message.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
@@ -200,7 +201,7 @@ export function resolveIncompleteTurnPayloadText(params: {
       : undefined);
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
     return promptFailureText
-      ? `${promptFailureText} Note: some tool actions may have already been executed — please verify before retrying.`
+      ? `${promptFailureText} ${renderUserMessage({ code: "tool_actions_may_have_run" }, "Note: some tool actions may have already been executed — please verify before retrying.")}`
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
   }
   if (textToolCallFailureText) {
