@@ -21,8 +21,12 @@ Ops artifact/golden, lifecycle fences, rollback and real Telegram acceptance.
 - `VISION.md` supplies direction. Read linked guidance only for the changed seam.
   Preserve user decisions; old assistant text, memories and reports are clues,
   not current state or permission. Search current source for moved documentation.
-- For Codex protocol/runtime changes, inspect the matching source version; the
-  workspace `codex/` checkout alone does not prove installed-version equivalence.
+- When changing `src/cron/` trigger-state or timer-execution paths or
+  `src/plugins/service-cron.ts`, check `.claude/skills/verify-held-messages/SKILL.md`
+  in the monorepo; when changing `src/infra/gateway-suspend-coordinator.ts`,
+  check `verify-owner-residency`; when changing `src/infra/outbound`
+  delivery-queue reconciliation (including `delivery-queue-recovery.ts`), check
+  both `verify-reply-handoff` and `verify-held-messages`.
 - Repair the owning invariant and prove the failing behavior. Do not hide failures
   with retries, larger timeouts, weaker assertions or mocks. Expand only when
   evidence requires it; keep unrelated refactors outside the requested release.
@@ -89,8 +93,7 @@ when installing dependencies or running checks. All commands execute on the serv
   links/formatting on the server. No runtime rebuild, behavior test, or automatic
   review loop is required unless the change actually alters such a contract.
 - Bounded code fixes: focused owner tests, relevant changed type/lint/guard
-  checks, and a direct diff review. Use `$autoreview` only when explicitly
-  requested or a concrete unresolved risk calls for independent review. Broaden
+  checks, and PR review as the containing Ro workspace `AGENTS.md` says. Broaden
   or repeat proof only for accepted fixes, failures, or new evidence.
 - Before merge, a code change passes the release's fork suites at its rebased
   head, from a monorepo checkout of `origin/main`:
@@ -102,14 +105,15 @@ when installing dependencies or running checks. All commands execute on the serv
 - Auth, isolation, durability, migrations, public protocols, delivery, ordering,
   recovery, packaging, and releases need their applicable boundary/regression
   and integration gates for the changed contract; the category alone does not
-  require a full suite, extra review agent, or repeated autoreview. Preserve
-  exact-head evidence.
-- Choose tests by the affected contract; `$openclaw-testing` helps when selection
-  is unclear. Upstream hosted-compute recipes do not apply to Ro.
+  require a full suite or extra review loops. Preserve exact-head evidence.
+- Choose tests by the affected contract (`.agents/skills/openclaw-testing` helps
+  when selection is unclear). Upstream hosted-compute recipes do not apply to Ro.
 - UI changes need inspected before/after captures from an isolated running surface.
   Gateway flows use an isolated state directory and owned port. Channel-visible
   behavior can use boundary harness proof for development; runtime release still
-  requires the real Telegram canary (`$telegram-e2e-userbot` on the server).
+  requires Ro's real Telegram canary (`ops/scripts/release.mjs`,
+  `ops/scripts/telegram-test-client.sh` and `ops/scripts/production-live-canary.sh`
+  per the containing Ro workspace `AGENTS.md` and `ops/AGENTS.md`).
 - Do not bypass failing gates. Fix task-related failures; identify unrelated
   current-main failures with scoped evidence and report remaining blockers.
   Report exactly which proof is missing when the environment cannot provide it.
@@ -125,21 +129,14 @@ Read [.agents/guidance/tests.md](.agents/guidance/tests.md) when writing tests o
 setting up proof. Use disposable state and isolated gateways; never weaken checks
 or alter operator state to manufacture a passing result.
 
-## ClawSweeper Review Policy
-
-Use [.agents/guidance/clawsweeper-review.md](.agents/guidance/clawsweeper-review.md)
-for ClawSweeper reviews and its review findings, not as a preflight for all tasks.
-
 ## GitHub / PRs
 
 Use [.agents/guidance/github.md](.agents/guidance/github.md) when creating or
-managing issues, PRs, reviews, or landing. Ro's server-receipt landing contract
-above takes precedence over upstream CI and `scripts/pr` procedures.
-`CODEOWNERS` routes reviewers; it does not itself establish enforced approval.
-Preserve restricted/security ownership and verify actual protection rules when
-relevant. For upstream ownership/review governance changes, follow the organization
-owner authorization requirements in `CONTRIBUTING.md`; Ro fork policy changes
-follow the Ro owner's explicit direction. Neither waives GitHub-enforced review.
+managing issues, PRs, reviews, or landing. Ro's landing path in the containing
+workspace `AGENTS.md` (`node ops/scripts/land.mjs --fork DIR` from a monorepo
+checkout at `origin/main`, or `gh pr merge --squash --match-head-commit <sha>`
+for `source`-only changes) takes precedence over upstream CI and `scripts/pr`
+procedures.
 
 ## Tooling Gotchas
 
@@ -165,7 +162,6 @@ shell/Git/GitHub problem; it is not required reading before ordinary commands.
 - `main`: no merge commits; rebase on latest `origin/main` before push. After one green run plus clean rebase sanity, do not chase moving `main` with repeated full gates.
 - User says `commit`: your changes only; `commit all`: all changes in grouped chunks; `push`: may `git pull --rebase` first.
 - Do not delete/rename unexpected files; ask if blocking, else ignore.
-- Bulk PR close/reopen >50: ask with count/scope.
 
 ## Security / Release
 
@@ -176,9 +172,8 @@ shell/Git/GitHub problem; it is not required reading before ordinary commands.
 - Necessary dependency patches/overrides/vendor fixes are implementation decisions within the requested repair. Record their reason and validate the affected dependency contract; unrelated dependency changes remain outside scope. Patched dependencies use exact versions.
 - Release/package guards: no hard-coded retired-package denylists; use generic artifact/dependency checks or fix build source.
 - `pnpm-lock.yaml` is the product dependency security review surface; `.github/release/clawhub-cli/package-lock.json` separately pins trusted release tooling. Published packages bundle runtime dependencies where configured and never ship lockfiles; other npm-format locks exist only transiently during checks and publish staging.
-- A Ro ship/deploy request authorizes its versioning and activation through current Ops contracts without another approval. Publishing upstream OpenClaw packages is a separate scope; when explicitly requested, use `$release-openclaw-maintainer` (nightlies: `$release-openclaw-nightly`). Disabled upstream release CI does not apply to the Ro fork.
+- A Ro ship/deploy request authorizes its versioning and activation through current Ops contracts without another approval. Disabled upstream release CI does not apply to the Ro fork.
 - During an active release, freeze the operator-selected cut SHA and release identity through publish and verification; touch `main` only for the smallest critical main-owned blocker or on operator request, then return to the release branch.
-- GHSA/advisories: never create, open, draft, update, publish, or otherwise mutate a GitHub Security Advisory, GHSA temporary fork, private security-review repository, or security-only review artifact unless the user explicitly asks for that exact advisory/security workflow action. Terms such as "security-sensitive", "hardening", "private review", "unshipped", or "unreleased" grant no advisory authority; unshipped hardening uses the normal code/PR workflow. Routes: `$openclaw-ghsa-maintainer` / `$security-triage`. Secret scanning: `$openclaw-secret-scanning-maintainer`.
 
 ## Platform / Ops
 
