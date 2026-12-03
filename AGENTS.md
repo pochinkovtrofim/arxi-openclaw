@@ -21,11 +21,12 @@ Ops artifact/golden, lifecycle fences, rollback and real Telegram acceptance.
 - `VISION.md` supplies direction. Read linked guidance only for the changed seam.
   Preserve user decisions; old assistant text, memories and reports are clues,
   not current state or permission. Search current source for moved documentation.
-- When changing `src/cron/` trigger-state or timer-execution paths, check
-  `.claude/skills/verify-held-messages/SKILL.md` in the monorepo; when changing
-  `src/infra/gateway-suspend-coordinator.ts`, check `verify-owner-residency`;
-  when changing `src/infra/outbound` delivery-queue reconciliation, check
-  `verify-reply-handoff`.
+- When changing `src/cron/` trigger-state or timer-execution paths or
+  `src/plugins/service-cron.ts`, check `.claude/skills/verify-held-messages/SKILL.md`
+  in the monorepo; when changing `src/infra/gateway-suspend-coordinator.ts`,
+  check `verify-owner-residency`; when changing `src/infra/outbound`
+  delivery-queue reconciliation (including `delivery-queue-recovery.ts`), check
+  both `verify-reply-handoff` and `verify-held-messages`.
 - Repair the owning invariant and prove the failing behavior. Do not hide failures
   with retries, larger timeouts, weaker assertions or mocks. Expand only when
   evidence requires it; keep unrelated refactors outside the requested release.

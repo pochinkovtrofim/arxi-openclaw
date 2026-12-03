@@ -19,10 +19,10 @@ over every example below.
 - Never push proof assets (images/videos) to any product repo branch; do not
   commit `.github/pr-assets`.
 - Landing in the Ro fork:
-  - Code changes: pass `node ops/scripts/checks.mjs run --fork <head> --only fork,fork-changed,fork-ops`
-    and land with `node ops/scripts/land.mjs --fork DIR` from a monorepo checkout
-    at `origin/main`, before any paired monorepo PR (containing workspace
-    `AGENTS.md`).
+  - Code changes: from a monorepo checkout at `origin/main`, pass
+    `node ops/scripts/checks.mjs run --fork <head> --only fork,fork-changed,fork-ops`
+    and land with `node ops/scripts/land.mjs --fork DIR`, before any paired
+    monorepo PR (containing workspace `AGENTS.md`).
   - `source`-only changes (docs and instructions): may merge directly with
     `gh pr merge --squash --match-head-commit <sha>` after diff/link/format
     checks.
