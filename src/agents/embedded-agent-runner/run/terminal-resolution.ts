@@ -11,6 +11,7 @@ import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagn
 import type { AssistantMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
+import { classifySessionKind } from "../../../sessions/classify-session-kind.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -384,6 +385,9 @@ export async function resolveEmbeddedRunTerminal(input: {
   });
 }
 
+const SUBSCRIPTION_LIMIT_CODE = "subscription_limit";
+const RATE_LIMIT_STATUS = 429;
+
 async function completeEmbeddedRun(
   input: Parameters<typeof resolveEmbeddedRunTerminal>[0] & {
     continuationPending: boolean;
@@ -408,6 +412,15 @@ async function completeEmbeddedRun(
   const storageFailureText = renderStorageFailureSummary(
     classifyGatewayStorageFailure(terminalFailure),
   );
+  const failureResetAtMs = (terminalFailure as { resetAtMs?: unknown }).resetAtMs;
+  const resetAtMs = typeof failureResetAtMs === "number" ? failureResetAtMs : undefined;
+  const failureStatus = (terminalFailure as { status?: unknown }).status;
+  const httpStatus = typeof failureStatus === "number" ? failureStatus : undefined;
+  // Nothing this run did would be repeated by a second run: the host may run it again.
+  const replaySafe =
+    input.attempt.replayMetadata.replaySafe &&
+    !input.replayState.hadPotentialSideEffects &&
+    !input.replayState.replayInvalid;
   // Warning suppression is presentation only: an unrecovered terminal failure
   // must retain error metadata and must not enter successful auth/trace bookkeeping.
   const error =
@@ -418,6 +431,9 @@ async function completeEmbeddedRun(
           code:
             extractErrorCode(terminalFailure) ??
             resolveCurrentAttemptAssistant(input.attempt)?.errorCode,
+          ...(resetAtMs === undefined ? {} : { resetAtMs }),
+          ...(httpStatus === undefined ? {} : { httpStatus }),
+          ...(replaySafe ? { replaySafe } : {}),
           fallbackSafe: input.incompleteTurnFallbackSafe ?? false,
           terminalPresentation: input.terminalToolPresentation !== undefined,
         }
@@ -511,10 +527,19 @@ async function completeEmbeddedRun(
   // fills only an otherwise empty yielded turn and must not duplicate visible output.
   // A length stop delivers partial text, so it is labeled instead of dropped. (#76477)
   const isMissingReplyNotice = isHostMissingReplyNoticeText(input.incompleteTurnText);
+  // The host answers a private chat's used-up subscription (with its reset time) and
+  // a rate-limited run nothing of which ran: it waits and runs the message again.
+  // OpenClaw's own failure text would only be a second, wrong one. A group has no
+  // such host notice, so its text stays.
+  const hostAnswers =
+    classifySessionKind(input.runParams.sessionKey ?? "", undefined) === "direct" &&
+    (error?.code === SUBSCRIPTION_LIMIT_CODE ||
+      (error?.httpStatus === RATE_LIMIT_STATUS && error.replaySafe === true));
   const suppressErrorNotice =
-    isMissingReplyNotice && !shouldDeliverMissingReplyNotice(input.runParams);
+    hostAnswers || (isMissingReplyNotice && !shouldDeliverMissingReplyNotice(input.runParams));
   const suppressMissingReplyNotice =
-    isMissingReplyNotice && (input.incompleteTurnFallbackSafe === true || suppressErrorNotice);
+    hostAnswers ||
+    (isMissingReplyNotice && (input.incompleteTurnFallbackSafe === true || suppressErrorNotice));
   const incompleteText =
     input.terminalToolPresentation && input.incompleteTurnText !== undefined
       ? input.terminalToolPresentation.concat("\n\n", input.incompleteTurnText)
@@ -562,7 +587,7 @@ async function completeEmbeddedRun(
   );
   const terminalReply = sourceFinal
     ? sanitizeAgentRunTerminalReply(sourceFinal.text ?? "")
-    : isMissingReplyNotice
+    : isMissingReplyNotice || hostAnswers
       ? { disposition: "empty" as const }
       : (error && input.settledTurnFinalizationOutcome !== "answered") ||
           incompleteText !== undefined

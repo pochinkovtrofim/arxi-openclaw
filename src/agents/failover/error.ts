@@ -82,6 +82,8 @@ export class FailoverError extends Error {
   readonly soonestCooldownExpiry?: number | null;
   /** When a used-up subscription resets (code subscription_limit), as epoch milliseconds. */
   readonly resetAtMs?: number;
+  /** True when the run failed before any attempt could act: running it again repeats nothing. */
+  readonly replaySafe?: boolean;
   /** Absolute provider reset, preserved when diagnostics become user-facing text. */
   readonly rateLimitResetAt?: number;
 
@@ -110,6 +112,7 @@ export class FailoverError extends Error {
     this.attempts = params.attempts;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.resetAtMs = params.resetAtMs;
+    this.replaySafe = params.replaySafe;
     this.rateLimitResetAt = params.rateLimitResetAt;
   }
 }

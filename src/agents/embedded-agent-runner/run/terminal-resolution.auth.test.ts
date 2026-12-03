@@ -75,6 +75,83 @@ describe("terminal auth resolution", () => {
     expect(text).not.toContain("Couldn't sign in");
   });
 
+  it.each([
+    {
+      name: "subscription limit, private",
+      code: "subscription_limit",
+      status: 429,
+      safe: false,
+      sessionKey: "agent:main:external:x",
+      silent: true,
+    },
+    {
+      name: "subscription limit, group",
+      code: "subscription_limit",
+      status: 429,
+      safe: false,
+      sessionKey: "agent:main:arxi:group:g:topic:1",
+      silent: false,
+    },
+    {
+      name: "rate limit, nothing done",
+      code: undefined,
+      status: 429,
+      safe: true,
+      sessionKey: "agent:main:external:x",
+      silent: true,
+    },
+    {
+      name: "rate limit, side effects",
+      code: undefined,
+      status: 429,
+      safe: false,
+      sessionKey: "agent:main:external:x",
+      silent: false,
+    },
+    {
+      name: "overload, nothing done",
+      code: undefined,
+      status: 503,
+      safe: true,
+      sessionKey: "agent:main:external:x",
+      silent: false,
+    },
+  ])("answers a provider refusal only where the host does: $name", async (testCase) => {
+    const resetAtMs = 1_770_000_000_000;
+    const replay = { hadPotentialSideEffects: !testCase.safe, replaySafe: testCase.safe };
+    const resolved = await resolveTerminal({
+      assistant: emptyAssistant({ stopReason: "error" }),
+      attemptOverrides: {
+        terminal: {
+          kind: "failed",
+          source: "prompt",
+          error: Object.assign(new Error("Provider refused the request."), {
+            status: testCase.status,
+            ...(testCase.code ? { code: testCase.code, resetAtMs } : {}),
+          }),
+        },
+        replayMetadata: replay,
+        currentAttemptReplayMetadata: replay,
+      },
+      replayState: { hadPotentialSideEffects: !testCase.safe, replayInvalid: !testCase.safe },
+      runParams: { sessionKey: testCase.sessionKey },
+    });
+    expectComplete(resolved);
+    const { error, suppressErrorNotice } = resolved.result.meta;
+    expect(error).toMatchObject({
+      httpStatus: testCase.status,
+      ...(testCase.code ? { code: testCase.code, resetAtMs } : {}),
+    });
+    expect(error?.replaySafe === true).toBe(testCase.safe);
+    expect(suppressErrorNotice === true).toBe(testCase.silent);
+    const texts = (resolved.result.payloads ?? []).map((payload) => payload.text ?? "");
+    // Only a plain provider failure after tools ran keeps the verify warning.
+    expect(texts.join("").includes("verify before retrying")).toBe(
+      !testCase.code && !testCase.safe && !testCase.silent,
+    );
+    expect(texts.some((text) => text.trim())).toBe(!testCase.silent);
+  });
+
   it("still reports an incomplete turn when auth failure bookkeeping rejects", async () => {
     const maybeMarkAuthProfileFailure = vi
       .fn<() => Promise<void>>()

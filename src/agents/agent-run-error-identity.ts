@@ -26,6 +26,8 @@ export type AgentRunErrorIdentity = {
   httpStatus?: number;
   /** When a subscription limit lifts, as epoch milliseconds, if the error knew it. */
   resetAtMs?: number;
+  /** True when the run did nothing a second run would repeat (no tool with side effects). */
+  replaySafe?: boolean;
 };
 
 const TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -104,6 +106,7 @@ function thrownFacts(value: unknown): {
   code?: string;
   origin?: string;
   resetAtMs?: number;
+  replaySafe?: boolean;
 } {
   if (!(value instanceof Error)) {
     return {};
@@ -114,6 +117,7 @@ function thrownFacts(value: unknown): {
     code: token(typeof code === "number" ? String(code) : code),
     origin: errorOrigin(value),
     resetAtMs: resetAtMs((value as { resetAtMs?: unknown }).resetAtMs),
+    replaySafe: (value as { replaySafe?: unknown }).replaySafe === true ? true : undefined,
   };
 }
 
@@ -126,6 +130,11 @@ export function describeAgentRunErrorIdentity(params: {
   error?: unknown;
   kind?: unknown;
   failoverCode?: unknown;
+  /** The reset a result error carried when no thrown value is at hand. */
+  resetAtMs?: unknown;
+  replaySafe?: unknown;
+  /** The provider status a result error carried when no observation did. */
+  httpStatus?: unknown;
   observation?: unknown;
 }): AgentRunErrorIdentity | undefined {
   const thrown = thrownFacts(params.error);
@@ -142,9 +151,10 @@ export function describeAgentRunErrorIdentity(params: {
     failoverReason: observation?.failoverReason,
     providerRuntimeFailureKind: observation?.providerRuntimeFailureKind,
     providerErrorType: observation?.providerErrorType,
-    httpStatus: observation?.httpStatus,
+    httpStatus: observation?.httpStatus ?? params.httpStatus,
     // A failover wrapper hides the usage-limit error one level down.
-    resetAtMs: thrown.resetAtMs ?? cause.resetAtMs,
+    resetAtMs: thrown.resetAtMs ?? cause.resetAtMs ?? params.resetAtMs,
+    replaySafe: thrown.replaySafe ?? cause.replaySafe ?? params.replaySafe,
   });
 }
 
@@ -168,6 +178,9 @@ export function normalizeAgentRunErrorIdentity(value: unknown): AgentRunErrorIde
   const reset = resetAtMs(source.resetAtMs);
   if (reset) {
     identity.resetAtMs = reset;
+  }
+  if (source.replaySafe === true) {
+    identity.replaySafe = true;
   }
   return Object.keys(identity).length > 0 ? identity : undefined;
 }

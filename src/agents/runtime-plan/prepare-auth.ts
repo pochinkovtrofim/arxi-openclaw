@@ -85,6 +85,8 @@ function createAuthProfileCooldownError(
       model: params.modelId,
       profileId,
       ...subscriptionLimit,
+      // Refused before any attempt began: nothing ran.
+      ...(subscriptionLimit ? { replaySafe: true } : {}),
     },
   );
 }

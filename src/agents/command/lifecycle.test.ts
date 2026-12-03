@@ -255,6 +255,42 @@ describe("createAgentCommandLifecycle", () => {
     },
   );
 
+  it("names a subscription limit the same on the thrown and the result route", () => {
+    const resetAtMs = 1_770_000_000_000;
+    const limit = Object.assign(new Error("Codex reported a usage or quota limit."), {
+      code: "subscription_limit",
+      resetAtMs,
+      replaySafe: true,
+    });
+    createLifecycle().emitBasicError(limit);
+    const thrown = emittedEvent().data.errorIdentity;
+    emitAgentEvent.mockClear();
+
+    createLifecycle().emitResultError(
+      {
+        payloads: [],
+        meta: {
+          durationMs: 0,
+          error: {
+            kind: "incomplete_turn",
+            message: limit.message,
+            code: "subscription_limit",
+            resetAtMs,
+            replaySafe: true,
+            httpStatus: 429,
+          },
+        },
+      },
+      false,
+      terminal(),
+    );
+    const result = emittedEvent().data.errorIdentity;
+
+    expect(thrown).toMatchObject({ code: "subscription_limit", resetAtMs });
+    expect(result).toMatchObject({ code: "subscription_limit", resetAtMs, replaySafe: true });
+    expect(thrown).toMatchObject({ replaySafe: true });
+  });
+
   it.each([
     { message: "Context compaction failed.", expected: "Context compaction failed." },
     { message: "  ", expected: "Agent run failed" },

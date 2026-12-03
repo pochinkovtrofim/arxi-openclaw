@@ -18,6 +18,7 @@ import {
 } from "./rate-limit-cache.js";
 import {
   CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
+  resolveCodexSubscriptionBlockResetAtMs,
   formatCodexUsageLimitErrorMessage,
   resolveCodexUsageLimitResetAtMs,
   shouldRefreshCodexRateLimitsForUsageLimitMessage,
@@ -321,6 +322,44 @@ export async function refreshCodexUsageLimitPromptError(params: {
       rateLimits: readRecentCodexRateLimits(params.client),
     },
   });
+}
+
+// A mid-stream usage limit can reach us as a plain 429 (rateLimitExceeded or exhausted
+// retries) with no usageLimitExceeded info. The account's own limits decide: only a
+// blocking snapshot with a known reset turns it into the subscription limit.
+export async function refreshCodexRateLimitedPromptError(params: {
+  client: CodexAppServerClient;
+  promptError: unknown;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<CodexUsageLimitErrorResult | undefined> {
+  const error = params.promptError;
+  if (
+    !(error instanceof Error) ||
+    error instanceof CodexUsageLimitPromptError ||
+    (error as { status?: unknown }).status !== 429
+  ) {
+    return undefined;
+  }
+  const rateLimits = await readCodexRateLimitsFromAppServerForUsageLimitError(params);
+  const resetAtMs = resolveCodexSubscriptionBlockResetAtMs(rateLimits);
+  if (resetAtMs === undefined) {
+    return undefined;
+  }
+  const message = formatCodexUsageLimitErrorMessage({
+    message: error.message,
+    codexErrorInfo: "usageLimitExceeded",
+    rateLimits,
+    rateLimitsAuthoritative: true,
+  });
+  return message
+    ? {
+        message,
+        resetAtMs,
+        promptError: new CodexUsageLimitPromptError(message, resetAtMs, error.message),
+        rateLimitsForProfile: rateLimits,
+      }
+    : undefined;
 }
 
 async function refreshCodexUsageLimitError(params: {

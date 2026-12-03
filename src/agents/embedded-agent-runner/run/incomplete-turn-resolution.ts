@@ -1,5 +1,6 @@
 import { hasOnlyAssistantReasoningContent } from "@openclaw/ai/internal/shared";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { renderUserMessage } from "../../../shared/user-message.js";
@@ -199,7 +200,14 @@ export function resolveIncompleteTurnPayloadText(params: {
           code: failureFacts.code,
         }))
       : undefined);
-  if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
+  // A used-up subscription is not a tool failure: the host tells the Owner, and
+  // "verify before retrying" would send them back to a plan that refuses them.
+  // A plain provider 429 keeps the warning when tools may have run.
+  const subscriptionLimit = extractErrorCode(promptError) === "subscription_limit";
+  if (
+    !subscriptionLimit &&
+    (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects)
+  ) {
     return promptFailureText
       ? `${promptFailureText} ${renderUserMessage({ code: "tool_actions_may_have_run" }, "Note: some tool actions may have already been executed — please verify before retrying.")}`
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;

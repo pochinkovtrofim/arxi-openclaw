@@ -214,6 +214,30 @@ export function summarizeCodexAccountRateLimits(
   ];
 }
 
+/**
+ * When the account's subscription limit lifts, if the account says it is blocked:
+ * ordinary usage not allowed, or no word on it and the codex limit itself blocked.
+ * A blocked secondary limit (another limitId) beside an account that allows
+ * ordinary usage, or says nothing of it, is not the subscription limit.
+ */
+export function resolveCodexSubscriptionBlockResetAtMs(
+  value: JsonValue | undefined,
+  nowMs = Date.now(),
+): number | undefined {
+  const ordinaryUsageAllowed = readOrdinaryUsageAllowed(value);
+  if (ordinaryUsageAllowed === true || ordinaryUsageAllowed === null) {
+    return undefined;
+  }
+  const snapshots = collectCodexRateLimitSnapshots(value);
+  const blocking =
+    ordinaryUsageAllowed === false
+      ? selectBlockingRateLimitSnapshot(snapshots, ordinaryUsageAllowed)
+      : snapshots.find(
+          (snapshot) => snapshotHasLimitBlock(snapshot) && isCodexLimitSnapshot(snapshot),
+        );
+  return blocking ? selectSnapshotBlockingReset(blocking, nowMs)?.resetsAtMs : undefined;
+}
+
 export function resolveCodexUsageLimitResetAtMs(
   value: JsonValue | undefined,
   nowMs = Date.now(),

@@ -194,6 +194,12 @@ export type EmbeddedAgentRunMeta = {
       | "hook_block";
     message: string;
     code?: string;
+    /** When a used-up subscription resets (code subscription_limit), epoch milliseconds. */
+    resetAtMs?: number;
+    /** The provider's HTTP status when the failure carried one. */
+    httpStatus?: number;
+    /** True when nothing this run did would be repeated by running it again. */
+    replaySafe?: boolean;
     /** True only when model fallback can retry this terminal error without repeating side effects. */
     fallbackSafe?: boolean;
     /** True when the payload includes a trusted structured terminal tool summary. */

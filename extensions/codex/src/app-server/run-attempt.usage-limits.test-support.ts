@@ -369,6 +369,99 @@ export function registerCodexUsageLimitTests() {
     });
 
     it.each([
+      { codexErrorInfo: "rateLimitExceeded" },
+      { codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
+    ])(
+      "names a mid-run 429 the subscription limit when the account's limits are used up: $codexErrorInfo",
+      async ({ codexErrorInfo }) => {
+        const resetsAt = Math.ceil(Date.now() / 1000) + 120;
+        const harness = createStartedThreadHarness(async (method) =>
+          method === "account/rateLimits/read" ? rateLimitsUpdated(resetsAt).params : undefined,
+        );
+        const params = createUsageParams("mid-run-429-agent");
+        saveAuthProfileStore(params.authProfileStore, params.agentDir);
+        const run = runCodexAppServerAttempt(params);
+        await waitForRequest(harness, run, "turn/start");
+        await harness.notify(
+          turnCompleted({
+            id: "turn-1",
+            status: "failed",
+            error: { message: "Too many requests; please retry later.", codexErrorInfo },
+          }),
+        );
+
+        const error = expectUsageLimitPromptError(await run);
+
+        expect(error).toMatchObject({ code: "subscription_limit", resetAtMs: resetsAt * 1000 });
+        expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
+          resetsAt * 1000,
+        );
+        expectRateRead(harness, true);
+      },
+    );
+
+    it("keeps a plain 429 plain when only another limit is blocked and ordinary usage is allowed", async () => {
+      const resetsAt = Math.ceil(Date.now() / 1000) + 120;
+      const harness = createStartedThreadHarness(async (method) =>
+        method === "account/rateLimits/read"
+          ? {
+              ordinaryUsageAllowed: true,
+              rateLimits: exhaustedLimit(resetsAt, "codex_other", 60),
+            }
+          : undefined,
+      );
+      const params = createUsageParams("other-limit-429-agent");
+      saveAuthProfileStore(params.authProfileStore, params.agentDir);
+      const run = runCodexAppServerAttempt(params);
+      await waitForRequest(harness, run, "turn/start");
+      await harness.notify(
+        turnCompleted({
+          id: "turn-1",
+          status: "failed",
+          error: {
+            message: "Too many requests; please retry later.",
+            codexErrorInfo: "rateLimitExceeded",
+          },
+        }),
+      );
+
+      const error = expectUsageLimitPromptError(await run);
+
+      expect(error).not.toMatchObject({ code: "subscription_limit" });
+      expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
+      expectRateRead(harness, true);
+    });
+
+    it("keeps a plain 429 plain when only another limit is blocked and the account says nothing of ordinary usage", async () => {
+      const resetsAt = Math.ceil(Date.now() / 1000) + 120;
+      const harness = createStartedThreadHarness(async (method) =>
+        method === "account/rateLimits/read"
+          ? { rateLimits: exhaustedLimit(resetsAt, "codex_other", 60) }
+          : undefined,
+      );
+      const params = createUsageParams("other-limit-429-undefined-agent");
+      saveAuthProfileStore(params.authProfileStore, params.agentDir);
+      const run = runCodexAppServerAttempt(params);
+      await waitForRequest(harness, run, "turn/start");
+      await harness.notify(
+        turnCompleted({
+          id: "turn-1",
+          status: "failed",
+          error: {
+            message: "Too many requests; please retry later.",
+            codexErrorInfo: "rateLimitExceeded",
+          },
+        }),
+      );
+
+      const error = expectUsageLimitPromptError(await run);
+
+      expect(error).not.toMatchObject({ code: "subscription_limit" });
+      expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBeUndefined();
+      expectRateRead(harness, true);
+    });
+
+    it.each([
       { error: usageError, blocked: true },
       {
         error: {
@@ -398,7 +491,8 @@ export function registerCodexUsageLimitTests() {
         expect(params.authProfileStore.usageStats?.["openai:work"]?.blockedUntil).toBe(
           blocked ? resetsAt * 1000 : undefined,
         );
-        expectRateRead(harness, false);
+        // A plain 429 asks the account whether its plan is used up; nothing usable came back.
+        expectRateRead(harness, !blocked);
       },
     );
   });

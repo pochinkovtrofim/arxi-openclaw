@@ -209,6 +209,11 @@ export function createAgentCommandLifecycle(params: {
         describeAgentRunErrorIdentity({
           kind:
             runResult.meta.error?.kind ?? (fallbackExhausted ? "fallback_exhausted" : undefined),
+          // The result route names a subscription limit as the thrown route does.
+          failoverCode: runResult.meta.error?.code,
+          resetAtMs: runResult.meta.error?.resetAtMs,
+          replaySafe: runResult.meta.error?.replaySafe,
+          httpStatus: runResult.meta.error?.httpStatus,
           observation: includeObservation ? params.state.lifecycleErrorObservation : undefined,
         }),
       );

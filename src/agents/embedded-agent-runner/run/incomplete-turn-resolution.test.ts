@@ -61,6 +61,25 @@ describe("incomplete-turn terminal metadata", () => {
     );
   });
 
+  it("adds no side-effect tail to a used-up subscription, and keeps it for other failures", () => {
+    const attempt = (error: Error) =>
+      makeEmbeddedRunnerAttempt({
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        terminal: { kind: "failed", source: "prompt", error },
+      });
+    const limit = Object.assign(new Error("Codex reported a usage or quota limit."), {
+      status: 429,
+      code: "subscription_limit",
+    });
+    const limited = payloadText(attempt(limit));
+    expect(limited).toBeTruthy();
+    expect(limited).not.toContain("verify before retrying");
+    const plain429 = payloadText(attempt(Object.assign(new Error("rate"), { status: 429 })));
+    expect(plain429).toContain("verify before retrying");
+    const other = payloadText(attempt(Object.assign(new Error("overloaded"), { status: 503 })));
+    expect(other).toContain("verify before retrying");
+  });
+
   it("keeps an explicitly replay-safe structured provider refusal replayable", () => {
     const attempt = refusalAttempt("openai", true);
     const incompleteTurnText = payloadText(attempt);

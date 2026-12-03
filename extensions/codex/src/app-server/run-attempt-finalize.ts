@@ -49,6 +49,7 @@ import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 import {
   CodexUsageLimitPromptError,
   markCodexAuthProfileBlockedFromRateLimits,
+  refreshCodexRateLimitedPromptError,
   refreshCodexUsageLimitPromptError,
 } from "./usage-limit-error.js";
 import { buildCodexAgentEndMessages, buildCodexUserPromptMessage } from "./user-prompt-message.js";
@@ -220,12 +221,20 @@ export async function finalizeCodexAttempt(
         connection.authority,
       );
     }
-    const refreshedUsageLimitPromptError = await refreshCodexUsageLimitPromptError({
+    const usageLimitRefresh = {
       client: resourceState.client,
       promptError: enrichedPromptError,
       timeoutMs: appServer.requestTimeoutMs,
       signal: runAbortController.signal,
-    });
+    };
+    const subscriptionProfile =
+      startupAuthProfileId !== undefined &&
+      params.authProfileStore?.profiles[startupAuthProfileId]?.type === "oauth";
+    const refreshedUsageLimitPromptError =
+      (await refreshCodexUsageLimitPromptError(usageLimitRefresh)) ??
+      (subscriptionProfile
+        ? await refreshCodexRateLimitedPromptError(usageLimitRefresh)
+        : undefined);
     if (refreshedUsageLimitPromptError) {
       await markCodexAuthProfileBlockedFromRateLimits({
         params,
