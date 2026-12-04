@@ -548,6 +548,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                 ? (params.opts.replyTo ?? params.opts.to)
                 : undefined),
             toolsAllow: resolveCliRuntimeToolsAllow(cliRuntimeToolsAllow),
+            promptMode: params.opts.promptMode,
             // This loop is the command-origin sibling of the auto-reply fallback
             // candidate, so its CLI grant needs the same delegation gate; the
             // inputs match the tool state this invocation actually runs with.

@@ -1434,6 +1434,7 @@ async function prepareCliRunContextWithinReadFence(
             sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
             requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
             silentReplyPromptMode: params.silentReplyPromptMode,
+            promptMode: params.promptMode,
             runtimeChannel,
             runtimeChatType,
             runtimeCapabilities,

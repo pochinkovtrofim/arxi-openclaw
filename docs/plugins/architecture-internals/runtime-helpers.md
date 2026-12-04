@@ -174,6 +174,8 @@ Notes:
 
 - `provider` and `model` are optional per-run overrides, not persistent session changes.
 - `toolsAlsoAllow` accepts exact, uniquely owned tool names registered by the calling plugin. Core and ambiguous names are rejected. It is additive to the normal profile, but operator allowlists and denies remain authoritative.
+- `toolsAllow` narrows the run to exactly the named tools (after any `toolsAlsoAllow` grant). It never widens, rejects a wildcard and requires every `toolsAlsoAllow` tool to be named exactly (a `group:` entry does not count); an empty list is a tool-free run.
+- `timeoutMs` caps how long the run may last (the agent's own timeout when omitted); it reaches the agent in whole seconds.
 - OpenClaw only honors those override fields for trusted callers.
 - For plugin-owned fallback runs, operators must opt in with `plugins.entries.<id>.subagent.allowModelOverride: true`.
 - Use `plugins.entries.<id>.subagent.allowedModels` to restrict trusted plugins to specific normalized `provider/model` targets, or `"*"` to allow any target explicitly.

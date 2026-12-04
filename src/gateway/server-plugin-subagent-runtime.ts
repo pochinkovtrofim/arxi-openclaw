@@ -13,6 +13,7 @@ import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import type { AgentWaitResult } from "../agents/run-wait.types.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import { withoutGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { NormalizedUsage } from "../agents/usage.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -41,7 +42,10 @@ import {
   prepareInProcessAgentExecution,
   withInProcessGatewayRead,
 } from "./server-plugin-in-process-dispatch.js";
-import { resolvePluginSubagentToolsAlsoAllow } from "./server-plugin-runtime-client.js";
+import {
+  resolvePluginSubagentToolsAllow,
+  resolvePluginSubagentToolsAlsoAllow,
+} from "./server-plugin-runtime-client.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 function normalizePluginSubagentRunRuntime(
@@ -544,8 +548,15 @@ export function createGatewaySubagentRuntime(
       const params = { ...request };
       const assertCurrent = params.assertCurrent;
       assertCurrent?.();
-      if (params.disableTools === true && (params.toolsAlsoAllow?.length ?? 0) > 0) {
+      const toolsAllow = resolvePluginSubagentToolsAllow(params);
+      if (toolsAllow?.length === 0 && (params.toolsAlsoAllow?.length ?? 0) > 0) {
         throw new Error("Tool-free plugin subagent runs cannot request additive tools.");
+      }
+      if (
+        params.timeoutMs !== undefined &&
+        (!Number.isSafeInteger(params.timeoutMs) || params.timeoutMs <= 0)
+      ) {
+        throw new Error("timeoutMs must be a positive whole number of milliseconds.");
       }
       const pluginSubagentRequester = resolvePluginSubagentCompletionRequester(
         params.completionDelivery,
@@ -626,6 +637,8 @@ export function createGatewaySubagentRuntime(
           ...(params.lane && { lane: params.lane }),
           ...(params.cwd && { cwd: params.cwd }),
           ...(params.lightContext === true && { bootstrapContextMode: "lightweight" }),
+          // The agent's limit is in whole seconds.
+          ...(params.timeoutMs !== undefined && { timeout: Math.ceil(params.timeoutMs / 1000) }),
           // The Gateway agent schema requires a nonempty idempotency key.
           idempotencyKey: params.idempotencyKey || randomUUID(),
         },
@@ -637,7 +650,7 @@ export function createGatewaySubagentRuntime(
           ...(pluginId ? { pluginRuntimeOwnerId: pluginId } : {}),
           ...(pluginSubagentRequester ? { pluginSubagentRequester } : {}),
           ...(runtimePluginToolGrant ? { runtimePluginToolGrant } : {}),
-          ...(params.disableTools === true ? { pluginSubagentToolsAllow: [] } : {}),
+          ...(toolsAllow ? { pluginSubagentToolsAllow: toolsAllow } : {}),
           resolveGatewayContext,
         },
       );
@@ -682,20 +695,24 @@ export function createGatewaySubagentRuntime(
               : {}),
           }
         : undefined;
-      await dispatchGatewayMethodInProcess(
-        "sessions.delete",
-        {
-          key: params.sessionKey,
-          deleteTranscript: params.deleteTranscript ?? true,
-        },
-        {
-          ...pluginOwnedCleanupOptions,
-          resolveGatewayContext,
-          ...(!scope?.client && canTrustedOfficialPluginRequestScopes(scope ?? {})
-            ? { operatorRoleActor: { kind: "system" as const } }
-            : {}),
-        },
-      );
+      const remove = () =>
+        dispatchGatewayMethodInProcess(
+          "sessions.delete",
+          {
+            key: params.sessionKey,
+            deleteTranscript: params.deleteTranscript ?? true,
+          },
+          {
+            ...pluginOwnedCleanupOptions,
+            resolveGatewayContext,
+            ...(!scope?.client && canTrustedOfficialPluginRequestScopes(scope ?? {})
+              ? { operatorRoleActor: { kind: "system" as const } }
+              : {}),
+          },
+        );
+      // A plugin cleans up its own sessions on its own authority: a session started
+      // from a tool call must still be removable after that turn is stopped.
+      await (pluginOwnedCleanupOptions ? withoutGatewayToolCallerIdentity(remove) : remove());
     },
   };
   if (resolveGatewayContext) {

@@ -1955,6 +1955,31 @@ describe("loadGatewayPlugins", () => {
     },
   );
 
+  test("cleans up a plugin session after the turn that started it was stopped", async () => {
+    const runtime = await createSubagentRuntime();
+    serverPluginsModule.setFallbackGatewayContext(createTestContext("delete-after-stop"));
+    const { withGatewayToolCallerIdentity } =
+      await import("../agents/tools/gateway-caller-context.js");
+    const stopped = new AbortController();
+    stopped.abort();
+
+    await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        operationalRunInstance: { instanceId: "stopped-instance", runId: "stopped-run" },
+        receiptAuthority: () => true,
+        approvalSignals: [stopped.signal],
+      },
+      () =>
+        gatewayRequestScopeModule.withPluginRuntimePluginScope({ pluginId: "memory-core" }, () =>
+          runtime.deleteSession({ sessionKey: "agent:main:worker", deleteTranscript: true }),
+        ),
+    );
+
+    expect(getLastDispatchedClientInternal().pluginRuntimeOwnerId).toBe("memory-core");
+  });
+
   test("marks plugin SDK subagent runs for Gateway-owned subagent tracking", async () => {
     const runtime = await createSubagentRuntime();
     const requesterContext = await import("../plugins/runtime/subagent-requester-context.js");
@@ -2097,6 +2122,122 @@ describe("loadGatewayPlugins", () => {
     expect(request.internal.pluginSubagentToolsAllow).toEqual([]);
     expect(request.params).not.toHaveProperty("disableTools");
     expect(request.params).not.toHaveProperty("toolsAllow");
+  });
+
+  test("stamps a named exact tool surface after the plugin's additive grant", async () => {
+    const runtime = await createSubagentRuntime();
+    serverPluginsModule.setFallbackGatewayContext(createTestContext("tools-allow"));
+    registerActivePluginToolOwnership("workboard", ["workboard_complete", "workboard_block"]);
+    await gatewayRequestScopeModule.withPluginRuntimePluginScope(
+      { pluginId: "workboard", pluginOrigin: "bundled" },
+      () =>
+        runtime.run({
+          sessionKey: "agent:main:workboard-worker",
+          message: "finish the card",
+          toolsAlsoAllow: ["workboard_complete"],
+          toolsAllow: [" workboard_complete ", "workboard_block", "read", "workboard_block"],
+        }),
+    );
+    const internal = getLastDispatchedClientInternal();
+    expect(internal.runtimePluginToolGrant).toEqual({
+      pluginId: "workboard",
+      toolNames: ["workboard_complete"],
+    });
+    expect(internal.pluginSubagentToolsAllow).toEqual([
+      "workboard_complete",
+      "workboard_block",
+      "read",
+    ]);
+    expect(getRequiredLastDispatchedParams()).not.toHaveProperty("toolsAllow");
+  });
+
+  test("passes a run limit to the agent in whole seconds", async () => {
+    const runtime = await createSubagentRuntime();
+    serverPluginsModule.setFallbackGatewayContext(createTestContext("run-limit"));
+    await gatewayRequestScopeModule.withPluginRuntimePluginScope(
+      { pluginId: "workboard", pluginOrigin: "bundled" },
+      () =>
+        runtime.run({
+          sessionKey: "agent:main:workboard-worker",
+          message: "work",
+          timeoutMs: 1_800_500,
+        }),
+    );
+    expect(getRequiredLastDispatchedParams()).toMatchObject({ timeout: 1801 });
+  });
+
+  test("keeps the session's tool surface when no toolsAllow is named", async () => {
+    const runtime = await createSubagentRuntime();
+    serverPluginsModule.setFallbackGatewayContext(createTestContext("no-tools-allow"));
+    await gatewayRequestScopeModule.withPluginRuntimePluginScope(
+      { pluginId: "workboard", pluginOrigin: "bundled" },
+      () => runtime.run({ sessionKey: "agent:main:workboard-worker", message: "work" }),
+    );
+    expect(getLastDispatchedClientInternal()).not.toHaveProperty("pluginSubagentToolsAllow");
+  });
+
+  test("treats an empty toolsAllow as the tool-free surface", async () => {
+    const runtime = await createSubagentRuntime();
+    serverPluginsModule.setFallbackGatewayContext(createTestContext("empty-tools-allow"));
+    await gatewayRequestScopeModule.withPluginRuntimePluginScope(
+      { pluginId: "workboard", pluginOrigin: "bundled" },
+      () =>
+        runtime.run({
+          sessionKey: "agent:main:workboard-worker",
+          message: "think",
+          toolsAllow: [],
+        }),
+    );
+    expect(getLastDispatchedClientInternal().pluginSubagentToolsAllow).toEqual([]);
+  });
+
+  test.each([
+    {
+      name: "an empty surface with additive tools",
+      request: { toolsAllow: [], toolsAlsoAllow: ["workboard_complete"] },
+      reason: "Tool-free plugin subagent runs cannot request additive tools.",
+    },
+    {
+      name: "a named surface on a tool-free run",
+      request: { disableTools: true, toolsAllow: ["workboard_complete"] },
+      reason: "Tool-free plugin subagent runs cannot name a tool surface.",
+    },
+    {
+      name: "a wildcard surface",
+      request: { toolsAllow: ["*"] },
+      reason: "toolsAllow names exact tools; a wildcard does not narrow the run.",
+    },
+    {
+      name: "an additive tool outside the surface",
+      request: { toolsAllow: ["read"], toolsAlsoAllow: ["workboard_complete"] },
+      reason: 'toolsAlsoAllow tool "workboard_complete" is outside the run\'s toolsAllow.',
+    },
+    {
+      name: "an additive tool only a group entry might hold",
+      request: { toolsAllow: ["group:fs"], toolsAlsoAllow: ["workboard_complete"] },
+      reason: 'toolsAlsoAllow tool "workboard_complete" is outside the run\'s toolsAllow.',
+    },
+    {
+      name: "a run limit that is not a positive whole number of milliseconds",
+      request: { timeoutMs: 0 },
+      reason: "timeoutMs must be a positive whole number of milliseconds.",
+    },
+  ])("rejects $name before dispatch", async ({ request, reason }) => {
+    const runtime = await createSubagentRuntime();
+    serverPluginsModule.setFallbackGatewayContext(createTestContext("rejected-tools-allow"));
+    registerActivePluginToolOwnership("workboard", ["workboard_complete"]);
+    await expect(
+      gatewayRequestScopeModule.withPluginRuntimePluginScope(
+        { pluginId: "workboard", pluginOrigin: "bundled" },
+        () =>
+          runtime.run({
+            sessionKey: "agent:main:workboard-worker",
+            message: "finish the card",
+            ...request,
+          }),
+      ),
+    ).rejects.toThrow(reason);
+    expect(handleGatewayRequest).not.toHaveBeenCalled();
   });
 
   test.each<{ name: string; result: AgentWaitResult; expected?: AgentWaitResult }>([

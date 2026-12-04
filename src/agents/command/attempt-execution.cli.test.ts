@@ -1049,6 +1049,15 @@ describe("CLI attempt execution", () => {
     };
   }
 
+  it("hands the run's prompt mode to the CLI runner", async () => {
+    const { runCli } = await createCliSession("agent:main:plugin:prompt-mode");
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("small prompt", ""));
+
+    await runCli({ opts: { message: "continue", promptMode: "minimal" } });
+
+    expect(firstRunCliAgentArg().promptMode).toBe("minimal");
+  });
+
   it("preserves and resumes a valid Claude CLI binding after format failover", async () => {
     const sessionKey = "agent:main:subagent:cli-format";
     const cliSessionId = "format-retry-session";

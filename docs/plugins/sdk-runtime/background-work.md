@@ -535,6 +535,10 @@ closes. This does not sandbox trusted in-process plugin code.
 
     `toolsAlsoAllow` adds exact, uniquely owned tools registered by the calling plugin to the worker's normal tool surface. The runtime rejects core tools and names shared with another plugin. Profiles and operator tool policies still apply, including explicit allowlists and denies.
 
+    `toolsAllow` sets the run's exact tool surface: the worker gets only the named tools, of those its session's policy (plus any `toolsAlsoAllow` grant) already gives it, so a small worker's prompt carries only those schemas. It narrows and never widens; a wildcard is rejected, every `toolsAlsoAllow` tool must also be named exactly (a `group:` entry does not count), and an empty list is the same tool-free run as `disableTools: true`. Both the Codex and the CLI (loopback MCP) harnesses list only these tools.
+
+    `timeoutMs` caps how long the worker's run may last; without it the agent's own timeout applies.
+
     Owner-authorized command launches can pass their captured assertion as
     `subagent.run({ ..., assertCurrent })`; the Gateway applies it at run
     admission. Managed `worktrees.create({ ..., commitGuard })` accepts the same

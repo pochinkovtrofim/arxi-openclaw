@@ -27,6 +27,13 @@ type SubagentRunParams = {
   disableTools?: boolean;
   /** Add exact tools registered by the calling plugin to the worker's normal tool surface. */
   toolsAlsoAllow?: string[];
+  /**
+   * The run's exact tool surface: only these tools, of those the session's policy (and
+   * `toolsAlsoAllow`) already gives it. Narrows only; an empty list is a tool-free run.
+   */
+  toolsAllow?: string[];
+  /** The longest the run may last; the agent's own timeout when omitted. */
+  timeoutMs?: number;
   provider?: string;
   model?: string;
   extraSystemPrompt?: string;

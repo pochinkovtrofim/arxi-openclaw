@@ -183,6 +183,46 @@ export function mergePluginRuntimeClientInternal(
   };
 }
 
+/**
+ * The exact tool surface a plugin subagent run asked for: `disableTools` is the empty
+ * surface, `toolsAllow` a named one. It narrows the session's surface (after any
+ * `toolsAlsoAllow` grant), so every additive tool must also be named in it.
+ */
+export function resolvePluginSubagentToolsAllow(params: {
+  disableTools?: boolean;
+  toolsAllow?: string[];
+  toolsAlsoAllow?: string[];
+}): string[] | undefined {
+  const named =
+    params.toolsAllow === undefined
+      ? undefined
+      : uniqueStrings(
+          params.toolsAllow.map((entry) => normalizeToolPolicyName(entry.trim())).filter(Boolean),
+        );
+  if (params.disableTools === true) {
+    if ((named?.length ?? 0) > 0) {
+      throw new Error("Tool-free plugin subagent runs cannot name a tool surface.");
+    }
+    return [];
+  }
+  if (named === undefined) {
+    return undefined;
+  }
+  if (named.includes("*")) {
+    throw new Error("toolsAllow names exact tools; a wildcard does not narrow the run.");
+  }
+  // An additive tool is named exactly: a group entry does not say which tools it holds.
+  if (named.length > 0) {
+    for (const entry of params.toolsAlsoAllow ?? []) {
+      const toolName = normalizeToolPolicyName(entry.trim());
+      if (toolName && !named.includes(toolName)) {
+        throw new Error(`toolsAlsoAllow tool "${toolName}" is outside the run's toolsAllow.`);
+      }
+    }
+  }
+  return named;
+}
+
 export function resolvePluginSubagentToolsAlsoAllow(params: {
   pluginId?: string;
   toolsAlsoAllow?: string[];

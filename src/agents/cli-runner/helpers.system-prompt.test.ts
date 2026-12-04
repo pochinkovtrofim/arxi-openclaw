@@ -147,6 +147,21 @@ describe("buildCliAgentSystemPrompt", () => {
     expect(prompt).not.toContain("exec approval-pending");
   });
 
+  it("renders the minimal prompt when the run asks for it", async () => {
+    const params = {
+      workspaceDir: "/tmp/openclaw",
+      docsPath: "/tmp/openclaw/docs",
+      tools: [],
+      modelDisplay: "test/model",
+    };
+    const full = await buildCliAgentSystemPrompt(params);
+    const minimal = await buildCliAgentSystemPrompt({ ...params, promptMode: "minimal" });
+
+    expect(full).toContain("/tmp/openclaw/docs");
+    expect(minimal).not.toContain("/tmp/openclaw/docs");
+    expect(minimal.length).toBeLessThan(full.length);
+  });
+
   it("distinguishes the CLI working directory from the agent workspace", async () => {
     const prompt = await buildCliAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw-agent",
