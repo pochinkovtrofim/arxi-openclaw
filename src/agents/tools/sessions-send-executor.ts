@@ -27,7 +27,9 @@ import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
+import { findSwarmCollectorSession } from "../subagents/registry/subagent-registry-memory.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
+import { COLLECTOR_CONTINUATION_REFUSAL } from "../tool-description-presets.js";
 import { ToolInputError } from "../tool-input-error.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import {
@@ -444,6 +446,15 @@ export async function executeSessionsSend(
         /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
       let targetSession = await readSession(resolvedKey, targetAgentId);
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
+      // A collector child is one-shot whatever state its run is in. Refuse it here, before
+      // the task checks below: its cleanup may land mid-send, and "the target task ended"
+      // would then replace the answer that says what to do instead.
+      if (
+        targetSessionEntry?.swarmCollector === true ||
+        findSwarmCollectorSession(targetSession.canonicalKey, targetSession.agentId)
+      ) {
+        return sendFailure("error", COLLECTOR_CONTINUATION_REFUSAL, displayKey, runId);
+      }
       const inputProvenance = {
         kind: "inter_session" as const,
         sourceSessionKey: requesterSessionKey,

@@ -102,6 +102,8 @@ export function registerSessionsSendRejectedSteeringTests({
           deliveryTimeoutMs: undefined,
           waitForTranscriptCommit: true,
           onQueueAccepted: expect.any(Function),
+          // The controller reports submission so an Owner's message can end an approval wait (#316).
+          onQueueSubmitted: expect.any(Function),
           userTurnTranscriptRecorder: expect.any(Object),
         });
       } else if (disposition === "steered") {

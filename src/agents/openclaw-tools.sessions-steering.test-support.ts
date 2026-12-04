@@ -17,6 +17,9 @@ import {
 import { createEmbeddedRunHandle } from "./embedded-agent-runner/runs.test-support.js";
 import { withPreparedEmbeddedRunToolAuthority } from "./harness/tool-authority.runtime.js";
 import { captureRequesterOrigin } from "./requester-origin.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
+import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
+import { COLLECTOR_CONTINUATION_REFUSAL } from "./tool-description-presets.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import * as sessionsSendFollowup from "./tools/sessions-send-followup-custody.js";
@@ -302,6 +305,65 @@ export function registerSessionsSendActiveSteeringTests({
       prepare.mockRestore();
     }
   });
+
+  it.each([
+    { fact: "its registry record, cleanup completed", flag: false, record: true },
+    { fact: "its session's collector flag", flag: true, record: false },
+  ])(
+    "sessions_send refuses a live collector child known by $fact, before steering or dispatch",
+    async ({ flag, record }) => {
+      const requesterKey = "agent:main:main";
+      const targetKey = "agent:main:subagent:collector-child";
+      const sessionId = "collector-child-session";
+      const runId = "collector-child-run";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: targetKey },
+        {
+          sessionId,
+          updatedAt: 1,
+          spawnedBy: requesterKey,
+          spawnDepth: 1,
+          ...(flag ? { swarmCollector: true } : {}),
+        },
+      );
+      if (record) {
+        // The run timed out and its cleanup finished, so no task check refuses the send.
+        seedSubagentRunForReadTest({
+          runId,
+          childSessionKey: targetKey,
+          requesterSessionKey: requesterKey,
+          collect: true,
+          startedAt: 1,
+          endedAt: 2,
+          outcome: { status: "timeout" },
+          cleanupCompletedAt: 3,
+        });
+      }
+      const queueMessage = await activeRun(targetKey, {
+        config: cloneTestConfig(),
+        sessionId,
+        requesterSessionKey: requesterKey,
+      });
+      try {
+        const result = await getSessionTool("sessions_send", {
+          agentSessionKey: requesterKey,
+        }).execute("collector-send", {
+          sessionKey: targetKey,
+          message: "continue the same plan",
+          timeoutSeconds: 0,
+        });
+        expect(result.details).toMatchObject({
+          status: "error",
+          error: COLLECTOR_CONTINUATION_REFUSAL,
+        });
+        expect(queueMessage).not.toHaveBeenCalled();
+        expect(gatewayCalls("agent")).toEqual([]);
+      } finally {
+        subagentRuns.delete(runId);
+        await settleContinuations();
+      }
+    },
+  );
 
   it.each(["agent:main:dashboard:self-send", "agent:main:dashboard:self-send:run:captured"])(
     "sessions_send explicitly steers itself (%s)",

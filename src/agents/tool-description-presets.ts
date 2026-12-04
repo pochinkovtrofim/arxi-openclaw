@@ -126,6 +126,10 @@ export function describeSubagentSpawnContext(threadAvailable: boolean): string {
 export const SESSIONS_SPAWN_COLLECTOR_GUIDANCE =
   "Default to ordinary spawn for one or a few children unless you need in-turn result collection. Use `collect=true` (swarm) for that or large parallel fan-out (several similar children, about five or more). Collectors send no completion notification and cannot be steered; explicitly collect their results; structured result per `outputSchema`; `groupId` groups a batch.";
 
+/** Answer to any input sent to a collector child: says what to do instead of continuing it. */
+export const COLLECTOR_CONTINUATION_REFUSAL =
+  "Collector children (spawned with collect=true) are one-shot: they accept no steering or follow-up input, including after they finish or time out. Collect the result with agents_wait using the run id from the spawn receipt. To continue the work, start a new child with sessions_spawn that includes the context it needs: give it a larger runTimeoutSeconds if the previous child timed out, and omit collect if the work needs follow-up turns.";
+
 /** Describes the sessions_spawn tool for model-facing instructions. */
 export function describeSessionsSpawnTool(options?: {
   acpAvailable?: boolean;
