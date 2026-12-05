@@ -2585,13 +2585,16 @@ describe("startGatewayPostAttachRuntime", () => {
   });
 
   it.each(["close", "restart"] as const)(
-    "passes Gateway lifetime and live cron context through gateway_start (%s)",
+    "passes Gateway lifetime and a hook-scoped cron through gateway_start (%s)",
     async (closing) => {
       const lifetime = new AbortController();
       const startupWork: Promise<unknown>[] = [];
+      let cronDuringHook: unknown;
       const runGatewayStart = vi.fn<
         (event: PluginHookGatewayStartEvent, ctx: PluginHookGatewayContext) => Promise<void>
-      >(async () => {});
+      >(async (_event, ctx) => {
+        cronDuringHook = ctx.getCron?.();
+      });
       const pluginRegistry = createEmptyPluginRegistry();
       pluginRegistry.typedHooks.push({
         hookName: "gateway_start",
@@ -2632,14 +2635,16 @@ describe("startGatewayPostAttachRuntime", () => {
       if (!getCron) {
         throw new Error("gateway_start context did not expose getCron");
       }
-      expect(getCron()).toBe(initialCron);
+      // The hook gets this plugin's view of the live scheduler while it runs; the
+      // grant ends with the hook (plugins/hook-cron-context.ts).
+      expect(cronDuringHook).toEqual(expect.objectContaining({ list: expect.any(Function) }));
+      expect(() => getCron()).toThrow("cron scheduler is no longer active");
       const serviceGetter = hoisted.startPluginServices.mock.calls[0]?.[0].getCronService;
       expect(serviceGetter?.()).toBe(closing === "restart" ? initialCron : undefined);
 
       const reloadedCron = createCronHost();
       currentCron = reloadedCron;
       params.deps.cron = (closing === "close" ? reloadedCron : depsCron) as never;
-      expect(getCron()).toBe(reloadedCron);
       expect(serviceGetter?.()).toBe(closing === "restart" ? reloadedCron : undefined);
       expect(ctx.abortSignal?.aborted).toBe(false);
       if (closing === "close") {
