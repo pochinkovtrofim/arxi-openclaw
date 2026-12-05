@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { fakeClock, startExecution, admission, takes } = vi.hoisted(() => {
+const { fakeClock, startExecution, admission, takes, events, prewarm } = vi.hoisted(() => {
   const clock = { tick: (_ms: number) => {} };
+  const order: string[] = [];
   return {
+    events: order,
+    // Never settles: the turn must not wait for the native catalog to start.
+    prewarm: vi.fn((_config: unknown) => {
+      order.push("prewarm");
+      return new Promise<void>(() => {});
+    }),
     fakeClock: clock,
     startExecution: vi.fn(async (_params: unknown) => {}),
     admission: { outcome: false },
@@ -53,13 +60,19 @@ vi.mock("../../config/sessions/session-actor-storage-binding.js", async (importO
   runWithSessionActorStorage: (_storage: unknown, run: () => Promise<void>) => run(),
 }));
 vi.mock("./agent-content-phase.js", () => ({
-  prepareAgentContentPhase: takes(30, {
-    agentId: "main",
-    requestedSessionKey: "agent:main:main",
-    offloadedRefs: [],
-    message: "",
-    effectiveTranscriptInputText: "",
-  }),
+  prepareAgentContentPhase: async () => {
+    // Voice transcription runs here and sizes its threads by the idle vCPUs.
+    expect(events).toEqual([]);
+    events.push("content");
+    fakeClock.tick(30);
+    return {
+      agentId: "main",
+      requestedSessionKey: "agent:main:main",
+      offloadedRefs: [],
+      message: "",
+      effectiveTranscriptInputText: "",
+    };
+  },
 }));
 vi.mock("../server-methods/agent-reset-phase.js", () => ({
   runAgentResetPhase: takes(5, {
@@ -129,6 +142,10 @@ vi.mock("../../agents/main-session-recovery/main-session-recovery-owner-release.
   scheduleMainSessionRecoveryPendingTarget: vi.fn(),
 }));
 
+vi.mock("../../agents/prepared-model-catalog.js", () => ({
+  prewarmDefaultNativeModelCatalog: prewarm,
+}));
+
 import { createAgentTurnService } from "./agent-turn-service.js";
 
 beforeEach(() => {
@@ -136,11 +153,15 @@ beforeEach(() => {
   fakeClock.tick = (ms) => vi.advanceTimersByTime(ms);
   admission.outcome = false;
   startExecution.mockClear();
+  prewarm.mockClear();
+  events.length = 0;
 });
 
 afterEach(() => {
   vi.useRealTimers();
 });
+
+const turnConfig = { agents: {} };
 
 function start() {
   const service = createAgentTurnService({
@@ -153,7 +174,7 @@ function start() {
   return service.startTurn({
     preflight: {
       request: {},
-      cfg: {},
+      cfg: turnConfig,
       runId: "run-1",
       normalizedSpawned: {},
       agentDedupeKeys: [],
@@ -220,4 +241,12 @@ it("carries the session write's step moments with its checkpoint, and no other",
       ],
     ],
   ]);
+});
+
+it("starts the native model catalog after the content phase and runs without waiting for it", async () => {
+  await start();
+  // The prewarm never settles here, yet the run starts: model selection joins it later.
+  await vi.waitFor(() => expect(startExecution).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(prewarm).toHaveBeenCalledWith(turnConfig));
+  expect(events).toEqual(["content", "prewarm"]);
 });

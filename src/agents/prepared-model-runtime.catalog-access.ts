@@ -358,8 +358,10 @@ export function createPersistentModelCatalogAccess(
         ? getPreparedModelRuntimeBorrowedSnapshot(params.pluginGeneration) === borrowed
         : params.isCurrent();
     };
+    // Native observations are keyed by the owner's observation config, the one readiness
+    // reads and a prewarm outside any turn records; the live config would miss them.
     const input = borrowed
-      ? { ...params.agentFacts.input, config: borrowed.config }
+      ? { ...params.agentFacts.input, config: borrowed.observationConfig }
       : params.agentFacts.input;
     const capturedCatalog = borrowed
       ? (readCapturedPreparedModelRuntimeCatalog(borrowed) ?? borrowed.modelCatalog)
