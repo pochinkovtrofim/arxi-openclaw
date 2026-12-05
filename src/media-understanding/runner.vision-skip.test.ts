@@ -741,7 +741,7 @@ describe("apply registry lifetime", () => {
     const ctx = imageContext();
     await expect(
       apply(ctx, configWithModels(capabilities ? [...capabilities] : undefined)),
-    ).resolves.toEqual({ extractedFileImages: [] });
+    ).resolves.toEqual({ extractedFileImages: [], appliedAudio: false, appliedFile: false });
     expect(ctx.MediaUnderstandingDecisions).toContainEqual(
       expect.objectContaining({
         capability: "image",
