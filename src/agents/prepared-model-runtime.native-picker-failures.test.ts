@@ -672,3 +672,31 @@ it("renews native observations without retaining harness-only host projections",
     await discovery;
   }
 });
+
+it("lets a turn reuse native readiness observed before the turn, as a prewarm records it", async () => {
+  const { input, owner, b } = await fixture(false, true);
+  // Like Codex: an observation lives with the config object its discovery read.
+  const observed = new WeakSet<object>();
+  const harness = owner.pluginRegistry!.agentHarnesses.find(
+    (registration) => registration.harness.id === b.nativeRuntime,
+  )!.harness;
+  const load = vi.fn(async (params: { config: OpenClawConfig }) => {
+    observed.add(params.config);
+    return [b];
+  });
+  harness.loadModelCatalog = load;
+  harness.readModelCatalogReadiness = (params) =>
+    observed.has(params.config) ? { accountType: "native" } : undefined;
+  // The prewarm reads outside any turn.
+  await owner.loadNativeModelCatalog!(nativeSelection(b));
+  expect(load).toHaveBeenCalledOnce();
+  await using lease = await acquirePreparedModelRuntimeSnapshot(input);
+  expect(lease.snapshot.loadNativeModelCatalog).toBe(owner.loadNativeModelCatalog);
+  // The turn's model selection reads inside its lease.
+  await withPreparedModelRuntimePluginGenerationScope(
+    lease.pluginGeneration,
+    () => lease.snapshot.loadNativeModelCatalog!(nativeSelection(b)),
+    () => lease.snapshot,
+  );
+  expect(load).toHaveBeenCalledOnce();
+});

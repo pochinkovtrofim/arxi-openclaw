@@ -271,6 +271,15 @@ export function createAgentTurnService(
         if (!content) {
           return;
         }
+        // A native harness (Codex) retires its app-server after minutes idle, and its
+        // model readiness goes with it; the turn's model selection then started a new one
+        // (1-6 s). Starting it here overlaps that with the session steps below, and model
+        // selection joins this acquisition. After the content phase, so voice
+        // transcription keeps every idle vCPU. Advisory: model selection repeats any
+        // failure itself and reports it.
+        void import("../../agents/prepared-model-catalog.js")
+          .then(({ prewarmDefaultNativeModelCatalog }) => prewarmDefaultNativeModelCatalog(cfg))
+          .catch(() => undefined);
         preparedOffloadedRefs = content.offloadedRefs;
         assertAdmissionCurrent?.();
         agentId = content.agentId;
