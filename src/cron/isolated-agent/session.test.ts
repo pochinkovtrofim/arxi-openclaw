@@ -16,7 +16,7 @@ vi.mock("../../config/sessions/reset-policy.js", async (importOriginal) => ({
 }));
 
 import { evaluateSessionFreshness } from "../../config/sessions/reset-policy.js";
-import { resolveCronSession } from "./session.js";
+import { FRESH_CONTEXT_GENERATION_MS, resolveCronSession } from "./session.js";
 
 const NOW_MS = 1_737_600_000_000;
 type MockSessionStoreEntry = Partial<
@@ -331,6 +331,7 @@ it("clears a fresh-context session's model context on every run, even while fres
     sessionId: "steward-session",
     lifecycleRevision: "previous-run",
     updatedAt: NOW_MS - 30 * 60_000,
+    sessionStartedAt: NOW_MS - 3 * 60 * 60_000,
     systemSent: true,
     modelOverride: "claude-sonnet-5-5",
     compactionCount: 2,
@@ -351,6 +352,59 @@ it("clears a fresh-context session's model context on every run, even while fres
   expect(cleared.resetBoundaryPending).toEqual({
     reason: "cron-stale",
     context: "clear",
+    sessionFile: "webhook:stable-key",
+  });
+});
+
+it("starts a fresh-context session's next transcript generation once the current one is a day old", () => {
+  const entry = {
+    sessionId: "steward-session",
+    lifecycleRevision: "previous-run",
+    updatedAt: NOW_MS - 30 * 60_000,
+    systemSent: true,
+    modelOverride: "claude-sonnet-5-5",
+    cliSessionBindings: { "claude-cli": { sessionId: "cli-resume" } },
+  } satisfies Partial<SessionEntry>;
+  const generationStartedAt = NOW_MS - FRESH_CONTEXT_GENERATION_MS + 60_000;
+
+  const sameDay = resolveWithStoredEntry({
+    entry: { ...entry, sessionStartedAt: generationStartedAt },
+    freshContext: true,
+  });
+  const nextDay = resolveWithStoredEntry({
+    entry: { ...entry, sessionStartedAt: NOW_MS - FRESH_CONTEXT_GENERATION_MS },
+    freshContext: true,
+  });
+  const unknownStart = resolveWithStoredEntry({ entry, freshContext: true });
+
+  // Within the day the run clears its context on the same transcript, which keeps its start.
+  expect(sameDay.sessionEntry.sessionId).toBe("steward-session");
+  expect(sameDay.sessionEntry.sessionStartedAt).toBe(generationStartedAt);
+  expect(sameDay.resetBoundaryPending).toMatchObject({ context: "clear" });
+  // A day later the run writes a new transcript; the old one stays in the lineage.
+  for (const rolled of [nextDay, unknownStart]) {
+    expect(rolled.isNewSession).toBe(true);
+    expect(rolled.sessionEntry.sessionId).not.toBe("steward-session");
+    expect(rolled.sessionEntry.sessionStartedAt).toBe(NOW_MS);
+    expect(rolled.resetBoundaryPending).toBeUndefined();
+    expect(rolled.previousSessionId).toBe("steward-session");
+    expect(rolled.sessionEntry).toMatchObject({
+      modelOverride: "claude-sonnet-5-5",
+      previousSessionId: "steward-session",
+    });
+    expect(getCliSessionBinding(rolled.sessionEntry, "claude-cli")).toBeUndefined();
+  }
+});
+
+it("keeps an ordinary named cron session's transcript generation across stale runs", () => {
+  const result = resolveWithStoredEntry({
+    entry: { sessionId: "named-session", sessionStartedAt: NOW_MS - 30 * 24 * 60 * 60_000 },
+    fresh: false,
+  });
+
+  expect(result.sessionEntry.sessionId).toBe("named-session");
+  expect(result.resetBoundaryPending).toEqual({
+    reason: "cron-stale",
     sessionFile: "webhook:stable-key",
   });
 });

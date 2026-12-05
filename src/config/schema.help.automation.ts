@@ -125,7 +125,7 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "cron.webhookSsrfPolicy.allowIpv6UniqueLocalRange":
     "Allows automation webhooks to IPv6 Unique Local Addresses (fc00::/7). Use only with trusted fake-IP proxy environments.",
   "cron.freshContextSessions":
-    "Names of `session:<name>` automation targets whose every run starts on a cleared model context. The session keeps its key, settings and stored transcript, but the model sees only the current run, so a frequent job neither grows its prompt nor needs compaction. Default: none.",
+    "Names of `session:<name>` automation targets whose every run starts on a cleared model context. The session keeps its key and settings; its transcript continues for a day, then a new one starts and the old ones stay in the session's history. The model sees only the current run, so a frequent job neither grows its prompt nor needs compaction. Default: none.",
   "cron.delivery":
     "Gateway-wide default announce destination for automations that name no route of their own (no channel other than `last`, `to`, `threadId`, `accountId`, or owner targeting). It replaces the remembered session route at run time and never applies to `none` or `webhook` delivery. A `cron.creators.<profileId>.delivery` or `cron.agents.<agentId>.delivery` default wins over this one.",
   "cron.delivery.channel":

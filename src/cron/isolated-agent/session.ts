@@ -74,6 +74,16 @@ const AMBIENT_SESSION_CONTEXT_FIELDS = [
   "acp",
 ] as const satisfies readonly (keyof SessionEntry)[];
 
+/**
+ * A fresh-context session clears its model context every run, but every
+ * session-wide read (report selection, history hydration, fact probes) still
+ * scans its whole transcript while holding the agent database writer. A run
+ * therefore starts a new transcript generation once the current one is a day
+ * old, so that cost stays at one day of runs and the generation list grows by
+ * one a day, not one a run.
+ */
+export const FRESH_CONTEXT_GENERATION_MS = 24 * 60 * 60_000;
+
 function copySessionFields<K extends keyof SessionEntry>(
   target: Partial<Pick<SessionEntry, K>>,
   entry: Pick<SessionEntry, K>,
@@ -144,7 +154,10 @@ type CronSessionParams = {
   nowMs: number;
   agentId: string;
   forceNew?: boolean;
-  /** Start this run on a cleared model context while keeping the session row and transcript. */
+  /**
+   * Start this run on a cleared model context while keeping the session row; the
+   * transcript continues until its generation is a day old, then a new one starts.
+   */
   freshContext?: boolean;
   /**
    * The run executes in a hidden `:run:` row, so the base row's revision names
@@ -213,6 +226,7 @@ export function resolveCronSession(
   let resetBoundaryPending:
     | { reason: "cron-stale"; context?: "clear"; sessionFile: string }
     | undefined;
+  let keptGenerationStartedAt: number | undefined;
 
   if (!params.forceNew && entry?.sessionId) {
     // Cron/webhook sessions follow the direct reset policy so scheduled turns
@@ -236,10 +250,20 @@ export function resolveCronSession(
       isNewSession = false;
       systemSent = entry.systemSent ?? false;
     } else {
-      sessionId = sourceSessionDiffers ? crypto.randomUUID() : entry.sessionId;
+      const generationStartedAt = entry.sessionStartedAt;
+      const newGeneration =
+        sourceSessionDiffers ||
+        (params.freshContext === true &&
+          (generationStartedAt === undefined ||
+            params.nowMs - generationStartedAt >= FRESH_CONTEXT_GENERATION_MS));
+      sessionId = newGeneration ? crypto.randomUUID() : entry.sessionId;
       isNewSession = true;
       systemSent = false;
-      if (!sourceSessionDiffers) {
+      if (params.freshContext && !newGeneration) {
+        // The cleared run continues this transcript generation; its start stays.
+        keptGenerationStartedAt = generationStartedAt;
+      }
+      if (!newGeneration) {
         resetBoundaryPending = {
           reason: "cron-stale",
           ...(params.freshContext ? { context: "clear" as const } : {}),
@@ -287,7 +311,7 @@ export function resolveCronSession(
     // need an initial timestamp; visible results advance existing rows later.
     updatedAt: targetEntry?.updatedAt ?? params.nowMs,
     sessionStartedAt: isNewSession
-      ? params.nowMs
+      ? (keptGenerationStartedAt ?? params.nowMs)
       : (baseEntry?.sessionStartedAt ?? params.lifecycleTimestamps.sessionStartedAt),
     lastInteractionAt: isNewSession ? params.nowMs : baseEntry?.lastInteractionAt,
     ...(params.hookExternalContentSource
