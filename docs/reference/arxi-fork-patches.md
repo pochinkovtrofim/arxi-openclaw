@@ -17,7 +17,7 @@ The selected stable base is OpenClaw `v2026.11.10`, exact upstream commit
 `v2026.11.3` (`847611dcaa3bf0e2783335f961dd1fd0580e4d9f`). Dispositions recorded
 for earlier bases below still hold unless a later section revises them.
 
-The managed Codex app-server follows the release's `@openai/codex@0.173.0`.
+The managed Codex app-server follows the release's `@openai/codex@0.174.0`.
 Upstream now lists ChatGPT models as the OpenClaw release, so an older managed
 binary would be offered models it cannot run; the fork's client-version
 fallback is gone with that change.
