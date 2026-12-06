@@ -398,6 +398,7 @@ process.stdout.write(JSON.stringify({
   rawPresent: Object.hasOwn(process.env, "CLAUDE_CODE_OAUTH_TOKEN") || Object.hasOwn(process.env, "ANTHROPIC_API_KEY"),
   scrubPresent: Object.hasOwn(process.env, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"),
   gitInstructionsDisabled: process.env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS,
+  backgroundTasksDisabled: process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS,
 }) + "\\n");`,
         {
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
@@ -421,6 +422,7 @@ process.stdout.write(JSON.stringify({
         rawPresent: false,
         scrubPresent: false,
         gitInstructionsDisabled: "1",
+        backgroundTasksDisabled: "1",
       });
       expect(invocationResult(calls)).toMatchObject({
         ok: true,

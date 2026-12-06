@@ -431,6 +431,9 @@ export function buildAnthropicCliBackend(
           // the conversation prefix after workspace edits or commits. OpenClaw
           // supplies workspace instructions; Git state can be read with tools.
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+          // `claude -p` stays open after the final reply until every background
+          // subagent ends, so the turn never completes in time. Foreground only.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
           ...(context.toolAvailability
             ? {
                 ENABLE_TOOL_SEARCH:
