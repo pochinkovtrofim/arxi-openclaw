@@ -53,6 +53,7 @@ import { findCliTerminalStopError } from "../failover-error.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { buildCliDeliveredFailure, buildCliRunResult } from "./cli-run-settlement.js";
 import { getCliMessagingDeliveryEvidence } from "./delivery-evidence.js";
+import { CLI_AGENT_TOOL_PROGRESS_INTERVAL_MS } from "./execute-events.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import {
   createManagedRun,
@@ -477,6 +478,14 @@ it("renews Agent progress only for attributed semantic subagent records", async 
   await withDiagnosticsEnabled(async ({ time, owner, hold, run }) => {
     const parentId = "toolu_parent";
     const context = claudeJsonlContext();
+    const agentUpdates: unknown[] = [];
+    onTestFinished(
+      onAgentEvent(({ runId, stream, data }) => {
+        if (runId === context.params.runId && stream === "tool" && data.phase === "update") {
+          agentUpdates.push(data);
+        }
+      }),
+    );
     const diagnosticOwner = owner(context);
     markDiagnosticEmbeddedRunStarted({ ...context.params, owner: diagnosticOwner });
     const held = hold();
@@ -523,6 +532,20 @@ it("renews Agent progress only for attributed semantic subagent records", async 
       lastProgressAgeMs: 0,
       activeToolAgeMs: 800_000,
     });
+    expect(agentUpdates).toEqual([
+      { phase: "update", name: "Agent", toolCallId: parentId, hideFromChannelProgress: true },
+    ]);
+    emit({
+      ...messageRecord("user", [toolResult("toolu_child", "again")]),
+      parent_tool_use_id: parentId,
+    });
+    expect(agentUpdates).toHaveLength(1);
+    time.now += CLI_AGENT_TOOL_PROGRESS_INTERVAL_MS;
+    emit({
+      ...messageRecord("user", [toolResult("toolu_child", "later")]),
+      parent_tool_use_id: parentId,
+    });
+    expect(agentUpdates).toHaveLength(2);
     time.now += 800_000;
     input.onStdout?.("noise\n");
     await waitForDiagnosticEventsDrained();
@@ -530,7 +553,7 @@ it("renews Agent progress only for attributed semantic subagent records", async 
       activeToolName: "Agent",
       lastProgressReason: "tool:Agent:subagent_progress",
       lastProgressAgeMs: 800_000,
-      activeToolAgeMs: 1_600_000,
+      activeToolAgeMs: 1_600_000 + CLI_AGENT_TOOL_PROGRESS_INTERVAL_MS,
       activeBackendLivenessDeadlineAtMs: time.now + quietMs,
     });
     emit({ type: "result", session_id: "session-agent", result: "done" });

@@ -308,6 +308,7 @@ async function executeCliProcessOnce(params: {
           // Raw stdout stays transport-only while a tool is active. Only a
           // semantic record for this Agent call may move the recovery clock.
           backendActivity?.observeAttributedAgentProgress(parentToolUseId);
+          params.events.emitCliAgentToolProgress(parentToolUseId);
         },
       })
     : null;

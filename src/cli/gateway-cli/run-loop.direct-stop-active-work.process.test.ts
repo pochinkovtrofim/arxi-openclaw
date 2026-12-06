@@ -65,7 +65,7 @@ const childScript = `
     start: async () => {
       trace("start:" + ++starts);
       const child = setInterval(() => {}, 1000);
-      if (process.argv[1] === "SIGUSR2") {
+      if (process.argv[1].startsWith("SIGUSR2")) {
         assert(writeGatewayRestartIntentSync({
           targetPid: process.pid,
           intent: { force: true },
@@ -76,8 +76,10 @@ const childScript = `
         getTailscaleIngressEndpoint: () => undefined,
         startupSettled: Promise.resolve(),
         close: async () => {
-          // The child releases its owned handle but cannot confirm final cleanup.
-          clearInterval(child);
+          // The child cannot confirm final cleanup; a held child also keeps its handle.
+          if (process.argv[1] !== "SIGUSR2-held") {
+            clearInterval(child);
+          }
           trace("service-child-cleanup-deadline");
           throw new PluginRuntimeCloseRetainedError(new Error("service child cleanup deadline"));
         },
@@ -89,11 +91,12 @@ const childScript = `
 
 const posixIt = process.platform === "win32" ? it.skip : it;
 
-posixIt.for(["SIGTERM", "SIGUSR2", "historical-SIGTERM"] as const)(
+posixIt.for(["SIGTERM", "SIGUSR2", "SIGUSR2-held", "historical-SIGTERM"] as const)(
   "settles child cleanup custody after %s without reusing the runtime",
   { timeout: 60_000 },
   async (stopSignal, { signal }) => {
     const historical = stopSignal === "historical-SIGTERM";
+    const held = stopSignal === "SIGUSR2-held";
     const fixtureDir = fixtures.make("openclaw-retained-shutdown-");
     const stateDir = path.join(fixtureDir, "state");
     const homeDir = path.join(fixtureDir, "home");
@@ -140,7 +143,7 @@ posixIt.for(["SIGTERM", "SIGUSR2", "historical-SIGTERM"] as const)(
     });
     await waitForFixture(ready.promise, tracked, signal);
     const stoppedAt = Date.now();
-    const sent = child.kill(historical ? "SIGTERM" : stopSignal);
+    const sent = child.kill(historical ? "SIGTERM" : held ? "SIGUSR2" : stopSignal);
     expect(sent).toBe(true);
     const exit = await withinTest(tracked.closed, signal).catch((cause: unknown) => {
       throw new Error(formatCliProcessFailure({ reason: String(cause), ...tracked.output }), {
@@ -149,11 +152,18 @@ posixIt.for(["SIGTERM", "SIGUSR2", "historical-SIGTERM"] as const)(
     });
     const diagnostics = `${tracked.output.stdout}\n${tracked.output.stderr}`;
     expect(exit[0] !== null || exit[1] !== null, diagnostics).toBe(true);
+    expect(tracked.output.stdout).toContain("process proof: service-child-cleanup-deadline");
+    if (held) {
+      expect(exit, diagnostics).toEqual([null, "SIGKILL"]);
+      expect(Date.now() - stoppedAt, diagnostics).toBeLessThan(20_000);
+      expect(diagnostics).toContain("refusing in-process restart");
+      expect(tracked.output.stdout).not.toContain("process proof: start:2");
+      return;
+    }
     if (stopSignal !== "SIGUSR2") {
       expect(exit, diagnostics).toEqual([0, null]);
     }
     expect(Date.now() - stoppedAt, diagnostics).toBeLessThan(10_000);
-    expect(tracked.output.stdout).toContain("process proof: service-child-cleanup-deadline");
     expect(tracked.output.stdout.match(/process proof: custody:\w+/g), diagnostics).toEqual([
       `process proof: custody:${historical ? "drained" : "retained"}`,
     ]);

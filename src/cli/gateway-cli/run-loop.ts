@@ -51,6 +51,7 @@ import type { ShutdownHardExitWatchdog } from "./shutdown-hard-exit.js";
 import { GatewayUpdateSuccessor } from "./update-successor.js";
 const gatewayLog = createSubsystemLogger("gateway");
 const HARD_EXIT_WATCHDOG_GRACE_MS = 2_000;
+const REFUSED_RESTART_EXIT_MS = 10_000;
 
 export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<number> {
   startDiagnosticsTimeline(params.ownsProcessLifecycle === true);
@@ -248,6 +249,11 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       }
       if (runtimeResourcesRetained) {
         gatewayLog.warn("shutdown resources remain; refusing in-process restart and exiting");
+        if (params.ownsProcessLifecycle === true) {
+          // Nothing serves after a refused restart; a held handle must not keep the process
+          // for the whole stop budget.
+          loopExit.armGatewayShutdownHardExitWatchdog(REFUSED_RESTART_EXIT_MS, gatewayLog);
+        }
         return finishLoopAfterCleanup(0);
       }
       if (activeRestartRequest?.restartIntent?.requireFreshProcess) {

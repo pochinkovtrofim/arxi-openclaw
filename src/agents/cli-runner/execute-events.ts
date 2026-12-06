@@ -61,6 +61,9 @@ function withBrowserTabDetails(result: unknown, browserTab: unknown): unknown {
   return result;
 }
 
+// A host watchdog that hears nothing for minutes restarts the run, so a working subagent speaks up.
+export const CLI_AGENT_TOOL_PROGRESS_INTERVAL_MS = 10_000;
+
 export function createCliEventHandlers(params: {
   context: PreparedCliRunContext;
   toolTracking: CliToolTracking;
@@ -623,6 +626,23 @@ export function createCliEventHandlers(params: {
     emitLiveEvent("tool", () => ({ phase: "input_delta", ...progress }));
   };
 
+  const agentToolProgressAt = new Map<string, number>();
+  const emitCliAgentToolProgress = (toolCallId: string) => {
+    const tool = activeParsedTools.get(toolCallId);
+    const now = Date.now();
+    const last = agentToolProgressAt.get(toolCallId) ?? 0;
+    if (!tool || now - last < CLI_AGENT_TOOL_PROGRESS_INTERVAL_MS) {
+      return;
+    }
+    agentToolProgressAt.set(toolCallId, now);
+    emitLiveEvent("tool", () => ({
+      phase: "update",
+      name: stripOpenClawMcpToolPrefix(tool.toolName),
+      toolCallId,
+      hideFromChannelProgress: true,
+    }));
+  };
+
   return {
     emitLiveEvents,
     emitCliToolInputDelta,
@@ -644,6 +664,7 @@ export function createCliEventHandlers(params: {
       onCompactionActiveChange = listener;
     },
     activeParsedToolCount: () => activeParsedTools.size,
+    emitCliAgentToolProgress,
     isActiveForegroundAgentTool: (toolCallId: string) => {
       const tool = activeParsedTools.get(toolCallId);
       return tool !== undefined && isClaudeForegroundAgentToolName(tool.toolName);
