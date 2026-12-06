@@ -206,6 +206,8 @@ it(
         "request_user_input",
       );
       expect(resumedInput).not.toContain("# Collaboration Mode: Default");
+      const managedPolicy = "Prefer making reasonable assumptions";
+      expect(resumedInput).toContain(managedPolicy);
 
       // A real loaded sibling must not become eligible merely because the process retired.
       const readCompleted = createDeferred<void>();
@@ -234,7 +236,7 @@ it(
         await racePromiseWithAbortSignal(readCompleted.promise, common.signal);
         await expect(
           runNativeTurn(old, sibling.thread.id, "Keep the sibling usable while handoff waits.", {
-            collaborationMode: { mode: "default", settings: modeSettings },
+            collaborationMode: { mode: "plan", settings: modeSettings },
           }),
         ).resolves.toMatchObject({ status: "completed" });
         expect(settled).toBe(false);
@@ -243,7 +245,12 @@ it(
         await expect(fenced).rejects.toBe(cancelled);
         expect(old.getCloseError()).toBeUndefined();
         expect(providerRequests).toBe(3);
-        expect(JSON.stringify(captures[2]?.input)).toContain("# Collaboration Mode: Default");
+        // Codex 0.173+ renders no Default-mode text on a thread that has never been in
+        // Plan, so Plan is the mode whose native rendering is visible on every version.
+        const siblingInput = JSON.stringify(captures[2]?.input);
+        expect(siblingInput).toContain(planHeading);
+        expect(siblingInput).not.toContain(managedPolicy);
+        expect(siblingInput).not.toContain(handoff);
       } finally {
         stop.abort();
         await Promise.allSettled([fenced]);
