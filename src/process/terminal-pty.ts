@@ -13,6 +13,7 @@ import { resolvePtyTerminalName, setPtyTerminalName } from "./pty-terminal-name.
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { prepareChildProcessSpawnRecorder } from "./spawn-diagnostics.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
+import { prepareToolLauncher } from "./tool-launcher.js";
 import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
@@ -126,7 +127,8 @@ export async function prepareTerminalPty(
   params: TerminalPtySpawnParams,
 ): Promise<() => TerminalPtyHandle> {
   const recordSpawn = prepareChildProcessSpawnRecorder(params.file, params.args);
-  const limited = prepareAgentCoreDumpLimit(params.file, params.args, params.executionIntent);
+  const core = prepareAgentCoreDumpLimit(params.file, params.args, params.executionIntent);
+  const limited = prepareToolLauncher(core.command, core.args);
   const env = params.env ? { ...params.env } : undefined;
   // Ambient TERM=dumb describes the gateway/node host, not this real PTY.
   // Passing it through makes interactive CLIs refuse to start in the web terminal.

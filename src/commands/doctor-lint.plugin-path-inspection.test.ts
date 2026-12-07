@@ -215,7 +215,8 @@ it.skipIf(process.platform === "win32").each(blockedPaths)(
   },
 );
 
-const pathFailures = process.platform === "win32" ? ["missing"] : ["missing", "unreadable"];
+const canHideDirectory = process.platform !== "win32" && process.getuid?.() !== 0;
+const pathFailures = canHideDirectory ? ["missing", "unreadable"] : ["missing"];
 it.each(pathFailures)("preserves custom settings through a %s load path", async (mode) => {
   const f = fixture("openclaw-missing-load-path-", true);
   const missingPath = path.join(f.root, "unmounted-plugins");

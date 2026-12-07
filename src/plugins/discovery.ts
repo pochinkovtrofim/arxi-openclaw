@@ -1110,6 +1110,8 @@ export function discoverOpenClawPlugins(params: {
   bundledRoot?: string;
 }): PluginDiscoveryResult {
   const env = params.env ?? process.env;
+  // A host whose agents can write the state and workspace directories loads image plugins only.
+  const rootScope = env.OPENCLAW_PLUGIN_ROOT_SCOPE === "bundled" ? "bundled" : params.rootScope;
   const workspaceDir = normalizeOptionalString(params.workspaceDir);
   const workspaceRoot = workspaceDir ? resolveUserPath(workspaceDir, env) : undefined;
   const defaultRoots = resolvePluginSourceRoots({ workspaceDir: workspaceRoot, env });
@@ -1124,7 +1126,7 @@ export function discoverOpenClawPlugins(params: {
     loadPaths: params.extraPaths ?? [],
     // Install order determines which physical alias is retained during discovery.
     installRecords: Object.entries(params.installRecords ?? {}),
-    rootScope: params.rootScope ?? "all",
+    rootScope: rootScope ?? "all",
     policy: discoveryPolicy(env, roots.stock),
   });
   const cached = cache.get(key);
@@ -1133,7 +1135,7 @@ export function discoverOpenClawPlugins(params: {
   }
   const scanner = createPluginScanner(env);
   const { result, discoverInDirectory } = scanner;
-  if (params.rootScope !== "bundled") {
+  if (rootScope !== "bundled") {
     tracePluginLifecyclePhase(
       "discovery scan",
       () => {
@@ -1157,7 +1159,7 @@ export function discoverOpenClawPlugins(params: {
     roots: { stock: roots.stock, global: roots.global },
     installRecords: params.installRecords,
     env,
-    rootScope: params.rootScope,
+    rootScope,
   });
   for (const { candidate, usesWorkspace } of shared.candidates) {
     // Alias merging mutates selection and symbol-backed ownership, never the shared acquisition.

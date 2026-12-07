@@ -15,7 +15,8 @@ export async function resolveInternalHookSelection(
   config: OpenClawConfig,
 ): Promise<InternalHookSelection> {
   const internal = config.hooks?.internal;
-  const installs = await readHookInstallsAsync();
+  const installs =
+    process.env.OPENCLAW_HOOK_ROOT_SCOPE === "bundled" ? {} : await readHookInstallsAsync();
   const names = new Set<string>();
   const declaredNames = new Set<string>();
   let open = (internal?.load?.extraDirs ?? []).some((dir) => dir.trim().length > 0);

@@ -1063,5 +1063,17 @@ describe("discoverOpenClawPlugins", () => {
     });
     expect(bundledOnly.candidates.map((candidate) => candidate.idHint)).toEqual(["bundled-plugin"]);
     expect(bundledOnly.diagnostics).toEqual([]);
+    const hostBundledOnly = withOpenClawPackageArgv(packageRoot, () =>
+      discoverOpenClawPlugins({
+        workspaceDir: workspaceA,
+        installRecords: {
+          "global-plugin": { source: "npm", installPath: path.join(globalExt, "global-plugin") },
+        },
+        env: { ...env, OPENCLAW_PLUGIN_ROOT_SCOPE: "bundled" },
+      }),
+    );
+    expect(hostBundledOnly.candidates.map((candidate) => candidate.idHint)).toEqual([
+      "bundled-plugin",
+    ]);
   });
 });

@@ -166,6 +166,10 @@ function loadParsedDotEnvFiles(
 }
 
 function resolveGlobalDotEnvFiles(opts: GlobalRuntimeDotEnvOptions, env: NodeJS.ProcessEnv) {
+  // A host whose agents can write the state directory passes the Gateway its whole environment itself.
+  if (env.OPENCLAW_GLOBAL_DOTENV === "0") {
+    return { globalFiles: [], gatewayFile: undefined };
+  }
   const stateEnvPath = opts.stateEnvPath ?? path.join(resolveConfigDir(env), ".env");
   const globalEnvPaths = [...new Set([stateEnvPath, ...(opts.additionalEnvPaths ?? [])])];
   const home = resolveRequiredHomeDir(env, os.homedir);

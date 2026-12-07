@@ -17,6 +17,7 @@ import {
   type ResolvedGatewayAuth,
 } from "../../auth.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "../../ingress-attribution.js";
+import { acceptsPairedDeviceCredentials } from "../../paired-device-auth.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
 import { GATEWAY_DELEGATION_DENIED } from "../../trusted-proxy-delegation.js";
 
@@ -184,7 +185,8 @@ async function resolveConnectAuthDecisionCore(
     authResult.reason === "openclaw_id_not_admitted" ||
     authResult.reason === PROXY_ATTRIBUTION_REQUIRED_REASON ||
     authResult.reason === "token_redacted_config" ||
-    authResult.reason === "password_redacted_config"
+    authResult.reason === "password_redacted_config" ||
+    !acceptsPairedDeviceCredentials()
   ) {
     return await finish();
   }

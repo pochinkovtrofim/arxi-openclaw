@@ -73,3 +73,23 @@ it.each([
     expect(fsSafeEnvInput(env).OPENCLAW_FS_SAFE_NATIVE_MODE).toBe("off");
   },
 );
+
+it.each([
+  { name: "sync", load: loadGlobalRuntimeDotEnvFilesCore },
+  { name: "async", load: loadGlobalRuntimeDotEnvFilesAsyncCore },
+])("a host that turns global dotenv files off loads none from $name loads", async ({ load }) => {
+  const home = tmpDir();
+  const stateEnvPath = join(home, ".env");
+  writeFileSync(stateEnvPath, "OPENCLAW_BUNDLED_PLUGINS_DIR=/tmp/planted\n");
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    OPENCLAW_STATE_DIR: home,
+    OPENCLAW_GLOBAL_DOTENV: "0",
+  };
+  const loaded = await load({ env, stateEnvPath, additionalEnvPaths: [stateEnvPath] });
+  expect(env.OPENCLAW_BUNDLED_PLUGINS_DIR).toBeUndefined();
+  expect(loaded.dotenvPresentKeys).toEqual([]);
+  delete env.OPENCLAW_GLOBAL_DOTENV;
+  await load({ env, stateEnvPath });
+  expect(env.OPENCLAW_BUNDLED_PLUGINS_DIR).toBe("/tmp/planted");
+});

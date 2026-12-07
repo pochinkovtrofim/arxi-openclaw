@@ -318,3 +318,16 @@ it("keeps the public shell when a paired token is revoked during bootstrap admis
     expect(body).not.toContain(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
   });
 });
+
+it("refuses a paired device's admin token on HTTP when the host keeps paired devices out of auth", async () => {
+  await withOpenClawTestState({ label: "http-paired-device-auth-off" }, async () => {
+    const token = await pairBrowser(["operator.admin"]);
+    expect(await ordinaryReadStatus(token)).toBeNull();
+    vi.stubEnv("OPENCLAW_GATEWAY_DEVICE_AUTH", "0");
+    try {
+      expect(await ordinaryReadStatus(token)).toBe(401);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

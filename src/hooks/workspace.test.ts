@@ -64,6 +64,33 @@ describe("hooks workspace", () => {
     },
   );
 
+  it("loads no hook from a writable directory when the host loads image hooks only", () => {
+    const managed = path.join(root, "managed");
+    const bundled = path.join(root, "bundled");
+    writePlainHook(hooksRoot, "extra");
+    writePlainHook(managed, "planted");
+    writePlainHook(path.join(root, "hooks"), "workspace");
+    writePlainHook(bundled, "image");
+    const names = () =>
+      loadWorkspaceHookEntries(root, {
+        managedHooksDir: managed,
+        bundledHooksDir: bundled,
+        config: {
+          plugins: { enabled: false },
+          hooks: { internal: { load: { extraDirs: [hooksRoot] } } },
+        },
+      })
+        .map((entry) => entry.hook.name)
+        .toSorted();
+    expect(names()).toEqual(["extra", "image", "planted", "workspace"]);
+    vi.stubEnv("OPENCLAW_HOOK_ROOT_SCOPE", "bundled");
+    try {
+      expect(names()).toEqual(["image"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("accepts metadata at the size limit, warns above it, and continues discovery", () => {
     const packageDir = path.join(hooksRoot, "big-package");
     fs.mkdirSync(packageDir, { recursive: true });

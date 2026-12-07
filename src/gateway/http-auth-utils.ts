@@ -65,6 +65,7 @@ import {
 } from "./method-scopes.js";
 import { hasCurrentGatewayOperatorAccess } from "./operator-access-policy.js";
 import { resolveBrowserOriginPolicy } from "./origin-check.js";
+import { acceptsPairedDeviceCredentials } from "./paired-device-auth.js";
 import { withSerializedCredentialFallbackAttempt } from "./rate-limit-attempt-serialization.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
@@ -201,6 +202,7 @@ async function checkHttpOperatorCredentials(
   }
   const clientIp = ingressAttribution.rateLimit.subject.key;
   const canUseDeviceTokenFallback =
+    acceptsPairedDeviceCredentials() &&
     Boolean(token) &&
     auth.mode !== "trusted-proxy" &&
     auth.mode !== "none" &&

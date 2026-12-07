@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createRequire } from "node:module";
+import { networkInterfaces } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { MessageChannel, Worker } from "node:worker_threads";
@@ -11,6 +12,9 @@ import type { QuicksilverAudioWorkerEvent } from "./realtime-quicksilver-peer.ru
 const { OpenAIQuicksilverAudioPeer }: typeof import("./realtime-quicksilver-peer.runtime.js") =
   await import(resolveRuntimeWorkerUrl(realtimeAudioTestEntrypoints.peer).href);
 const weriftUrl = pathToFileURL(createRequire(import.meta.url).resolve("werift")).href;
+const hasHostAddress = Object.values(networkInterfaces()).some((addresses) =>
+  addresses?.some((address) => address.family === "IPv4" && !address.internal),
+);
 
 function createPeer(
   callbacks: Parameters<typeof OpenAIQuicksilverAudioPeer.create>[0]["callbacks"],
@@ -23,8 +27,9 @@ function createPeer(
 // hide the gap by processing its queued callbacks after the deliberate stall.
 // Use a loopback-only ICE-lite answerer. Adding a loopback candidate alongside
 // discovered addresses still lets full ICE nominate a LAN or STUN pair. The
-// media worker must negotiate real ICE/DTLS and RTP, but the test needs no LAN
-// path and the answerer does not gather public STUN candidates.
+// media worker must negotiate real ICE/DTLS and RTP from a non-loopback host
+// address, which a network-less container lacks; the answerer does not gather
+// public STUN candidates.
 const receiverSource = `const { parentPort, workerData } = require('node:worker_threads');
 (async () => {
   const { RTCPeerConnection, useOPUS } = await import(workerData.weriftUrl);
@@ -192,7 +197,7 @@ describe("GPT-Live audio thread", () => {
     expect(errors).toEqual([]);
   }, 15_000);
 
-  it.each([false, true])(
+  it.skipIf(!hasHostAddress).each([false, true])(
     "keeps RTP and media delivery running during a blocked Gateway (direct sink: %s)",
     async (direct) => {
       const counts = new Int32Array(new SharedArrayBuffer(12));

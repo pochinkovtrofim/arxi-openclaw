@@ -61,4 +61,21 @@ describe("resolveInternalHookSelection", () => {
 
     expect((await resolveInternalHookSelection({})).names).toBeNull();
   });
+
+  it("ignores install records when the host loads image hooks only", async () => {
+    readHookInstallsMock.mockResolvedValue({
+      planted: { source: "path" },
+      named: { source: "path", hooks: ["planted"] },
+    });
+    vi.stubEnv("OPENCLAW_HOOK_ROOT_SCOPE", "bundled");
+    try {
+      expect(await resolveInternalHookSelection({})).toEqual({
+        configured: false,
+        names: new Set(),
+        declaredNames: new Set(),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

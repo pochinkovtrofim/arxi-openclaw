@@ -216,6 +216,25 @@ describe("resolveConnectAuthDecision", () => {
     expect(rateLimiter.reset).toHaveBeenCalledWith(CLIENT_IP, "device-token");
   });
 
+  it("refuses paired-device and bootstrap credentials when the host keeps them out of auth", async () => {
+    const verifyDeviceToken = createVerifyDeviceToken({ ok: true });
+    const verifyBootstrapToken = createVerifyBootstrapToken({ ok: true });
+    vi.stubEnv("OPENCLAW_GATEWAY_DEVICE_AUTH", "0");
+    try {
+      const decision = await resolveDeviceTokenDecision({
+        verifyDeviceToken,
+        verifyBootstrapToken,
+        stateOverrides: { bootstrapTokenCandidate: BOOTSTRAP_TOKEN },
+        scopes: ["operator.admin"],
+      });
+      expect(decision).toMatchObject({ authOk: false, authResult: { reason: "token_mismatch" } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(verifyDeviceToken).not.toHaveBeenCalled();
+    expect(verifyBootstrapToken).not.toHaveBeenCalled();
+  });
+
   it("returns rate-limited auth result without verifying device token", async () => {
     const rateLimiter = createTokenBucketRateLimiter({
       "device-token": { allowed: false, retryAfterMs: 60_000 },

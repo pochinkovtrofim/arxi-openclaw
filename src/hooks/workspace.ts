@@ -94,6 +94,14 @@ function resolveHookDiscoveryRoots(
   opts?: HookDiscoveryOptions,
 ): HookDiscoveryRoot[] {
   const bundledHooksDir = opts?.bundledHooksDir ?? resolveBundledHooksDir();
+  const imageRoots = [
+    ...(bundledHooksDir ? [{ dir: bundledHooksDir, source: "openclaw-bundled" as const }] : []),
+    ...resolvePluginHookDirs({ workspaceDir, config: opts?.config }),
+  ];
+  // A host whose agents can write the state and workspace directories loads image hooks only.
+  if (process.env.OPENCLAW_HOOK_ROOT_SCOPE === "bundled") {
+    return imageRoots;
+  }
   return [
     ...filterStringEntries(opts?.config?.hooks?.internal?.load?.extraDirs)
       .filter((dir) => dir.trim())
@@ -111,8 +119,7 @@ function resolveHookDiscoveryRoots(
           includeRoot: true,
         };
       }),
-    ...(bundledHooksDir ? [{ dir: bundledHooksDir, source: "openclaw-bundled" as const }] : []),
-    ...resolvePluginHookDirs({ workspaceDir, config: opts?.config }),
+    ...imageRoots,
     { dir: opts?.managedHooksDir ?? path.join(CONFIG_DIR, "hooks"), source: "openclaw-managed" },
     { dir: path.join(workspaceDir, "hooks"), source: "openclaw-workspace" },
   ];
