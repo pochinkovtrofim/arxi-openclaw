@@ -30,9 +30,8 @@ describe("Telegram reply paragraph delivery", () => {
         const html = fields.text;
         expect(html.length).toBeLessThanOrEqual(256);
         expect(fields.parse_mode).toBe("HTML");
-        expect(html).toMatch(/^<pre><code>[\s\S]+<\/code><\/pre>$/u);
-        return html.slice("<pre><code>".length, -"</code></pre>".length);
+        return /^<code>([\s\S]+)<\/code>\n?$/u.exec(html)?.[1];
       });
-    expect(code.join("")).toBe(`${first}\n\n${second}\n`);
+    expect(code.join("")).toBe(`${first}\n\n${second}`);
   });
 });

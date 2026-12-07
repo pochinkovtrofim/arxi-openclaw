@@ -25,6 +25,7 @@ import {
   type RichText,
   type TelegramRichBlocksDegradationReason,
 } from "./rich-block-model.js";
+import { copyableCodeBlockStarts } from "./copyable-code.js";
 import { findTelegramHtmlIslands, renderTelegramHtmlIsland } from "./rich-blocks-html-map.js";
 import {
   htmlNodesToRichText,
@@ -129,7 +130,7 @@ type InlineStyleKind = "bold" | "italic" | "strikethrough" | "code" | "spoiler";
 type StructuralSegment =
   | { kind: "html"; start: number; end: number; node: Extract<HtmlNode, { kind: "element" }> }
   | { kind: "heading"; start: number; end: number; size: 1 | 2 | 3 | 4 | 5 | 6 }
-  | { kind: "code_block"; start: number; end: number; language?: string }
+  | { kind: "code_block"; start: number; end: number; copyable: boolean }
   | { kind: "blockquote"; start: number; end: number }
   | { kind: "list"; start: number; end: number; source: MarkdownRichListSource }
   | { kind: "table"; start: number; end: number; table: MarkdownTableMeta };
@@ -436,6 +437,7 @@ function collectStructuralSegments(
 ): StructuralSegment[] {
   const segments: StructuralSegment[] = [];
   const htmlIslands = findTelegramHtmlIslands(htmlNodes);
+  const copyableStarts = copyableCodeBlockStarts(ir);
   for (const span of ir.styles) {
     if (span.end <= span.start) {
       continue;
@@ -450,7 +452,7 @@ function collectStructuralSegments(
         kind: "code_block",
         start: span.start,
         end: span.end,
-        ...(span.language ? { language: span.language } : {}),
+        copyable: copyableStarts.has(span.start),
       });
       continue;
     }
@@ -657,11 +659,11 @@ export function markdownToTelegramRichBlocks(
         }
         case "code_block": {
           const text = ir.text.slice(segment.start, segment.end).replace(/\n$/, "");
-          blocks.push({
-            type: "pre",
-            text,
-            ...(segment.language ? { language: segment.language } : {}),
-          });
+          blocks.push(
+            segment.copyable
+              ? { type: "paragraph", text: { type: "code", text } }
+              : { type: "pre", text },
+          );
           break;
         }
         case "blockquote": {

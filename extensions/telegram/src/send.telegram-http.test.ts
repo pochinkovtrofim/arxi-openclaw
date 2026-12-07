@@ -64,7 +64,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(requests[0]?.method).toBe("sendPhoto");
     expect(requests[0]?.fields.parse_mode).toBe("HTML");
     expect(requests[0]?.fields.caption).toBe(
-      "<pre><code>```\n• literal bullet\n3. literal number\n</code></pre>",
+      "<code>```\n• literal bullet\n3. literal number</code>\n",
     );
   });
 
@@ -1008,9 +1008,8 @@ describe("Telegram physical send acceptance over HTTP", () => {
       });
     const code = chunks.map((html) => {
       expect(html.length).toBeLessThanOrEqual(256);
-      expect(html).toMatch(/^<pre><code>[\s\S]+<\/code><\/pre>$/u);
-      return html.slice("<pre><code>".length, -"</code></pre>".length);
+      return /^<code>([\s\S]+)<\/code>\n?$/u.exec(html)?.[1];
     });
-    expect(code.join("")).toBe(`${first}\n\n${second}\n`);
+    expect(code.join("")).toBe(`${first}\n\n${second}`);
   });
 });

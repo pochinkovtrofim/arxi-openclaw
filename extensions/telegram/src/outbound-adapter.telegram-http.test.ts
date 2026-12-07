@@ -157,7 +157,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           expect(JSON.stringify(fields.rich_message)).not.toContain('"type":"mention"');
         } else {
           expect(fields.link_preview_options).toEqual({ is_disabled: true });
-          expect(fields.text).toContain("<pre>");
+          expect(fields.text).toMatch(/^<code>/u);
           expect(fields.text).toContain("[[reply_to:literal]]");
           expect(fields.text).not.toContain("<a href");
         }

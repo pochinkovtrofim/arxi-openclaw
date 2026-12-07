@@ -8,7 +8,10 @@ import {
   splitTelegramHtmlChunks,
   telegramHtmlToPlainTextFallback,
 } from "./format.js";
-import type { TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
+import type {
+  InputRichBlock,
+  TelegramRichBlocksDegradationReason,
+} from "./rich-block-model.js";
 import {
   buildTelegramRichMarkdownPlan,
   splitTelegramRichMessageTextChunks,
@@ -27,7 +30,7 @@ export type TelegramTextDeliveryPage = {
   fullSourceText?: string;
   htmlText?: string;
   /** A code-only page must remain inert even when formatted delivery is rejected. */
-  literalOnly?: true;
+  literalOnly?: "pre" | "code";
   richMessage?: TelegramInputRichMessage;
   degradationReasons?: readonly TelegramRichBlocksDegradationReason[];
 };
@@ -58,16 +61,33 @@ function htmlPage(
   plainText = telegramHtmlToPlainTextFallback(htmlText),
 ): TelegramTextDeliveryPage {
   const literalOnly =
-    /^<pre><code(?: class="language-[^"]*")?>[^<]*<\/code><\/pre>$|^<(pre|code)>[^<]*<\/\1>$/u.test(
-      htmlText,
-    );
+    /^<pre><code(?: class="language-[^"]*")?>[^<]*<\/code><\/pre>$|^<pre>[^<]*<\/pre>$/u.test(htmlText)
+      ? "pre"
+      : /^<code>[^<]*<\/code>\n?$/u.test(htmlText)
+        ? "code"
+        : undefined;
   return {
     htmlText,
     plainText,
     sourceText: htmlText,
     sourceTextMode: "html",
-    ...(literalOnly ? { literalOnly: true } : {}),
+    ...(literalOnly ? { literalOnly } : {}),
   };
+}
+
+function richLiteralOnly(blocks: readonly InputRichBlock[]): "pre" | "code" | undefined {
+  if (blocks.length > 0 && blocks.every((block) => block.type === "pre")) {
+    return "pre";
+  }
+  const copyable = blocks.every(
+    (block) =>
+      block.type === "paragraph" &&
+      typeof block.text === "object" &&
+      !Array.isArray(block.text) &&
+      block.text.type === "code" &&
+      typeof block.text.text === "string",
+  );
+  return blocks.length > 0 && copyable ? "code" : undefined;
 }
 
 export function planTelegramTextDeliveryPages(
@@ -92,8 +112,9 @@ export function planTelegramTextDeliveryPages(
       (chunk, index) => {
         const page = plainPage(chunk.plainText);
         page.richMessage = chunk.richMessage;
-        if (chunk.richMessage.blocks.every((block) => block.type === "pre")) {
-          page.literalOnly = true;
+        const literalOnly = richLiteralOnly(chunk.richMessage.blocks);
+        if (literalOnly) {
+          page.literalOnly = literalOnly;
         }
         page.degradationReasons = params.richMessage
           ? index === 0
@@ -223,15 +244,18 @@ export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
         text,
         page.richMessage ? { index, count: delivery.chunks.length } : undefined,
         delivery.label,
-        page.literalOnly ? [{ type: "pre", offset: 0, length: text.length }] : undefined,
+        page.literalOnly ? [{ type: page.literalOnly, offset: 0, length: text.length }] : undefined,
       ),
       page: {
         plainText: text,
-        sourceText: page.literalOnly
-          ? `<pre><code>${escapeTelegramHtml(text)}</code></pre>`
-          : escapeTelegramHtml(text),
+        sourceText:
+          page.literalOnly === "pre"
+            ? `<pre><code>${escapeTelegramHtml(text)}</code></pre>`
+            : page.literalOnly === "code"
+              ? `<code>${escapeTelegramHtml(text)}</code>`
+              : escapeTelegramHtml(text),
         sourceTextMode: "html",
-        ...(page.literalOnly ? { literalOnly: true } : {}),
+        ...(page.literalOnly ? { literalOnly: page.literalOnly } : {}),
       },
     };
   }

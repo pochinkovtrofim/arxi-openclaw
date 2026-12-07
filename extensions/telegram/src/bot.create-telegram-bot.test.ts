@@ -2011,7 +2011,7 @@ describe("createTelegramBot", () => {
           expect(sendMessageSpy).toHaveBeenCalledTimes(1);
           const pairingText = String(sendMessageSpy.mock.calls.at(0)?.[1]);
           expect(pairingText).toContain("Pairing code:");
-          expect(pairingText).toContain("<pre><code>");
+          expect(pairingText).toContain("<code>PAIRME12</code>");
           expect(sendMessageSpy.mock.calls.at(0)?.[2]).toMatchObject({ parse_mode: "HTML" });
         } else {
           expect(sendMessageSpy).not.toHaveBeenCalled();

@@ -8,7 +8,22 @@ import {
 } from "./draft-stream.api.test-helpers.js";
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
+import type { InputRichBlock, RichText } from "./rich-block-model.js";
 import { buildTelegramRichMarkdownPlan, type TelegramInputRichMessage } from "./rich-message.js";
+
+function richCodeText(text: RichText): string | undefined {
+  if (Array.isArray(text)) {
+    const parts = text.map(richCodeText);
+    return parts.every((part) => part !== undefined) ? parts.join("") : undefined;
+  }
+  return typeof text === "object" && text.type === "code" && typeof text.text === "string"
+    ? text.text
+    : undefined;
+}
+
+function codeText(block: InputRichBlock): string | undefined {
+  return block.type === "paragraph" ? richCodeText(block.text) : undefined;
+}
 
 function createForumDraftStream(api: ReturnType<typeof createMockDraftApi>) {
   return createDraftStream(api, { thread: { id: 99, scope: "forum" } });
@@ -503,7 +518,7 @@ describe("createTelegramDraftStream", () => {
 
   it("paginates rendered fenced code without losing code context", async () => {
     const text = telegramDraftCodeFixture;
-    const pagePattern = /^<pre><code class="language-ts">[\s\S]*<\/code><\/pre>$/u;
+    const pagePattern = /^<code>[\s\S]*<\/code>\n?$/u;
     const api = createMockDraftApi();
     const onSupersededPreview = vi.fn();
     const stream = createDraftStream(api, {
@@ -553,17 +568,12 @@ describe("createTelegramDraftStream", () => {
       return params.rich_message?.blocks ?? [];
     });
     expect(pages.length).toBeGreaterThan(1);
-    expect(pages.every((blocks) => blocks.every((block) => block.type === "pre"))).toBe(true);
-    expect(
-      pages.every((blocks) =>
-        blocks.some((block) => block.type === "pre" && block.language === "ts"),
-      ),
-    ).toBe(true);
-    expect(
-      pages
-        .flatMap((blocks) => blocks.map((block) => (block.type === "pre" ? block.text : "")))
-        .join(""),
-    ).toBe("  const one = 1;\n  const two = 2;\n  return one + two;");
+    expect(pages.every((blocks) => blocks.every((block) => codeText(block) !== undefined))).toBe(
+      true,
+    );
+    expect(pages.flatMap((blocks) => blocks.map(codeText)).join("")).toBe(
+      "  const one = 1;\n  const two = 2;\n  return one + two;",
+    );
     expect(onSupersededPreview).toHaveBeenCalledTimes(pages.length - 1);
   });
 
@@ -580,10 +590,12 @@ describe("createTelegramDraftStream", () => {
       return params.rich_message?.blocks ?? [];
     });
     expect(pages.length).toBeGreaterThan(1);
-    expect(pages.every((blocks) => blocks.every((block) => block.type === "pre"))).toBe(true);
+    expect(pages.every((blocks) => blocks.every((block) => codeText(block) !== undefined))).toBe(
+      true,
+    );
     expect(
       pages
-        .flatMap((blocks) => blocks.map((block) => (block.type === "pre" ? block.text : "")))
+        .flatMap((blocks) => blocks.map(codeText))
         .join("")
         .replace(/\n$/u, ""),
     ).toBe(" ".repeat(80));

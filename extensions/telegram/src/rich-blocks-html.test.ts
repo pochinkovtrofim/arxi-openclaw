@@ -62,7 +62,16 @@ describe("block HTML islands", () => {
     assert(inner?.type === "details");
     expect(inner.summary).toBe("Inner");
     expect(JSON.stringify(inner.blocks[3])).toContain('"url":"https://openclaw.ai"');
-    expect(inner.blocks.map(({ type }) => type)).toEqual(["heading", "pre", "blockquote", "table"]);
+    expect(inner.blocks.map(({ type }) => type)).toEqual([
+      "heading",
+      "paragraph",
+      "blockquote",
+      "table",
+    ]);
+    expect(inner.blocks[1]).toEqual({
+      type: "paragraph",
+      text: { type: "code", text: "openclaw doctor" },
+    });
     expect(JSON.stringify(block)).not.toContain("<details>");
   });
 

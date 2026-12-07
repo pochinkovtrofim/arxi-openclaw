@@ -43,7 +43,7 @@ describe("native table block boundaries", () => {
     {
       name: "table then code",
       markdown: `${table}\n\n\`\`\`\nAfter\n\`\`\``,
-      blocks: [tableBlock, { type: "pre" }],
+      blocks: [tableBlock, { type: "paragraph", text: { type: "code", text: "After" } }],
     },
     {
       name: "table-only quote then separate quote",

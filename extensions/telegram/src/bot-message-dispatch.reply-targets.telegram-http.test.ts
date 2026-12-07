@@ -405,7 +405,7 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     );
     expect(visibleMessages.size).toBe(1);
     expect([...visibleMessages.values()]).toEqual([
-      `${intro}\n\n<pre><code class="language-text">${fenced}\n</code></pre>\n<pre><code>[[reply_to_current]]\nMEDIA:./indented-example.txt\n</code></pre>\nDone.`,
+      `${intro}\n\n<code>${fenced}</code>\n\n<code>[[reply_to_current]]\nMEDIA:./indented-example.txt</code>\n\nDone.`,
     ]);
     const sends = calls.filter((call) => call.method === "sendMessage");
     expect(sends).toHaveLength(2);

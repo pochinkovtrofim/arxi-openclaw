@@ -85,7 +85,7 @@ describe("literal recap fallback over Telegram HTTP", () => {
           chat_id: "-100123",
           message_thread_id: 89,
           text: fallbackText,
-          entities: [{ type: "pre", offset: 0, length: fallbackText.length }],
+          entities: [{ type: "code", offset: 0, length: fallbackText.length }],
           link_preview_options: { is_disabled: true },
         },
       });

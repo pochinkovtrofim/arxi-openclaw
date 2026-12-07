@@ -11,6 +11,7 @@ import {
   renderMarkdownWithMarkers,
   tokenizeHtmlTags,
 } from "openclaw/plugin-sdk/text-chunking";
+import { copyableCodeBlocksAsCode } from "./copyable-code.js";
 import {
   protectTelegramAssistantTranscriptRoleHeaders,
   TELEGRAM_ASSISTANT_TRANSCRIPT_PREFIX,
@@ -63,11 +64,6 @@ function buildTelegramLink(
   };
 }
 
-function buildTelegramCodeBlockOpen(span: { language?: string }): string {
-  const attrs = span.language ? ` class="language-${escapeTelegramHtmlAttr(span.language)}"` : "";
-  return `<pre><code${attrs}>`;
-}
-
 function renderTelegramHtml(ir: MarkdownIR, wrapFileRefs = true): string {
   const html = renderMarkdownWithMarkers(ir, {
     annotationMarkers: {
@@ -82,7 +78,7 @@ function renderTelegramHtml(ir: MarkdownIR, wrapFileRefs = true): string {
       italic: { open: "<i>", close: "</i>" },
       strikethrough: { open: "<s>", close: "</s>" },
       code: { open: "<code>", close: "</code>" },
-      code_block: { open: buildTelegramCodeBlockOpen, close: "</code></pre>" },
+      code_block: { open: "<pre><code>", close: "</code></pre>" },
       spoiler: { open: "<tg-spoiler>", close: "</tg-spoiler>" },
       blockquote: { open: "<blockquote>", close: "</blockquote>" },
     },
@@ -153,7 +149,7 @@ function preserveTelegramListBoundarySpacing(markdown: string): string {
 }
 
 function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTableMode): MarkdownIR {
-  return markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
+  const ir = markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
     assistantTranscriptRoleHeaders: true,
     linkify: true,
     enableSpoilers: true,
@@ -165,6 +161,7 @@ function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTable
     // `[label](href)` source when markdown-it's own scheme denylist rejects it.
     allowAllLinkSchemes: true,
   });
+  return copyableCodeBlocksAsCode(ir);
 }
 
 export function markdownToTelegramHtml(

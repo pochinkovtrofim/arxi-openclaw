@@ -76,7 +76,7 @@ describe("Telegram formatting", () => {
     ["`<b>literal</b>`", "<code>&lt;b&gt;literal&lt;/b&gt;</code>"],
     [
       "```\n<blockquote>literal</blockquote>\n```",
-      "<pre><code>&lt;blockquote&gt;literal&lt;/blockquote&gt;\n</code></pre>",
+      "<code>&lt;blockquote&gt;literal&lt;/blockquote&gt;</code>\n",
     ],
     ['<b class="x">bad</b>', '&lt;b class="x"&gt;bad&lt;/b&gt;'],
     ['<blockquote cite="x">bad</blockquote>', '&lt;blockquote cite="x"&gt;bad&lt;/blockquote&gt;'],
@@ -86,7 +86,7 @@ describe("Telegram formatting", () => {
       '<code class="language-text">/queue followup debounce:0\n</code>',
       "<code>/queue followup debounce:0\n</code>",
     ],
-    ['```bash\necho "hello"\n```', '<pre><code class="language-bash">echo "hello"\n</code></pre>'],
+    ['```bash\necho "hello"\n```', '<code>echo "hello"</code>\n'],
     // #4071: overlapping bold and autolink ranges must nest, not cross.
     [
       "**start https://example.com** end",
@@ -296,7 +296,7 @@ describe("Telegram formatting", () => {
     (marker) => {
       const input = `\`\`\`\`\n\`\`\`\n• literal bullet\n3${marker} literal number\n\`\`\`\``;
       const expected =
-        "<pre><code>```\n• literal bullet\n3" + marker + " literal number\n</code></pre>";
+        "<code>```\n• literal bullet\n3" + marker + " literal number</code>\n";
       expect(markdownToTelegramHtml(input, { wrapFileRefs: false })).toBe(expected);
       expect(chunkHtml(input)).toEqual([expected]);
     },
@@ -431,7 +431,7 @@ describe("file references", () => {
         downgradeRichPromptTags: true,
       }),
     ).toBe(
-      '<pre><code class="language-html">&lt;ul&gt;&lt;li&gt;literal&lt;/li&gt;&lt;/ul&gt;\n</code></pre>',
+      "<code>&lt;ul&gt;&lt;li&gt;literal&lt;/li&gt;&lt;/ul&gt;</code>\n",
     );
     for (const textMode of ["html", "markdown"] as const) {
       const plain = "A plain caption  \n";
