@@ -1,5 +1,7 @@
 import {
+  arxiFacadeProofHeaders,
   createOAuthRefreshResponseError,
+  isRecoverableOAuthRefreshFailure,
   type OAuthRefreshOutcome,
   resolveOAuthTokenExpiresAt,
   resolveOAuthTokenLifetimeMs,
@@ -92,6 +94,7 @@ function buildTokenResponseFailure(params: {
   response: Response;
   operation: "exchange" | "refresh";
   text: string;
+  hostFacade?: boolean;
 }): TokenFailure {
   let body: Record<string, unknown> | undefined;
   try {
@@ -122,6 +125,7 @@ function buildTokenResponseFailure(params: {
             "OpenAI token refresh",
             params.response.status,
             body,
+            params.hostFacade ? "documented-reusable-grant" : undefined,
           ).oauthRefreshOutcome,
         }
       : {}),
@@ -185,6 +189,7 @@ async function requestOpenAIToken(
   const timeoutMs = options.timeoutMs ?? TOKEN_REQUEST_TIMEOUT_MS;
   const hostFacade = operation === "refresh" ? process.env[REFRESH_URL_ENV]?.trim() : undefined;
   const facadeHost = hostFacade ? new URL(hostFacade).hostname : undefined;
+  const form = hostFacade ? body.toString() : body;
   try {
     throwIfOAuthLoginAborted(options.signal);
     const { response: tokenResponse, text } = await withOpenAIOAuthResponse(
@@ -197,8 +202,13 @@ async function requestOpenAIToken(
           : OAUTH_TOKEN_SSRF_POLICY,
         init: {
           method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body,
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            ...(typeof form === "string" && hostFacade
+              ? await arxiFacadeProofHeaders(hostFacade, form, { signal: options.signal })
+              : {}),
+          },
+          body: form,
         },
         timeoutMs,
         signal: options.signal,
@@ -215,7 +225,13 @@ async function requestOpenAIToken(
         return { response, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
       },
     );
-    const result = readOpenAITokenResponse(tokenResponse, text, operation, existingRefreshToken);
+    const result = readOpenAITokenResponse(
+      tokenResponse,
+      text,
+      operation,
+      existingRefreshToken,
+      Boolean(hostFacade),
+    );
     return result.type === "failed" && operation === "refresh"
       ? {
           ...result,
@@ -228,16 +244,21 @@ async function requestOpenAIToken(
         }
       : result;
   } catch (error) {
+    const deferred = (error as { oauthRefreshOutcome?: OAuthRefreshOutcome } | undefined)
+      ?.oauthRefreshOutcome;
     return {
       type: "failed",
       operation,
       ...(operation === "refresh"
         ? {
-            oauthRefreshOutcome: {
-              version: 1,
-              phase: "token-response",
-              outcome: "unknown",
-            } as const,
+            oauthRefreshOutcome:
+              deferred && isRecoverableOAuthRefreshFailure(error)
+                ? deferred
+                : ({
+                    version: 1,
+                    phase: "token-response",
+                    outcome: "unknown",
+                  } as const),
           }
         : {}),
       ...(options.signal?.aborted ? { cancelled: true } : {}),
@@ -251,9 +272,10 @@ function readOpenAITokenResponse(
   text: string,
   operation: "exchange" | "refresh",
   existingRefreshToken?: string,
+  hostFacade?: boolean,
 ): TokenResult {
   if (!response.ok) {
-    return buildTokenResponseFailure({ response, operation, text });
+    return buildTokenResponseFailure({ response, operation, text, hostFacade });
   }
   let json: unknown;
   try {
@@ -273,7 +295,7 @@ function readOpenAITokenResponse(
     };
   }
   if (json.error !== undefined) {
-    return buildTokenResponseFailure({ response, operation, text });
+    return buildTokenResponseFailure({ response, operation, text, hostFacade });
   }
   const expires = resolveOAuthTokenExpiresAt(json.expires_in);
   const access = normalizeOptionalString(json.access_token);

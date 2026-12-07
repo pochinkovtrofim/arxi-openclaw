@@ -18,6 +18,7 @@ export {
   type OAuthRefreshErrorReason,
 } from "../shared/oauth-refresh-outcome.js";
 
+export { arxiFacadeProofHeaders } from "../shared/arxi-facade-proof.js";
 export { CODEX_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 export { isFailedOAuthRefreshFence } from "../agents/auth-profiles/oauth-refresh-marker.js";
 export {

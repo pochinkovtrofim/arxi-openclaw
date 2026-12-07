@@ -1,10 +1,13 @@
 import { readResponseWithLimit } from "../../../infra/http-body.js";
+import { arxiFacadeProofHeaders } from "../../../shared/arxi-facade-proof.js";
 import { startOAuthLoopbackCallbackServer } from "../../../infra/oauth-loopback-callback.js";
 import {
   createOAuthRefreshError,
   createOAuthRefreshResponseError,
   generateOAuthState,
   generatePKCE,
+  isRecoverableOAuthRefreshFailure,
+  type OAuthRefreshOutcome,
   parseOAuthAuthorizationInput,
   resolveOAuthTokenExpiresAt,
 } from "../../../plugin-sdk/provider-oauth-runtime.js";
@@ -158,13 +161,17 @@ async function postJson(
   url = TOKEN_URL,
 ): Promise<string> {
   throwIfOAuthLoginAborted(signal);
+  const raw = JSON.stringify(body);
   const response = await fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
+      ...(url !== TOKEN_URL && body.grant_type === "refresh_token"
+        ? await arxiFacadeProofHeaders(url, raw, { signal })
+        : {}),
     },
-    body: JSON.stringify(body),
+    body: raw,
     signal: buildOAuthRequestSignal({ signal, timeoutMs: 30_000 }),
   });
 
@@ -182,7 +189,12 @@ async function postJson(
       /* Invalid success is handled below. */
     }
     if (!response.ok || (payload && typeof payload === "object" && "error" in payload)) {
-      throw createOAuthRefreshResponseError("Anthropic token refresh", response.status, payload);
+      throw createOAuthRefreshResponseError(
+        "Anthropic token refresh",
+        response.status,
+        payload,
+        url === TOKEN_URL ? undefined : "documented-reusable-grant",
+      );
     }
   }
 
@@ -333,6 +345,13 @@ async function refreshAnthropicToken(refreshToken: string): Promise<OAuthCredent
       process.env[REFRESH_URL_ENV]?.trim() || TOKEN_URL,
     );
   } catch (error) {
+    const outcome = (error as { oauthRefreshOutcome?: OAuthRefreshOutcome } | undefined)
+      ?.oauthRefreshOutcome;
+    if (outcome && isRecoverableOAuthRefreshFailure(error)) {
+      throw createOAuthRefreshError("Anthropic token refresh is retried later.", outcome, {
+        cause: error,
+      });
+    }
     throw createOAuthRefreshError(
       error instanceof TokenResponseError
         ? `${error.message} Sign in again.`

@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { isRecoverableOAuthRefreshFailure } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { refreshOpenAIAccessToken } from "./openai-chatgpt-oauth-token.runtime.js";
 
@@ -52,6 +53,39 @@ describe("OpenAI token refresh at the Arxi host facade", () => {
       expect(new URLSearchParams(requests[0]?.body).get("refresh_token")).toBe(
         "arxi-host-login-v1",
       );
+    } finally {
+      facade.close();
+    }
+  });
+
+  it("keeps the login when the host facade asks to try later", async () => {
+    const facade = createServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        response.statusCode = 503;
+        response.setHeader("Content-Type", "application/json");
+        response.end('{"error":"temporarily_unavailable"}');
+      });
+    });
+    facade.listen(0, "127.0.0.1");
+    await once(facade, "listening");
+    const address = facade.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Expected a TCP facade address");
+    }
+    vi.stubEnv("NO_PROXY", "127.0.0.1,localhost");
+    vi.stubEnv("no_proxy", "127.0.0.1,localhost");
+    vi.stubEnv(
+      "ARXI_OPENAI_OAUTH_TOKEN_URL",
+      `http://127.0.0.1:${address.port}/openai/oauth/token`,
+    );
+    try {
+      const result = await refreshOpenAIAccessToken("arxi-host-refresh-v1");
+
+      expect(result.type).toBe("failed");
+      const outcome = result.type === "failed" ? result.oauthRefreshOutcome : undefined;
+      expect(outcome).toMatchObject({ outcome: "unchanged", status: 503 });
+      expect(isRecoverableOAuthRefreshFailure({ oauthRefreshOutcome: outcome })).toBe(true);
     } finally {
       facade.close();
     }
