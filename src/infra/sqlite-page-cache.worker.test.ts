@@ -218,6 +218,32 @@ describe.skipIf(process.platform !== "linux")("SQLite page-cache worker", () => 
     expect(observed.busyTimeoutPragmas).toEqual([]);
   });
 
+  it("warms without /proc/self/io, which a non-dumpable Gateway cannot open", () => {
+    const readFileSync = fs.readFileSync;
+    vi.spyOn(fs, "readFileSync").mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: never[]) => {
+      if (file === "/proc/self/io") {
+        throw Object.assign(new Error("EACCES: permission denied, open '/proc/self/io'"), {
+          code: "EACCES",
+        });
+      }
+      return (readFileSync as (...args: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync);
+    try {
+      const { pathname, payloadBytes } = createAgentDatabase();
+      const context = { path: pathname, env: {} };
+      const agent = finish(
+        pathname,
+        pageCacheReadOperations["pageCache.begin"]({ kind: "agent", maxBytes: 3 * MiB, now }, context),
+      ).at(-1)!;
+      expect(agent).toMatchObject({ complete: true, payloadMessages: 32, payloadBytes });
+      expect(agent.readBytes).toBe(agent.diskBytes);
+      expect(agent.diskBytes).toBeGreaterThanOrEqual(0);
+      expect(vi.mocked(fs.readFileSync)).toHaveBeenCalledWith("/proc/self/io", "utf8");
+    } finally {
+      vi.mocked(fs.readFileSync).mockRestore();
+    }
+  });
+
   it("skips repeated oversized shared-state prefixes and warms stores that fit", () => {
     const pathname = path.join(tempDirs.make("sqlite-state-warm-"), "state.sqlite");
     const database = openNodeSqliteDatabase(pathname);

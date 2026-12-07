@@ -33,12 +33,28 @@ export type PageCacheProgress = PayloadWarmStats & {
   limited: boolean;
 };
 
-function readIo() {
+function readProcessIo() {
   const io = fs.readFileSync("/proc/self/io", "utf8");
   return {
     readBytes: Number(/^rchar: (\d+)$/m.exec(io)?.[1] ?? 0),
     diskBytes: Number(/^read_bytes: (\d+)$/m.exec(io)?.[1] ?? 0),
   };
+}
+
+/** Linux counts ru_inblock in 512-byte units of the same read_bytes; logical reads stay unseen. */
+function readBlockInput() {
+  const diskBytes = process.resourceUsage().fsRead * 512;
+  return { readBytes: diskBytes, diskBytes };
+}
+
+/** A non-dumpable process cannot open its own /proc/self/io, so one source serves a whole warm. */
+function ioReader() {
+  try {
+    readProcessIo();
+    return readProcessIo;
+  } catch {
+    return readBlockInput;
+  }
 }
 
 /** Keyset reads finish before yielding; no SQLite snapshot survives the returned row. */
@@ -193,6 +209,7 @@ function* warm(
   input: { kind: "agent" | "state"; maxBytes: number; now: number },
 ): Generator<PageCacheProgress, void> {
   const started = performance.now();
+  const readIo = ioReader();
   const initial = readIo();
   const progress: PageCacheProgress = {
     residency: readSqlitePageCacheResidency(pathname),
