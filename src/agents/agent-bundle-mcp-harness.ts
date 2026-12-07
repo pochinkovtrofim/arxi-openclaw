@@ -39,7 +39,10 @@ import {
   requiresMcpCodexToolApproval,
   resolveProjectedMcpCodexToolApprovalMode,
 } from "./mcp-codex-tool-approval.js";
-import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
+import {
+  mcpServerAcceptsBackgroundIdentity,
+  partitionMcpServersByConnectionScope,
+} from "./mcp-connection-resolver.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -246,12 +249,22 @@ type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
   warn?: (message: string) => void;
 };
 
-function notConnectedToolResult(serverName: string, toolName: string, hasRequester: boolean) {
+function notConnectedToolResult(
+  serverName: string,
+  toolName: string,
+  hasRequester: boolean,
+  backgroundConnectFailed: boolean,
+) {
   const message = hasRequester
     ? `Requester has not connected MCP server "${serverName}" (tool "${toolName}") for this turn.`
-    : `MCP server "${serverName}" (tool "${toolName}") connects with each user's own account, ` +
-      "and this turn has no verified user (for example a scheduled run, a subagent or a completion). " +
-      "No other account is used. Ask the user to request this in their own message.";
+    : backgroundConnectFailed
+      ? `MCP server "${serverName}" (tool "${toolName}") did not connect when this run started, ` +
+        "so it cannot be used in this run. It needs no sign-in from the user; the next run " +
+        "tries to connect again. Do not retry it in this run; say that this source could not " +
+        "be read this time."
+      : `MCP server "${serverName}" (tool "${toolName}") connects with each user's own account, ` +
+        "and this turn has no verified user (for example a scheduled run, a subagent or a completion). " +
+        "No other account is used. Ask the user to request this in their own message.";
   return {
     content: [{ type: "text" as const, text: message }],
     details: {
@@ -513,6 +526,9 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
     }
 
     const hasRequester = normalizeOptionalString(params.requesterSenderId) !== undefined;
+    const hasBackgroundIdentity = Boolean(
+      (params.agentId ?? policyParams.conversationCapabilityProfile?.agentId) && params.sessionKey,
+    );
     const advertisedBase = getAdvertisedScopedMcpCatalog(params.sessionId) ?? liveCatalog;
     // Senderless turns list the same sign-in tools a requester sees, even when
     // the remembered catalog came from a requester run that held its own connect
@@ -551,9 +567,23 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
     const advertisedTools = buildBundleMcpToolsFromCatalog({
       catalog: advertisedCatalog,
       reservedToolNames,
-      createExecute: (tool) =>
-        requesterConnect?.createExecute(tool.serverName) ??
-        (async () => notConnectedToolResult(tool.serverName, tool.toolName, hasRequester)),
+      createExecute: (tool) => {
+        const backgroundConnectFailed =
+          !hasRequester &&
+          hasBackgroundIdentity &&
+          tool.oauthConnectBootstrap !== true &&
+          mcpServerAcceptsBackgroundIdentity(tool.serverName);
+        return (
+          requesterConnect?.createExecute(tool.serverName) ??
+          (async () =>
+            notConnectedToolResult(
+              tool.serverName,
+              tool.toolName,
+              hasRequester,
+              backgroundConnectFailed,
+            ))
+        );
+      },
     });
     const liveByIdentity = new Map<string, AnyAgentTool>();
     for (const tool of liveRuntime?.tools ?? []) {

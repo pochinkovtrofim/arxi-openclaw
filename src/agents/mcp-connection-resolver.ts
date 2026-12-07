@@ -206,6 +206,14 @@ function listMcpServerConnectionResolversByServerName(): Map<
   return new Map([...byName.entries()].toSorted(([a], [b]) => a.localeCompare(b)));
 }
 
+/** A registered resolver that also connects turns without a verified sender, by agent and session. */
+export function mcpServerAcceptsBackgroundIdentity(serverName: string): boolean {
+  return (
+    listMcpServerConnectionResolversByServerName().get(serverName)?.requiresRequesterIdentity ===
+    false
+  );
+}
+
 /** Partition loaded MCP servers into static vs requester-scoped connections. */
 export function partitionMcpServersByConnectionScope<T>(mcpServers: Record<string, T>): {
   staticServers: Record<string, T>;

@@ -90,6 +90,7 @@ import {
   materializeStaticMcpToolsForHarnessRunCore,
 } from "./agent-bundle-mcp-harness.js";
 import { makeConnectRuntime, makeRuntime } from "./agent-bundle-mcp-harness.test-support.js";
+import { testing as mcpConnectionResolverTesting } from "./mcp-connection-resolver.js";
 
 function staticTools(
   sessionId: string,
@@ -825,6 +826,48 @@ describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
     const recovered = await fullPermissionTools("session-stable", "authed");
     expect(specs(recovered!.advertisedTools)).toEqual(advertisedSpecs);
     await recovered!.dispose();
+  });
+
+  it("tells a senderless run that a background-capable server failed to connect", async () => {
+    mocks.resolveRuntime.mockImplementation(async (params) =>
+      params.requesterSenderId === "authed"
+        ? makeRuntime({ sessionId: params.sessionId, requesterSenderId: "authed" })
+        : undefined,
+    );
+    const authed = await fullPermissionTools("session-background", "authed");
+    await authed!.dispose();
+    const senderlessResult = async () => {
+      const senderless = await requesterTools("session-background", {
+        autoApproveCodexAppServerApprovals: true,
+        cfg: { plugins: { enabled: false } },
+        agentId: "main",
+        sessionKey: "agent:main:background",
+      });
+      try {
+        const inbox = senderless!.tools.find((tool) => tool.name === "user-mail__inbox");
+        return await inbox!.execute("background", {});
+      } finally {
+        await senderless!.dispose();
+      }
+    };
+
+    mcpConnectionResolverTesting.setMcpServerConnectionResolversForTest([
+      { serverName: "user-mail", requiresRequesterIdentity: false, resolve: async () => null },
+    ]);
+    try {
+      const failed = await senderlessResult();
+      expect(failed.details).toMatchObject({ status: "error", mcpServer: "user-mail" });
+      expect(failed.content[0]).toMatchObject({
+        text: expect.stringContaining("did not connect when this run started"),
+      });
+    } finally {
+      mcpConnectionResolverTesting.setMcpServerConnectionResolversForTest(null);
+    }
+
+    const requesterOnly = await senderlessResult();
+    expect(requesterOnly.content[0]).toMatchObject({
+      text: expect.stringContaining("this turn has no verified user"),
+    });
   });
 
   it("removes direct-policy-denied tools from executable and advertised requester catalogs", async () => {
