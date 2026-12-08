@@ -62,13 +62,13 @@ describe("arxiFacadeProofHeaders", () => {
     const { socketPath } = await admission(() => ({ status: 403, body: "request denied" }));
     const markerPath = join(tmpdir(), "arxi-facade-proof-marker-missing.json");
     await expect(
-      arxiFacadeProofHeaders("http://127.0.0.1:18080/anthropic/oauth/token", "{}", {
+      arxiFacadeProofHeaders("http://127.0.0.1:18080/openai/oauth/token", "{}", {
         socketPath,
         markerPath,
       }),
     ).resolves.toEqual({});
     await expect(
-      arxiFacadeProofHeaders("http://127.0.0.1:18080/anthropic/oauth/token", "{}", {
+      arxiFacadeProofHeaders("http://127.0.0.1:18080/openai/oauth/token", "{}", {
         socketPath: join(tmpdir(), "arxi-admission-missing.sock"),
         markerPath,
       }),

@@ -1,6 +1,3 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type * as Loopback from "../../../infra/oauth-loopback-callback.js";
@@ -9,30 +6,12 @@ const startOAuthLoopbackCallbackServer = vi.hoisted(() =>
   vi.fn<typeof Loopback.startOAuthLoopbackCallbackServer>(),
 );
 
-const facadeProofMarker = vi.hoisted(() => ({ path: undefined as string | undefined }));
-vi.mock("../../../shared/arxi-facade-proof.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../shared/arxi-facade-proof.js")>();
-  return {
-    arxiFacadeProofHeaders: (
-      url: string,
-      body: string,
-      options: Parameters<typeof actual.arxiFacadeProofHeaders>[2] = {},
-    ) =>
-      actual.arxiFacadeProofHeaders(url, body, {
-        ...options,
-        socketPath: "/nonexistent/arxi-admission.sock",
-        markerPath: facadeProofMarker.path ?? "/nonexistent/facade-proof-v1.json",
-      }),
-  };
-});
-
 vi.mock("../../../infra/oauth-loopback-callback.js", async (importOriginal) => {
   const actual = await importOriginal<typeof Loopback>();
   startOAuthLoopbackCallbackServer.mockImplementation(actual.startOAuthLoopbackCallbackServer);
   return { ...actual, startOAuthLoopbackCallbackServer };
 });
 
-import { isRecoverableOAuthRefreshFailure } from "../../../shared/oauth-refresh-outcome.js";
 import { anthropicOAuthProvider } from "./anthropic.js";
 import type { OAuthLoginCallbacks } from "./types.js";
 
@@ -71,7 +50,6 @@ const refresh = () =>
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  facadeProofMarker.path = undefined;
 });
 
 describe("Anthropic OAuth", () => {
@@ -190,70 +168,6 @@ describe("Anthropic OAuth", () => {
     expect(pullCount).toBeLessThanOrEqual(2);
     expect(cancel).toHaveBeenCalledOnce();
   });
-  it("refreshes at the host facade the Arxi guest names", async () => {
-    vi.stubEnv("ARXI_ANTHROPIC_OAUTH_TOKEN_URL", "http://127.0.0.1:18080/anthropic/oauth/token");
-    const fetchMock = stubResponse(
-      '{"access_token":"new-access-token","refresh_token":"arxi-host-login-v1","expires_in":3600}',
-    );
-
-    const refreshed = await anthropicOAuthProvider.refreshToken({
-      access: "expired",
-      refresh: "arxi-host-login-v1",
-      expires: 0,
-    });
-
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("http://127.0.0.1:18080/anthropic/oauth/token");
-    expect(refreshed.access).toBe("new-access-token");
-    expect(refreshed.refresh).toBe("arxi-host-login-v1");
-  });
-
-  it("keeps the login when the host facade asks to try later", async () => {
-    vi.stubEnv("ARXI_ANTHROPIC_OAUTH_TOKEN_URL", "http://127.0.0.1:18080/anthropic/oauth/token");
-    const fetchMock = vi
-      .fn<typeof globalThis.fetch>()
-      .mockResolvedValue(new Response('{"error":"temporarily_unavailable"}', { status: 503 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    const error: unknown = await refresh().catch((cause: unknown) => cause);
-
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(isRecoverableOAuthRefreshFailure(error)).toBe(true);
-  });
-
-  it("does not send a refresh without the proof a declaring Owner build requires", async () => {
-    vi.stubEnv("ARXI_ANTHROPIC_OAUTH_TOKEN_URL", "http://127.0.0.1:18080/anthropic/oauth/token");
-    const dir = await mkdtemp(join(tmpdir(), "arxi-marker-"));
-    try {
-      facadeProofMarker.path = join(dir, "facade-proof-v1.json");
-      await writeFile(facadeProofMarker.path, "{}");
-      const fetchMock = stubResponse(tokenResponse);
-
-      const error: unknown = await refresh().catch((cause: unknown) => cause);
-
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(error).toMatchObject({
-        oauthRefreshOutcome: { phase: "before-dispatch", outcome: "not-attempted" },
-      });
-      expect(isRecoverableOAuthRefreshFailure(error)).toBe(true);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("still treats a dead login at the host facade as final", async () => {
-    vi.stubEnv("ARXI_ANTHROPIC_OAUTH_TOKEN_URL", "http://127.0.0.1:18080/anthropic/oauth/token");
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn<typeof globalThis.fetch>()
-        .mockResolvedValue(new Response('{"error":"invalid_grant"}', { status: 400 })),
-    );
-
-    const error: unknown = await refresh().catch((cause: unknown) => cause);
-
-    expect(isRecoverableOAuthRefreshFailure(error)).toBe(false);
-  });
-
   it("rejects non-loopback callback bind hosts", async () => {
     vi.stubEnv("OPENCLAW_OAUTH_CALLBACK_HOST", "0.0.0.0");
     await expect(login()).rejects.toThrow(

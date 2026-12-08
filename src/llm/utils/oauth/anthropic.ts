@@ -1,5 +1,4 @@
 import { readResponseWithLimit } from "../../../infra/http-body.js";
-import { arxiFacadeProofHeaders } from "../../../shared/arxi-facade-proof.js";
 import { startOAuthLoopbackCallbackServer } from "../../../infra/oauth-loopback-callback.js";
 import {
   createOAuthRefreshError,
@@ -22,9 +21,6 @@ import type { OAuthCredentials, OAuthLoginCallbacks, OAuthProviderInterface } fr
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const AUTHORIZE_URL = "https://claude.ai/oauth/authorize";
 const TOKEN_URL = "https://platform.claude.com/v1/oauth/token";
-// Arxi refreshes subscription logins only on the host, which keeps each
-// rotated token; the guest refreshes through the host facade named here.
-const REFRESH_URL_ENV = "ARXI_ANTHROPIC_OAUTH_TOKEN_URL";
 const DEFAULT_CALLBACK_HOST = "127.0.0.1";
 const LOOPBACK_CALLBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 const CALLBACK_PORT = 53692;
@@ -158,18 +154,14 @@ async function startCallbackServer(expectedState: string) {
 async function postJson(
   body: Record<string, string | number>,
   signal?: AbortSignal,
-  url = TOKEN_URL,
 ): Promise<string> {
   throwIfOAuthLoginAborted(signal);
   const raw = JSON.stringify(body);
-  const response = await fetch(url, {
+  const response = await fetch(TOKEN_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
-      ...(url !== TOKEN_URL && body.grant_type === "refresh_token"
-        ? await arxiFacadeProofHeaders(url, raw, { signal })
-        : {}),
     },
     body: raw,
     signal: buildOAuthRequestSignal({ signal, timeoutMs: 30_000 }),
@@ -193,14 +185,13 @@ async function postJson(
         "Anthropic token refresh",
         response.status,
         payload,
-        url === TOKEN_URL ? undefined : "documented-reusable-grant",
       );
     }
   }
 
   if (!response.ok) {
     throw new Error(
-      `HTTP request failed. status=${response.status}; url=${url}; body=${responseBody}`,
+      `HTTP request failed. status=${response.status}; url=${TOKEN_URL}; body=${responseBody}`,
     );
   }
 
@@ -341,8 +332,6 @@ async function refreshAnthropicToken(refreshToken: string): Promise<OAuthCredent
         client_id: CLIENT_ID,
         refresh_token: refreshToken,
       },
-      undefined,
-      process.env[REFRESH_URL_ENV]?.trim() || TOKEN_URL,
     );
   } catch (error) {
     const outcome = (error as { oauthRefreshOutcome?: OAuthRefreshOutcome } | undefined)
