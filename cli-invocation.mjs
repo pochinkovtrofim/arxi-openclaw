@@ -226,7 +226,22 @@ export function runtimeHasSourceLoader() {
   if (process.env.BUN_BE_BUN !== "1" && isStandaloneRuntimeExecutable()) {
     return false;
   }
-  return hasNodeStartupHooks(process.execArgv, process.env.NODE_OPTIONS);
+  return hasNodeStartupHooks(
+    process.execArgv,
+    process.env.NODE_OPTIONS,
+    launchOnlyPreloads(process.env.OPENCLAW_LAUNCH_ONLY_PRELOADS),
+  );
+}
+
+/**
+ * A host may name absolute CommonJS preloads that only route how processes start and
+ * run no loader thread or child of their own, so a process owner can still carry them.
+ */
+function launchOnlyPreloads(value) {
+  return (value ?? "")
+    .split(":")
+    .filter((file) => path.isAbsolute(file))
+    .map((file) => `--require=${file}`);
 }
 
 /** Disk-executed package-manager programs belong to the standalone sidecar. */

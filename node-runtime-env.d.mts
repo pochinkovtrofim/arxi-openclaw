@@ -3,6 +3,7 @@ export function stripNodeStartupHooks(value: string | undefined): string | undef
 export function hasNodeStartupHooks(
   execArgv: readonly string[],
   nodeOptions: string | undefined,
+  admitted?: readonly string[],
 ): boolean;
 
 export function nodeRuntimePathEntries(value: string | undefined): string[];

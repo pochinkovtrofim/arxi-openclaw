@@ -46,9 +46,12 @@ function isNodeStartupHook(arg) {
   );
 }
 
-export function hasNodeStartupHooks(execArgv, nodeOptions) {
+export function hasNodeStartupHooks(execArgv, nodeOptions, admitted = []) {
   const envArgs = parseNodeOptionsEnvVar(nodeOptions);
-  return envArgs === null || [...execArgv, ...envArgs].some(isNodeStartupHook);
+  return (
+    envArgs === null ||
+    [...execArgv, ...envArgs].some((arg) => isNodeStartupHook(arg) && !admitted.includes(arg))
+  );
 }
 
 /** Dedicated process owners must not inherit the caller's instrumentation loaders. */

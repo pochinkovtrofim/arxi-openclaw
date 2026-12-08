@@ -28,6 +28,34 @@ it.each([
   expect(cli.runtimeHasSourceLoader()).toBe(expected);
 });
 
+it.each([
+  ["the named launch preload", ["--require=/sealed/launch.cjs"], "/sealed/launch.cjs", false],
+  [
+    "one of several named preloads",
+    ["--require=/sealed/launch.cjs"],
+    "/other.cjs:/sealed/launch.cjs",
+    false,
+  ],
+  [
+    "an unnamed preload beside it",
+    ["--require=/sealed/launch.cjs", "--import", "synthetic-loader"],
+    "/sealed/launch.cjs",
+    true,
+  ],
+  ["the split flag form", ["-r", "/sealed/launch.cjs"], "/sealed/launch.cjs", true],
+  ["a relative name", ["--require=sealed/launch.cjs"], "sealed/launch.cjs", true],
+  ["no host list", ["--require=/sealed/launch.cjs"], undefined, true],
+] as const)(
+  "admits only launch-only preloads the host names: %s",
+  (_label, argv, named, expected) => {
+    vi.stubGlobal("__openclawStandaloneRootUrl", undefined);
+    vi.stubEnv("NODE_OPTIONS", "");
+    vi.stubEnv("OPENCLAW_LAUNCH_ONLY_PRELOADS", named);
+    process.execArgv = [...argv];
+    expect(cli.runtimeHasSourceLoader()).toBe(expected);
+  },
+);
+
 function expectInvocation(
   options: Parameters<typeof cli.resolveOpenClawCliInvocation>[0] & { args: string[] },
   prefix: string[] = [],
