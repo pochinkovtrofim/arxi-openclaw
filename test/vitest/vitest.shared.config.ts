@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createStateSchemaInlinePlugin } from "../../scripts/lib/state-schema-inline-plugin.mts";
-import { controlUiSolidPlugin } from "../../ui/config/control-ui-solid.ts";
 import {
   BUNDLED_PLUGIN_ROOT_DIR,
   BUNDLED_PLUGIN_TEST_GLOB,
@@ -29,12 +28,6 @@ export const sharedVitestConfig = {
   ...nodeVitestConfig,
   plugins: [
     ...nodeVitestConfig.plugins,
-    // Node tests also import UI renderers. Keep their compiler off non-UI sources.
-    ...controlUiSolidPlugin([
-      `${repoRoot.replaceAll("\\", "/")}/ui/**/*.tsx`,
-      `${repoRoot.replaceAll("\\", "/")}/extensions/*/browser/**/*.tsx`,
-      `${repoRoot.replaceAll("\\", "/")}/extensions/*/src/control-ui.tsx`,
-    ]),
     createStateSchemaInlinePlugin(repoRoot),
     createVitestDeclaredInputsPlugin(repoRoot),
     compiledSubprocessesPlugin(),
@@ -64,7 +57,6 @@ export const sharedVitestConfig = {
       BUNDLED_PLUGIN_TEST_GLOB,
       "packages/**/*.test.ts",
       "test/**/*.test.ts",
-      "ui/src/pages/chat/tool-stream.node.test.ts",
     ],
     setupFiles: [resolveRepoRootPath("test/setup.ts")],
     exclude: [...sharedVitestExcludePatterns],

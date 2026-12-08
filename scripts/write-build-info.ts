@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeControlUiBuildInfo } from "../ui/src/build-info-normalizers.ts";
+import { normalizeControlUiBuildInfo } from "./lib/build-info-normalizers.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
 const defaultRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");

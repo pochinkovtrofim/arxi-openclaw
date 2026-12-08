@@ -605,7 +605,7 @@ export async function prepareVitestControlUi(
   signal?.throwIfAborted();
   const [{ inspectControlUiRootAssets }, { normalizeControlUiBuildInfo }] = await Promise.all([
     import("../../src/infra/control-ui-assets.ts"),
-    import("../../ui/src/build-info-normalizers.ts"),
+    import("./build-info-normalizers.ts"),
   ]);
   signal?.throwIfAborted();
   // qaRuntime intentionally has no build-info, so its runtime identity is null.

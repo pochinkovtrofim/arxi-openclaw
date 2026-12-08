@@ -251,10 +251,6 @@ export const pluginRuntimeProcessManifest = {
     ...pluginRuntimeProcess("browser", "setup-entry", "setup-entry"),
     package: { name: "@openclaw/browser-plugin", distWorkerPath: "setup-entry.js" },
   },
-  quickJsCodeMode: {
-    ...pluginRuntimeProcess("code-mode-quickjs", "src/executor", "src/code-mode.worker"),
-    sourceWorkerName: "code-mode.worker",
-  },
   codexStdio: pluginRuntimeProcess("codex", "stdio-worker-entrypoint", "stdio.worker"),
   codexCatalogPage: pluginRuntimeProcess(
     "codex",
@@ -266,14 +262,6 @@ export const pluginRuntimeProcessManifest = {
     "session-history-worker-entrypoint",
     "session-history.worker",
   ),
-  discordAudio: {
-    ...pluginRuntimeProcess(
-      "discord",
-      "src/voice/audio-worker-thread",
-      "src/voice/audio-worker.runtime",
-    ),
-    sourceWorkerName: "audio-worker.runtime",
-  },
   documentExtractor: {
     ...pluginRuntimeProcess(
       "document-extract",
@@ -283,81 +271,6 @@ export const pluginRuntimeProcessManifest = {
     package: {
       name: "@openclaw/document-extract-plugin",
       distWorkerPath: "document-extractor.worker.js",
-    },
-  },
-  webReadability: {
-    ...pluginRuntimeProcess(
-      "web-readability",
-      "web-content-extractor-worker.runtime",
-      "web-content-extractor.worker",
-    ),
-    package: {
-      name: "@openclaw/web-readability-plugin",
-      distWorkerPath: "web-content-extractor.worker.js",
-    },
-  },
-  fileTransferDirFetch: {
-    ...pluginRuntimeProcess(
-      "file-transfer",
-      "src/node-host/dir-fetch-archive",
-      "src/node-host/dir-fetch-archive.worker",
-    ),
-    sourceWorkerName: "dir-fetch-archive.worker",
-  },
-  fileTransferDirList: {
-    ...pluginRuntimeProcess(
-      "file-transfer",
-      "src/node-host/dir-list-worker-command",
-      "src/node-host/dir-list.worker",
-    ),
-    sourceWorkerName: "dir-list.worker",
-  },
-  iMessageChatDb: {
-    ...pluginRuntimeProcess("imessage", "src/chat-db", "src/chat-db.worker"),
-    sourceWorkerName: "chat-db.worker",
-  },
-  knowledgeRegistry: {
-    ...pluginRuntimeProcess("knowledge", "src/registry-client", "src/registry-worker"),
-    sourceWorkerName: "registry-worker",
-  },
-  knowledgeStorage: {
-    ...pluginRuntimeProcess("knowledge", "src/storage-client", "src/storage-worker"),
-    sourceWorkerName: "storage-worker",
-  },
-  mxcLauncher: {
-    plugin: "mxc",
-    ownerSource: "extensions/mxc/src/plugin-root.ts",
-    sourceWorkerName: "mxc-spawn-launcher",
-    sourceExtension: ".mjs",
-    build: "static-asset",
-    distWorkerPath: "extensions/mxc/mxc-spawn-launcher.mjs",
-    package: {
-      name: "@openclaw/mxc-sandbox",
-      distWorkerPath: "mxc-spawn-launcher.mjs",
-    },
-  },
-  onePasswordSecretResolver: {
-    plugin: "onepassword",
-    ownerSource: "extensions/onepassword/onepassword-secret-ref-resolver.js",
-    sourceWorkerName: "onepassword-secret-ref-resolver",
-    sourceExtension: ".js",
-    build: "static-asset",
-    distWorkerPath: "extensions/onepassword/onepassword-secret-ref-resolver.js",
-    package: {
-      name: "@openclaw/onepassword",
-      distWorkerPath: "onepassword-secret-ref-resolver.js",
-    },
-  },
-  vaultSecretResolver: {
-    plugin: "vault",
-    ownerSource: "extensions/vault/vault-secret-ref-resolver.js",
-    sourceWorkerName: "vault-secret-ref-resolver",
-    sourceExtension: ".js",
-    build: "static-asset",
-    distWorkerPath: "extensions/vault/vault-secret-ref-resolver.js",
-    package: {
-      name: "@openclaw/vault",
-      distWorkerPath: "vault-secret-ref-resolver.js",
     },
   },
   memorySearch: {
@@ -405,15 +318,6 @@ export const pluginRuntimeProcessManifest = {
     sourceWorkerName: "../memory-entry-origins.worker",
     distWorkerPath: "extensions/memory-core/memory-entry-origins.worker.js",
   },
-  memoryStatsRuntime: pluginRuntimeProcess(
-    "memory-lancedb",
-    "memory-stats-entrypoint",
-    "memory-stats.worker",
-  ),
-  memoryWikiQuery: {
-    ...pluginRuntimeProcess("memory-wiki", "src/query-reader", "src/query-reader.worker"),
-    sourceWorkerName: "query-reader.worker",
-  },
   openAiRealtimeAudio: {
     ...pluginRuntimeProcess(
       "openai",
@@ -436,14 +340,6 @@ export const pluginRuntimeProcessManifest = {
       distWorkerPath: "realtime-quicksilver-socket.worker.js",
     },
   },
-  qaExecutionIdentityInspection: {
-    ...pluginRuntimeProcess(
-      "qa-lab",
-      "src/execution-identity-storage-inspection",
-      "src/execution-identity-storage-inspection.worker",
-    ),
-    sourceWorkerName: "execution-identity-storage-inspection.worker",
-  },
   telegramIngress: {
     ...pluginRuntimeProcess(
       "telegram",
@@ -461,11 +357,6 @@ export const pluginRuntimeProcessManifest = {
     ),
     sourceWorkerName: "widget-check.worker",
   },
-  onnxInference: pluginRuntimeProcess("onnx", "index", "src/inference.worker"),
-  teamReportsStore: pluginRuntimeProcess("team-reports", "index", "src/store.worker"),
-  teamReportsRun: pluginRuntimeProcess("team-reports", "index", "src/run.worker"),
-  logbookStore: pluginRuntimeProcess("logbook", "index", "src/store.worker"),
-  workboardSqlite: pluginRuntimeProcess("workboard", "index", "src/sqlite-store.worker"),
 } as const;
 
 export function createPluginRuntimeProcessEntrypoint<
