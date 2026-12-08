@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import type { BindOptions, Endpoint } from "../../crates/openclaw-iroh-node/index.js";
+import type { BindOptions, Endpoint } from "../gateway/openclaw-id/iroh-native.types.js";
 import {
   ed25519SignerFromSeed,
   fingerprint,

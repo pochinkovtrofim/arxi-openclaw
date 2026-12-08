@@ -17,9 +17,4 @@ export const dashboardTitleRuntimeEntrypoints = {
     sourceWorkerName: "../config/runtime-snapshot",
     distWorkerPath: "config/runtime-snapshot.js",
   },
-  ollama: {
-    currentModuleUrl,
-    sourceWorkerName: "../../extensions/ollama/index",
-    distWorkerPath: "extensions/ollama/index.js",
-  },
 } as const;

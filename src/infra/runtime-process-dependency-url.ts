@@ -26,6 +26,16 @@ export function resolveRuntimeDependencyEntrypointUrl(
 
 export { resolveRuntimeDependencyEntrypointUrlFromDirectory } from "../../runtime-process-bootstrap.generated.mjs";
 
+type PluginStaticAssetEntry = {
+  plugin: string;
+  ownerSource: string;
+  sourceWorkerName: string;
+  sourceExtension: string;
+  build: "static-asset";
+  distWorkerPath: string;
+  package: { name: string; distWorkerPath: string };
+};
+
 type PluginAssetEntrypointName = {
   [
     Name in keyof typeof pluginRuntimeProcessManifest
@@ -36,12 +46,24 @@ type PluginAssetEntrypointName = {
     : never;
 }[keyof typeof pluginRuntimeProcessManifest];
 
+function isPluginStaticAssetEntry(value: unknown): value is PluginStaticAssetEntry {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "build" in value &&
+    value.build === "static-asset"
+  );
+}
+
 /** Copied plugin programs retain their source, bundled, and installed package layouts. */
 export function resolvePluginRuntimeProcessAssetUrl(
   name: PluginAssetEntrypointName,
   packageRoot: string,
 ): URL {
-  const entry = pluginRuntimeProcessManifest[name];
+  const entry = Object.entries(pluginRuntimeProcessManifest).find(([key]) => key === name)?.[1];
+  if (!isPluginStaticAssetEntry(entry)) {
+    throw new Error(`Unknown plugin static-asset launcher: ${String(name)}`);
+  }
   const pluginSourceRoot = `extensions/${entry.plugin}`;
   const candidates = [
     path.join(

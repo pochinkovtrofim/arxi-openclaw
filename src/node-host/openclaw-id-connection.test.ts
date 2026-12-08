@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { Connection, Endpoint } from "../../crates/openclaw-iroh-node/index.js";
+import type { Connection, Endpoint } from "../gateway/openclaw-id/iroh-native.types.js";
 import { NodeTunnelConnection } from "./openclaw-id-connection.js";
 
 const sessions: NodeTunnelConnection[] = [];

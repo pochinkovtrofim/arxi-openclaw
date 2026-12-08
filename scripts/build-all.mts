@@ -109,7 +109,6 @@ export const BUILD_ALL_STEPS: BuildAllStep[] = [
     "scripts/generate-runtime-script-assets.mjs",
     "--check",
   ]),
-  nodeStep("native-protocol", ["scripts/prepare-native-protocol.mjs"]),
   nodeStep("clean:dist", [
     "-e",
     'require("node:fs").rmSync("dist", { recursive: true, force: true })',
@@ -142,12 +141,6 @@ export const BUILD_ALL_STEPS: BuildAllStep[] = [
     env: { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "0" },
   },
   tsxStep("check-plugin-sdk-exports", "scripts/check-plugin-sdk-exports.mts"),
-  {
-    ...nodeStep("ui:build", ["scripts/ui.js", "build"]),
-    env: { OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS: "1" },
-    // The UI owner caches its bundles and refreshes release identity before publication.
-    cache: undefined,
-  },
   tsxStep("write-build-info", "scripts/write-build-info.ts"),
   {
     ...tsxStep("write-cli-startup-metadata", "scripts/write-cli-startup-metadata.ts"),
@@ -186,7 +179,6 @@ const ASSET_RUNTIME_STEP_LABELS = [
 const BUILD_METADATA_STEP_LABELS = ["write-build-info", "write-cli-startup-metadata"] as const;
 const FINAL_BUILD_ARTIFACTS_STEP_LABELS = [
   "check-plugin-sdk-exports",
-  "ui:build",
   ...BUILD_METADATA_STEP_LABELS,
 ] as const;
 // The final runtime pass rewrites package JS without declaration modules, whose
@@ -198,7 +190,6 @@ const PACKAGE_DECLARATION_RUNTIME_STEP_LABELS = ASSET_RUNTIME_STEP_LABELS.flatMa
 // Each package declaration program sees only its own `/// <reference lib>`
 // directives; the shared core typecheck admits every directive in the repo.
 const CI_ARTIFACT_STEP_LABELS = [
-  "native-protocol",
   ...PACKAGE_DECLARATION_RUNTIME_STEP_LABELS,
   "write-plugin-sdk-entry-dts",
   ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
@@ -207,14 +198,11 @@ const FULL_RUNTIME_STEP_LABELS = PACKAGE_DECLARATION_RUNTIME_STEP_LABELS.flatMap
   step === "external-plugins:local-dist" ? [step, "write-unified-entry-dts"] : [step],
 );
 const FULL_BUILD_STEP_LABELS = [
-  "native-protocol",
   ...FULL_RUNTIME_STEP_LABELS,
   ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
 ];
 const RUNTIME_ONLY_STEP_LABELS = [
-  "native-protocol",
   ...ASSET_RUNTIME_STEP_LABELS,
-  "ui:build",
   ...BUILD_METADATA_STEP_LABELS,
 ];
 

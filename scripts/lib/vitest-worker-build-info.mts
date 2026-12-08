@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { asNullableRecord } from "../../packages/normalization-core/src/record-coerce.ts";
-import { normalizeControlUiBuildInfo } from "../../ui/src/build-info-normalizers.ts";
+import { normalizeControlUiBuildInfo } from "./build-info-normalizers.ts";
 import { normalizeBuildTimestamp, resolveBuildInfo, type BuildInfo } from "../write-build-info.ts";
 
 export function resolveVitestWorkerBuildInfo(

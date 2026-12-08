@@ -26,7 +26,6 @@ import {
 } from "../src/process/gateway-work-admission.js";
 import { resetSessionControllerStorageForTest } from "../src/sessions/session-controller-storage-reset.test-support.js";
 import { readGlobalSingleton } from "../src/shared/global-singleton.js";
-import { cleanupSolid } from "../ui/src/test-helpers/solid-cleanup.ts";
 import { clearJsdomViewportFocus } from "./jsdom-compat.mjs";
 import {
   type CustomElementTracking,
@@ -592,7 +591,6 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
         [],
       );
     clean("Vitest file completion", () => super.onAfterRunFiles(files));
-    clean("Solid roots", cleanupSolid);
     await drain("mock resolution", () => drainMockerResolveMocks(internals.moduleRunner?.mocker));
     if (!this.config.isolate) {
       // Lazy modules may still register elements after their rendering root is disposed.

@@ -1,5 +1,5 @@
 import { sleepWithAbort } from "@openclaw/retry";
-import type { Connection, Endpoint } from "../../crates/openclaw-iroh-node/index.js";
+import type { Connection, Endpoint } from "../gateway/openclaw-id/iroh-native.types.js";
 import {
   ADMISSION_WAIT_MS,
   CONNECTION_CLOSE,

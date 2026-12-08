@@ -13,12 +13,12 @@ synchronized isolated checkout on `arxi-production`; runtime delivery uses curre
 Ops artifact/golden, lifecycle fences, rollback and real Telegram acceptance.
 
 - Repository-controlled installs, tests, builds, formatters and scripts run on the
-  server. GitHub hosts source/PRs; disabled upstream workflows are reference-only.
+  server. GitHub hosts source and PRs.
 - Select checks from current source for the affected contract. Reuse passing proof
   with a relevant input comparison and final-head identity; never chase a moving
   main with repeated full gates. Source-only instructions/docs need no runtime
   rebuild, activation or production health check.
-- `VISION.md` supplies direction. Read linked guidance only for the changed seam.
+- Read linked guidance only for the changed seam.
   Preserve user decisions; old assistant text, memories and reports are clues,
   not current state or permission. Search current source for moved documentation.
 - When changing `src/cron/` trigger-state or timer-execution paths or
@@ -50,7 +50,7 @@ Design trades correctness against complexity and performance. Choose deliberatel
 
 ## Product Doctrine
 
-`VISION.md` owns direction; this section owns judgment. Apply to triage, review, design, and landing.
+This section owns judgment. Apply to triage, review, design, and landing.
 
 - Judge from the operator's chair: a competent person following the docs must end with a working, comprehensible bot. Code correctness is table stakes, not the verdict.
 - Severity order: silent failure > crash > missing feature. Every user or agent action ends in a visible outcome or a recorded, intentional non-outcome; an action that silently produces nothing is the worst bug class in this repo.

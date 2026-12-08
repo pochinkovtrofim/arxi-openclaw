@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type * as IrohNative from "../../../../crates/openclaw-iroh-node/index.js";
+import type * as IrohNative from "../iroh-native.types.js";
 
 /** Receiving half of a bidirectional stream. */
 export type IrohRecvStream = {

@@ -1,6 +1,3 @@
-import { quickJsWorkerTestEntrypoint } from "../../extensions/code-mode-quickjs/src/worker-entrypoint.test-support.ts";
-import { discordAudioTestEntrypoints } from "../../extensions/discord/src/voice/audio-worker-entrypoints.test-support.ts";
-import { logbookSqliteBackendEntrypoint } from "../../extensions/logbook/src/sqlite-backend-entrypoint.test-support.ts";
 import { memoryForgetFaultEntrypoint } from "../../extensions/memory-core/src/memory-forget-fault-entrypoint.test-support.ts";
 import { memoryForgetPlanningObserverEntrypoint } from "../../extensions/memory-core/src/memory-forget-planning-observer-entrypoint.test-support.ts";
 import { memoryAdmissionRestartEntrypoint } from "../../extensions/memory-core/src/memory/manager-publication-admission-entrypoint.test-support.ts";
@@ -8,11 +5,6 @@ import { memoryPublicationCrashEntrypoint } from "../../extensions/memory-core/s
 import { memoryPublicationFaultEntrypoint } from "../../extensions/memory-core/src/memory/manager-publication-fault-entrypoint.test-support.ts";
 import { vectorKnnParentEntrypoint } from "../../extensions/memory-core/src/memory/manager-search-knn-runtime.test-support.ts";
 import { realtimeAudioTestEntrypoints } from "../../extensions/openai/realtime-audio-worker-entrypoints.test-support.ts";
-import { identityRepeatedTurnEntrypoint } from "../../extensions/qa-lab/src/agent-run-identity-runtime.test-support.ts";
-import { busServerShutdownEntrypoint } from "../../extensions/qa-lab/src/bus-server-runtime.test-support.ts";
-import { qaGatewayCleanupRuntimeEntrypoint } from "../../extensions/qa-lab/src/gateway-child-artifacts-runtime.test-support.ts";
-import { teamReportsSqliteBackendEntrypoint } from "../../extensions/team-reports/src/sqlite-backend-entrypoint.test-support.ts";
-import { workboardSqliteBackendEntrypoint } from "../../extensions/workboard/src/sqlite-backend-entrypoint.test-support.ts";
 import { agentCoreRetentionEntrypoints } from "../../packages/agent-core/src/retention-runtime.test-support.ts";
 import { toolSchemaDepthEntrypoint } from "../../packages/ai/src/providers/tool-schema-depth-runtime.test-support.ts";
 import { eventStreamRetentionEntrypoint } from "../../packages/llm-core/src/retention-runtime.test-support.ts";
@@ -51,7 +43,6 @@ import { dashboardTitleRuntimeEntrypoints } from "../../src/gateway/dashboard-se
 import { sessionChildCacheRetentionEntrypoint } from "../../src/gateway/session-child-cache-retention-entrypoint.test-support.ts";
 import { sessionTitleRetentionEntrypoints } from "../../src/gateway/session-title-retention.test-support.ts";
 import { workspaceProcessTestEntrypoints } from "../../src/gateway/worker-environments/workspace-process-runtime.test-support.ts";
-import { updatePreflightTeamReportsEntrypoint } from "../../src/infra/database-engine/update-preflight.runtime.test-support.ts";
 import { nativeBoundaryTestEntrypoints } from "../../src/infra/native-boundary-runtime.test-support.ts";
 import { nativeProcessTestEntrypoints } from "../../src/infra/native-process-runtime.test-support.ts";
 import { externalProxyTestEntrypoints } from "../../src/infra/net/proxy/external-proxy-runtime.test-support.ts";
@@ -108,7 +99,6 @@ import { tuiPtyRuntimeEntrypoints } from "../../src/tui/tui-pty-runtime-test-sup
 import { clackPrompterProcessEntrypoint } from "../../src/wizard/clack-prompter-process-runtime.test-support.ts";
 import { nativeWorkerTestEntrypoint } from "../../src/worker/native-worker-entrypoints.test-support.ts";
 import { workerBackgroundExecEntrypoints } from "../../src/worker/worker-runtime-background-exec-entrypoints.test-support.ts";
-import { qaOtelSmokeEntrypoint } from "../../test/e2e/qa-lab/runtime/qa-otel-smoke-entrypoint.test-support.ts";
 import { channelIngressGatewayRestartEntrypoint } from "../../test/fixtures/channel-ingress-gateway-restart-entrypoint.ts";
 import { toolingNativeRuntimeEntrypoints } from "../../test/scripts/tooling-native-runtime.test-support.ts";
 import { toolingProbeRuntimeEntrypoints } from "../../test/scripts/tooling-probe-runtime.test-support.mts";
@@ -121,7 +111,6 @@ import { nativeSchtasksIntegrationEnabled } from "./vitest-worker-declarations.m
 export const preservedModuleBuildSources = [
   "scripts/update-gateway-build.mts",
   "scripts/stage-bundled-plugin-runtime.mts",
-  "extensions/acpx/src/runtime.admission-retention.test-support.ts",
   "scripts/lib/tsdown-declaration-boundary.mts",
   "scripts/lib/sqlite-reliability-writer.ts",
   "scripts/plugin-release-pretag-pack-check.ts",
@@ -129,8 +118,6 @@ export const preservedModuleBuildSources = [
   "scripts/check-plugin-gateway-gauntlet.mts",
   "scripts/lib/managed-child-process.mts",
   "scripts/e2e/kitchen-sink-rpc-walk.mts",
-  "scripts/code-mode-model-matrix.ts",
-  "scripts/control-ui-i18n.ts",
   "scripts/test-docker-all.mts",
   "scripts/run-tsgo-core-test-shards.mts",
   "scripts/check-tsgo-core-boundary.mts",
@@ -162,11 +149,6 @@ export const preservedModuleBuildSources = [
   "scripts/lib/vitest-batch-runner.mts",
   "scripts/check-memory-fd-repro.mts",
   "scripts/sparkle-build.ts",
-  "scripts/crabbox-wrapper.mts",
-  "scripts/crabbox-source-capsule.mts",
-  "scripts/crabbox-staging.mts",
-  "scripts/crabbox-staging-claims.mts",
-  "scripts/crabbox-staging-artifacts.mts",
   "scripts/check-deadcode-exports.mts",
   "scripts/check-deadcode-unused-files.mts",
   "scripts/check-release-metadata-only.mts",
@@ -186,8 +168,6 @@ export const preservedModuleBuildSources = [
   "src/process/exec.ts",
   "src/process/spawn-broker/context.ts",
   "src/logging/subsystem.ts",
-  "extensions/matrix/src/matrix/config-update.ts",
-  "extensions/matrix/src/matrix/account-config.ts",
   "src/secrets/plugin-setup-plan.ts",
   "src/secrets/resolve.ts",
   "src/commands/sessions-cleanup.large-labels.test-support.ts",
@@ -285,7 +265,6 @@ export const preservedModuleBuildAssets = [
   "scripts/e2e/lib/upgrade-survivor/config-recipe/skills.json",
   "scripts/e2e/lib/upgrade-survivor/config-recipe/tools-tool-search.json",
   "scripts/e2e/parallels/parallels-exec.py",
-  ".github/workflows-disabled/plugin-npm-release.yml",
   "scripts/plugin-npm-release-admission.py",
   "scripts/lib/vitest-worker-bootstrap.mts",
   "scripts/lib/vitest-worker-descriptor.mts",
@@ -303,10 +282,7 @@ export const vitestWorkerBuildEntries = {
     ...Object.values(diagnosticProfileEntrypoints),
     ...Object.values(sqliteMaintenanceEntrypoints),
     ...Object.values(processProbeEntrypoints),
-    busServerShutdownEntrypoint,
-    identityRepeatedTurnEntrypoint,
     vectorKnnParentEntrypoint,
-    qaOtelSmokeEntrypoint,
     ...Object.values(nativeBoundaryTestEntrypoints),
     ...Object.values(sessionNativeProcessEntrypoints),
     ...Object.values(mediaNativeProcessEntrypoints),
@@ -322,9 +298,7 @@ export const vitestWorkerBuildEntries = {
     ...Object.values(toolingNativeRuntimeEntrypoints),
     toolingProbeRuntimeEntrypoints.buildArtifactCache,
     toolingProbeRuntimeEntrypoints.buildIdentity,
-    ...Object.values(discordAudioTestEntrypoints),
     ...Object.values(realtimeAudioTestEntrypoints),
-    quickJsWorkerTestEntrypoint,
     nativeWorkerTestEntrypoint,
     agentWorkerStoreFixtureEntrypoint,
     memoryPublicationFaultEntrypoint,
@@ -395,11 +369,6 @@ export const vitestWorkerBuildEntries = {
     channelIngressGatewayRestartEntrypoint,
     persistenceRuntimeEntrypoint,
     gitBackupCommandRuntimeEntrypoint,
-    qaGatewayCleanupRuntimeEntrypoint,
-    logbookSqliteBackendEntrypoint,
-    teamReportsSqliteBackendEntrypoint,
-    updatePreflightTeamReportsEntrypoint,
-    workboardSqliteBackendEntrypoint,
     ...Object.values(agentDatabaseModuleIdentityEntrypoints),
     agentDeletionRecoveryHoldPostgresRuntimeEntrypoint,
     clientVoiceEntryRuntimeEntrypoint,
@@ -424,14 +393,6 @@ export const vitestWorkerBuildEntries = {
   "plugins/provider-hook-runtime": "src/plugins/provider-hook-runtime.ts",
   // Real provider preparation uses packaged JavaScript, avoiding per-child source transforms.
   "extensions/anthropic/index": "extensions/anthropic/index.ts",
-  // CLI preflight must share its native host graph with the real Teams Doctor/setup contracts.
-  "extensions/msteams/index": "extensions/msteams/index.ts",
-  "extensions/msteams/config-doctor-api": "extensions/msteams/config-doctor-api.ts",
-  "extensions/msteams/doctor-contract-api": "extensions/msteams/doctor-contract-api.ts",
-  "extensions/msteams/setup-entry": "extensions/msteams/setup-entry.ts",
-  "extensions/msteams/setup-plugin-api": "extensions/msteams/setup-plugin-api.ts",
-  "extensions/msteams/secret-contract-api": "extensions/msteams/secret-contract-api.ts",
-  "extensions/msteams/configured-state": "extensions/msteams/configured-state.ts",
   "test-support/anthropic-preparation": "test/scripts/anthropic-preparation-probe.ts",
   "test-support/provider-hook-scope": "test/scripts/provider-hook-scope.test-support.ts",
   // Exercise native writes through the existing plugin facade in the private graph.
