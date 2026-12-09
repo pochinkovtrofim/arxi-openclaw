@@ -24,7 +24,6 @@ import {
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
 import { readClaimingHookAdmission } from "./hook-claim-admission.js";
-import { isHookContextEligible } from "./hook-context-eligibility.js";
 import {
   createPluginCronHookInvocation,
   type PluginCoreCronReconciledContext,
@@ -35,6 +34,12 @@ import {
   type InputGateDecision,
   isHookDecision,
 } from "./hook-decision-types.js";
+import {
+  getIndexedHookCount,
+  getIndexedHooksForName,
+  hasIndexedAuthorizedPromptBuildHooks,
+  hasIndexedHooks,
+} from "./hook-dispatch-index.js";
 import { HOOK_REPLACED, HookDispatchSelection } from "./hook-dispatch-replacement.js";
 import {
   cloneHookIsolationValue,
@@ -97,11 +102,7 @@ import {
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
 import { projectSessionEndTranscriptContext } from "./session-end-transcript.js";
-import {
-  createPluginToolMatcherScope,
-  pluginToolMatcherCoversTool,
-  type PluginToolMatcherScope,
-} from "./tool-hook-matcher.js";
+import { createPluginToolMatcherScope, type PluginToolMatcherScope } from "./tool-hook-matcher.js";
 
 export type { VoidHookRunOptions } from "./hook-runner-types.js";
 
@@ -160,11 +161,8 @@ function getHooksForName<K extends PluginHookName>(
   hookName: K,
   ctx?: unknown,
   toolName?: string,
-): PluginHookRegistration<K>[] {
-  return (registry.typedHooks as PluginHookRegistration<K>[])
-    .filter((hook) => hook.hookName === hookName && isHookContextEligible(hook, ctx))
-    .filter((hook) => toolName === undefined || pluginToolMatcherCoversTool(hook.matcher, toolName))
-    .toSorted((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+): readonly PluginHookRegistration<K>[] {
+  return getIndexedHooksForName(registry, hookName, ctx, toolName);
 }
 
 export function getToolHookMatcherScope(
@@ -871,7 +869,7 @@ export function createHookRunner(
     K extends PluginHookName,
     TResult extends { handled: boolean },
   >(
-    hooks: PluginHookRegistration<K>[],
+    hooks: readonly PluginHookRegistration<K>[],
     hookName: K,
     event: HookEvent<K>,
     ctx: HookContext<K>,
@@ -1243,12 +1241,7 @@ export function createHookRunner(
     runBeforePromptBuild,
     runAuthorizedPromptBuild,
     hasAuthorizedPromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
-      registry.typedHooks.some(
-        (hook) =>
-          hook.hookName === "before_prompt_build" &&
-          hook.requiresToolAuthority === true &&
-          (ctx === undefined || isHookContextEligible(hook, ctx)),
-      ),
+      hasIndexedAuthorizedPromptBuildHooks(registry, ctx),
     runBeforeAgentReply: bindClaimingHook("before_agent_reply"),
     runModelCallStarted: bindVoidHook("model_call_started"),
     runModelCallEnded: bindVoidHook("model_call_ended"),
@@ -1384,12 +1377,8 @@ export function createHookRunner(
     }),
     runResolveExecEnv,
     hasHooks: <K extends PluginHookName>(hookName: K, ctx?: Partial<HookContext<K>>): boolean =>
-      registry.typedHooks.some(
-        (hook) =>
-          hook.hookName === hookName && (ctx === undefined || isHookContextEligible(hook, ctx)),
-      ),
-    getHookCount: (hookName: PluginHookName): number =>
-      registry.typedHooks.filter((h) => h.hookName === hookName).length,
+      hasIndexedHooks(registry, hookName, ctx),
+    getHookCount: (hookName: PluginHookName): number => getIndexedHookCount(registry, hookName),
   };
 }
 
