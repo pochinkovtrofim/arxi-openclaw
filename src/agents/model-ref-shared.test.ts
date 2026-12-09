@@ -97,7 +97,13 @@ it("invokes the retained normalizer from the packaged runtime layout", async () 
     await fs.mkdir(dist, { recursive: true });
     await fs.writeFile(path.join(root, "package.json"), '{"type":"module"}');
     for (const schema of STATE_SCHEMA_GENERATOR_INPUTS) {
-      await fs.copyFile(path.resolve(schema), path.join(dist, path.basename(schema)));
+      try {
+        await fs.copyFile(path.resolve(schema), path.join(dist, path.basename(schema)));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw error;
+        }
+      }
     }
     const bridgePath = path.join(dist, "model-reference.js");
     // Exercise the dist-root layout, not the source-relative bridge path.

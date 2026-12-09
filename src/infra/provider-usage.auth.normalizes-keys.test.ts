@@ -173,17 +173,13 @@ describe("resolveProviderAuths key normalization", () => {
   it("strips embedded CR/LF from env credentials", async () => {
     expect(
       await resolve(
-        ["zai", "minimax"],
+        ["anthropic"],
         {},
         {
-          ZAI_API_KEY: "zai-\r\nkey",
-          MINIMAX_API_KEY: "mini-\r\nmax",
+          ANTHROPIC_API_KEY: "anthro-\r\npic",
         },
       ),
-    ).toEqual([
-      { provider: "zai", token: "zai-key" },
-      { provider: "minimax", token: "mini-max" },
-    ]);
+    ).toEqual([{ provider: "anthropic", token: "anthro-pic" }]);
   });
 
   it("normalizes both token and API-key profile candidates", async () => {

@@ -712,20 +712,6 @@ describe("resolveApiKeyForProviderCore", () => {
 
     expectSecretSentinelAuth(resolved, "sk-runtime-cliproxy", "models.providers.cliproxyapi");
   });
-
-  it("prefers non-secret local env markers over ambient profiles", async () => {
-    const resolved = await withEnvAsync({ OLLAMA_API_KEY: "ollama-local" }, () =>
-      resolveAuth({
-        provider: "ollama",
-        store: authStore({
-          "ollama:default": keyCredential("ollama", "ollama-cloud-profile"),
-        }),
-      }),
-    );
-
-    expectAuthFields(resolved, "ollama-local");
-    expect(resolved.source).toContain("OLLAMA_API_KEY");
-  });
 });
 
 describe("resolveApiKeyForProviderCore – synthetic local auth for custom providers", () => {

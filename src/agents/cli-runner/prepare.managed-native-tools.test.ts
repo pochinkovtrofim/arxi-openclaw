@@ -82,11 +82,11 @@ it.each<[string, OpenClawConfig["tools"], string[], { apiKey: string }?]>([
   ["outside the allowlist", { allow: ["read"] }, ["Agent"]],
   ["denied by group", { deny: ["group:web"] }, ["Agent"]],
   ["globally off", { web: { search: { enabled: false } } }, ["Agent"]],
-  ["on a pinned provider", { web: { search: { provider: "brave" } } }, ["Agent"]],
+  ["on a pinned provider", { web: { search: { provider: "octen" } } }, ["Agent"]],
   ["without a configured OpenClaw provider", {}, ["Agent"], { apiKey: "test-key" }],
 ])(
   "keeps managed native WebSearch only when %s, on both turn kinds",
-  async (_name, tools, kept, braveWebSearch) => {
+  async (_name, tools, kept, octenWebSearch) => {
     const { sessionTarget } = fixture.session;
     const child = "agent:main:subagent:search";
     replaceSessionEntrySync(
@@ -116,8 +116,8 @@ it.each<[string, OpenClawConfig["tools"], string[], { apiKey: string }?]>([
           plugins: {
             entries: {
               anthropic: { config: { managedNativeTools: { default: ["Agent", "WebSearch"] } } },
-              ...(braveWebSearch
-                ? { brave: { enabled: true, config: { webSearch: braveWebSearch } } }
+              ...(octenWebSearch
+                ? { octen: { enabled: true, config: { webSearch: octenWebSearch } } }
                 : {}),
             },
           },

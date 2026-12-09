@@ -9,8 +9,6 @@ import { toRepoRelativePath } from "../test-utils/repo-files.js";
 const GATEWAY_CLIENT_CONSTRUCTOR_PATTERN = /new\s+GatewayClient\s*\(/;
 
 const ALLOWED_GATEWAY_CLIENT_CALLSITES = new Set([
-  "extensions/google-meet/src/voice-call-gateway.ts",
-  "extensions/qa-lab/src/gateway-rpc-client.ts",
   "src/acp/server.ts",
   // Account wizards retain one socket so each RPC shares the same admission lifetime.
   "src/commands/models/accounts.ts",
