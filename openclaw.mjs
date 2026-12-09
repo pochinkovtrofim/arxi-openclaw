@@ -6,37 +6,75 @@ import module from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveOpenClawCliInvocation, resolveOpenClawCliRespawn } from "./cli-invocation.mjs";
-import { isForegroundGatewayRunArgv } from "./gateway-run-argv.mjs";
-import {
-  enableOpenClawCompileCache,
-  resolveOpenClawCompileCacheDirectory,
-  resolveOpenClawCompileCacheRespawnEnv,
-} from "./node-compile-cache.mjs";
-import { isNodeHostLauncherChild, runNodeHostLauncher } from "./node-host-launcher.mjs";
-import {
-  consumeLauncherRootOptionToken,
-  isForegroundGmailRunInvocation,
-  isNativeHookRelayInvocation,
-  recoverNodeRuntime,
-  runRespawnedChild,
-  watchCliRespawnParent,
-} from "./node-runtime-recovery.mjs";
 import {
   canRunOpenClawNodeDiagnostics,
   classifyUnsupportedNodeCommand,
   emitNodeSecurityWarning,
   formatUnsupportedNodeDiagnosticWarning,
+  isSupportedOpenClawNodeVersion,
   SUPPORTED_NODE_VERSION_RANGE,
 } from "./node-version.mjs";
-
-watchCliRespawnParent();
 
 const isSourceCheckoutLauncher = () =>
   existsSync(new URL("./.git", import.meta.url)) ||
   existsSync(new URL("./src/entry.ts", import.meta.url));
 
-const { detectCurrentSqliteCapabilities, nodeRuntimeFailure } = await import("./node-sqlite.mjs");
+const hasPendingPackageLifecycle = () =>
+  !isSourceCheckoutLauncher() &&
+  (existsSync(new URL("./.openclaw-lifecycle-pending", import.meta.url)) ||
+    existsSync(new URL("./dist/openclaw-install-guard", import.meta.url)));
+
+let resolveOpenClawCliInvocation;
+let resolveOpenClawCliRespawn;
+let isForegroundGatewayRunArgv;
+let enableOpenClawCompileCache;
+let resolveOpenClawCompileCacheDirectory;
+let resolveOpenClawCompileCacheRespawnEnv;
+let isNodeHostLauncherChild;
+let runNodeHostLauncher;
+let consumeLauncherRootOptionToken;
+let isForegroundGmailRunInvocation;
+let isNativeHookRelayInvocation;
+let recoverNodeRuntime;
+let runRespawnedChild;
+let watchCliRespawnParent;
+let detectCurrentSqliteCapabilities;
+let nodeRuntimeFailure;
+
+const loadFullLauncherModules = async () => {
+  const [
+    cliInvocation,
+    gatewayRunArgv,
+    nodeCompileCache,
+    nodeHostLauncher,
+    nodeRuntimeRecovery,
+    nodeSqlite,
+  ] = await Promise.all([
+    import("./cli-invocation.mjs"),
+    import("./gateway-run-argv.mjs"),
+    import("./node-compile-cache.mjs"),
+    import("./node-host-launcher.mjs"),
+    import("./node-runtime-recovery.mjs"),
+    import("./node-sqlite.mjs"),
+  ]);
+  ({ resolveOpenClawCliInvocation, resolveOpenClawCliRespawn } = cliInvocation);
+  ({ isForegroundGatewayRunArgv } = gatewayRunArgv);
+  ({
+    enableOpenClawCompileCache,
+    resolveOpenClawCompileCacheDirectory,
+    resolveOpenClawCompileCacheRespawnEnv,
+  } = nodeCompileCache);
+  ({ isNodeHostLauncherChild, runNodeHostLauncher } = nodeHostLauncher);
+  ({
+    consumeLauncherRootOptionToken,
+    isForegroundGmailRunInvocation,
+    isNativeHookRelayInvocation,
+    recoverNodeRuntime,
+    runRespawnedChild,
+    watchCliRespawnParent,
+  } = nodeRuntimeRecovery);
+  ({ detectCurrentSqliteCapabilities, nodeRuntimeFailure } = nodeSqlite);
+};
 
 const RECOMMENDED_NODE_MAJOR = 26;
 const SUPPORTED_NODE_RANGE = SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ");
@@ -607,6 +645,52 @@ const tryOutputPrecomputedCommandHelp = () => {
   return true;
 };
 
+function tryEarlyLauncherVersionFastPath() {
+  if (
+    !isLauncherVersionFastPathArgv(process.argv) ||
+    normalizeLauncherMetadataValue(process.env.OPENCLAW_CONTAINER) ||
+    hasPendingPackageLifecycle()
+  ) {
+    return false;
+  }
+  if (process.versions.bun) {
+    let hasNodeSqlite;
+    try {
+      hasNodeSqlite = Boolean(process.getBuiltinModule?.("node:sqlite"));
+    } catch {
+      hasNodeSqlite = false;
+    }
+    if (!hasNodeSqlite) {
+      return false;
+    }
+    return tryOutputLauncherVersion(process.argv);
+  }
+  // Preserve pre-seeded SQLite capability fixtures by falling through to full admission.
+  if (globalThis[Symbol.for("openclaw.sqliteCapabilities")] !== undefined) {
+    return false;
+  }
+  // Check builtin presence without loading node:sqlite (avoids ExperimentalWarning and probe cost).
+  const hasSqliteBuiltin = Boolean(module.isBuiltin?.("node:sqlite"));
+  if (isSupportedOpenClawNodeVersion(process.versions.node)) {
+    if (!hasSqliteBuiltin) {
+      return false;
+    }
+    if (!tryOutputLauncherVersion(process.argv)) {
+      return false;
+    }
+    emitNodeSecurityWarning(process.versions.node);
+    return true;
+  }
+  if (canRunOpenClawNodeDiagnostics(process.versions.node, hasSqliteBuiltin)) {
+    if (!tryOutputLauncherVersion(process.argv)) {
+      return false;
+    }
+    process.stderr.write(`${formatUnsupportedNodeDiagnosticWarning(process.versions.node)}\n`);
+    return true;
+  }
+  return false;
+}
+
 // Native launchers pin state/config through their environment and invoke this exact
 // command. Enter the installed protocol owner before plugin discovery, dotenv,
 // package repair, or CLI diagnostics can inspect/migrate Gateway configuration.
@@ -617,29 +701,33 @@ const isBrowserNativeHostInvocation =
   process.argv[3] === "extension" &&
   process.argv[4] === "native-host";
 
-if (isBrowserNativeHostInvocation) {
-  try {
-    // A browser-owned pipe must never launch an interactive runtime installer.
-    const supported = process.versions.bun
-      ? Boolean(process.getBuiltinModule?.("node:sqlite"))
-      : !nodeRuntimeFailure(process.versions.node, await detectCurrentSqliteCapabilities());
-    if (!supported) {
-      process.exitCode = 1;
-    } else {
-      if (!process.versions.bun) {
-        emitNodeSecurityWarning(process.versions.node);
+if (!tryEarlyLauncherVersionFastPath()) {
+  await loadFullLauncherModules();
+  watchCliRespawnParent();
+  if (isBrowserNativeHostInvocation) {
+    try {
+      // A browser-owned pipe must never launch an interactive runtime installer.
+      const supported = process.versions.bun
+        ? Boolean(process.getBuiltinModule?.("node:sqlite"))
+        : !nodeRuntimeFailure(process.versions.node, await detectCurrentSqliteCapabilities());
+      if (!supported) {
+        process.exitCode = 1;
+      } else {
+        if (!process.versions.bun) {
+          emitNodeSecurityWarning(process.versions.node);
+        }
+        await installProcessWarningFilter();
+        // Fixed package artifact, not a path selected by argv, config or plugin discovery.
+        // Its async entry owns stdin and drains the single response before process exit.
+        await import("./dist/extensions/browser/native-host-entry.js");
       }
-      await installProcessWarningFilter();
-      // Fixed package artifact, not a path selected by argv, config or plugin discovery.
-      // Its async entry owns stdin and drains the single response before process exit.
-      await import("./dist/extensions/browser/native-host-entry.js");
+    } catch {
+      // Fail closed without falling through to config loading or text on protocol stdout.
+      process.exitCode = 1;
     }
-  } catch {
-    // Fail closed without falling through to config loading or text on protocol stdout.
-    process.exitCode = 1;
+  } else {
+    await runLauncher();
   }
-} else {
-  await runLauncher();
 }
 
 async function runLauncher() {
@@ -663,12 +751,7 @@ async function runLauncher() {
 
   if (!waitingForNodeUpdateRespawn) {
     // Diagnostics must not replay package lifecycle scripts under an unsupported Node.
-    if (
-      !currentNodeRuntimeFailure &&
-      !isSourceCheckoutLauncher() &&
-      (existsSync(new URL("./.openclaw-lifecycle-pending", import.meta.url)) ||
-        existsSync(new URL("./dist/openclaw-install-guard", import.meta.url)))
-    ) {
+    if (!currentNodeRuntimeFailure && hasPendingPackageLifecycle()) {
       try {
         const { completePendingPackageLifecycle } =
           await import("./dist/infra/package-lifecycle.js");
