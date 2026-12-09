@@ -75,11 +75,14 @@ export function parseSessionEntryJson(
   } & SqliteSessionOwnerRow &
     SessionEntrySnapshotRow,
   projection: SessionEntryProjection = "full",
+  options?: { preserveInlineSnapshots?: boolean },
 ): SessionEntry | null {
   const record = parseCanonicalSqliteSessionEntry(row);
   if (!record) {
     return null;
   }
-  attachSessionEntrySnapshots(record, row, projection);
+  if (!options?.preserveInlineSnapshots || projection !== "list") {
+    attachSessionEntrySnapshots(record, row, projection);
+  }
   return projectSqliteSessionOwner(record, row);
 }

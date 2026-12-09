@@ -28,6 +28,7 @@ export function readSelectedSessionEntriesInDatabase(
     continuation?: CanonicalSessionReaderContinuation;
     fullEntryKeys?: readonly string[];
     label?: string;
+    preserveInlineSnapshots?: boolean;
     sessionIdOrKey?: string;
     transcriptSessionIds?: readonly string[];
   } = {},
@@ -116,6 +117,7 @@ export function readSelectedSessionEntriesInDatabase(
       const entry = parseSessionEntryJson(
         row,
         fullEntryKeys.has(row.session_key) ? "full" : "list",
+        options.preserveInlineSnapshots ? { preserveInlineSnapshots: true } : undefined,
       );
       if (!entry) {
         continue;
