@@ -374,31 +374,27 @@ export function planCronJobMutation(
     }
     plan.job = nextJob;
   }
-  if (mutation.kind === "remove" || plan.created) {
-    // Only maintenance mutates untouched rows; ordinary edits clone their target above.
-    next.jobs = next.jobs.map((job) => (job === plan.job ? job : cloneCronJobForMutation(job)));
+  if (plan.created && plan.job) {
+    const createdJob = plan.job;
     const policy = { deps: { nowMs: () => now, log: createCronMutationLogger(plan.logs) } };
-    const reservations = new Map(
-      next.jobs.flatMap((job) =>
-        job.state.queuedAtMs === undefined
-          ? []
-          : [[job.id, { markerAtMs: job.state.queuedAtMs, preserveWhenDisabled: true }] as const],
-      ),
+    const reservations =
+      createdJob.state.queuedAtMs === undefined
+        ? new Map()
+        : new Map([
+            [
+              createdJob.id,
+              { markerAtMs: createdJob.state.queuedAtMs, preserveWhenDisabled: true },
+            ],
+          ]);
+    recomputeSingleJobForMaintenance(
+      policy,
+      createdJob,
+      { deferredNotifications: plan.notifications },
+      {
+        reservations,
+        isJobActive: (id) => id === createdJob.id && createdJob.state.runningAtMs !== undefined,
+      },
     );
-    for (const job of next.jobs) {
-      recomputeSingleJobForMaintenance(
-        policy,
-        job,
-        { deferredNotifications: plan.notifications },
-        {
-          reservations,
-          isJobActive: (id) =>
-            next.jobs.some(
-              (candidate) => candidate.id === id && candidate.state.runningAtMs !== undefined,
-            ),
-        },
-      );
-    }
   }
   return plan;
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { requestSessionEntryCurrentAdmission } from "../../config/sessions/session-entry-current-admission.worker.js";
 import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
@@ -18,7 +19,8 @@ import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.j
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { planCronJobMutation } from "./job-mutations.js";
-import { updateCronRuntimeRow } from "./row-codec.js";
+import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
+import { readCronJobIdsByDeclarationKey, updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
   findActiveCronRunReceiptInDatabase,
@@ -31,11 +33,7 @@ import type {
   CronRuntimeWorkerOperations,
 } from "./runtime-worker.types.js";
 import { CronJobsStoreChangedError } from "./save-error.js";
-import {
-  loadCronStoreForChanges,
-  saveCronStoreChangesInDatabase,
-  prepareCronStoreChanges,
-} from "./save.kernel.js";
+import { loadCronStoreForChanges, saveTargetedCronStoreChangesInDatabase } from "./save.kernel.js";
 import type { PreparedCronStoreChanges } from "./save.types.js";
 import {
   getCronSchedulerSnapshot,
@@ -106,20 +104,94 @@ function applyCronReceiptMutation(
   }
 }
 
+function resolveMutationTargetJobIds(
+  db: EngineConnection,
+  input: MutationInput,
+): ReadonlySet<string> | undefined {
+  const mutation = input.jobMutation;
+  if (mutation.kind === "add" && mutation.options.pluginCommand !== undefined) {
+    // Plugin command schedules enforce MAX_ACTIVE_PLUGIN_COMMAND_SCHEDULES_PER_PARENT across peer rows.
+    return undefined;
+  }
+  const jobIds = new Set<string>();
+  if (input.expectedJob?.id !== undefined) {
+    jobIds.add(input.expectedJob.id);
+  }
+  if (input.preconditionJob?.id !== undefined) {
+    jobIds.add(input.preconditionJob.id);
+  }
+  if (input.receiptMutation?.jobId !== undefined) {
+    jobIds.add(input.receiptMutation.jobId);
+  }
+  if (mutation.kind === "update") {
+    jobIds.add(mutation.id);
+  } else if (mutation.kind === "remove") {
+    for (const id of mutation.ids) {
+      jobIds.add(id);
+    }
+  } else {
+    if (typeof mutation.input.id === "string") {
+      jobIds.add(mutation.input.id);
+      const normalizedId = normalizeOptionalString(mutation.input.id);
+      if (normalizedId) {
+        jobIds.add(normalizedId);
+      }
+    }
+    const declarationKey = normalizeOptionalString(mutation.input.declarationKey);
+    if (declarationKey) {
+      for (const id of readCronJobIdsByDeclarationKey(db, input.storeKey, declarationKey)) {
+        jobIds.add(id);
+      }
+    }
+  }
+  return jobIds;
+}
+
+function buildTargetedCronStoreChanges(
+  previous: CronStoreFile,
+  plan: CronJobMutationPlan,
+  mutation: CronJobMutation,
+): PreparedCronStoreChanges {
+  const previousById = new Map(previous.jobs.map((job) => [job.id, job] as const));
+  const nextById = new Map<string, CronStoredJob>();
+  const changedIds = new Set<string>();
+  if (mutation.kind === "remove") {
+    for (const id of mutation.ids) {
+      if (previousById.has(id)) {
+        changedIds.add(id);
+      }
+    }
+  } else if (plan.job) {
+    const targetJob = plan.job;
+    nextById.set(targetJob.id, targetJob);
+    const before = previousById.get(targetJob.id);
+    if (mutation.kind === "add") {
+      if (
+        plan.created === true ||
+        (plan.updated === true && !isDeepStrictEqual(before, targetJob))
+      ) {
+        changedIds.add(targetJob.id);
+      }
+    } else if (!isDeepStrictEqual(before, targetJob)) {
+      changedIds.add(targetJob.id);
+    }
+  }
+  return { previousById, nextById, changedIds };
+}
+
 function cancelChangedQueuedRuns(
   db: EngineConnection,
   input: MutationInput,
   changes: PreparedCronStoreChanges,
-  previousJobs: CronStoredJob[],
-  currentStore: CronStoreFile,
+  upsertedById: ReadonlyMap<string, CronStoredJob>,
   receiptSchema: ReturnType<typeof prepareCronRunReceiptWriteSchema>,
 ): void {
-  const currentJobs = new Map(currentStore.jobs.map((job) => [job.id, job]));
-  for (const previous of previousJobs) {
-    if (previous.state.queuedAtMs === undefined || !changes.changedIds.has(previous.id)) {
+  for (const jobId of changes.changedIds) {
+    const previous = changes.previousById.get(jobId);
+    if (!previous || previous.state.queuedAtMs === undefined) {
       continue;
     }
-    const current = currentJobs.get(previous.id);
+    const current = upsertedById.get(jobId);
     // Re-arming an already consumed exit watch leaves its accepted event intact.
     const rearmedExit =
       current &&
@@ -191,7 +263,8 @@ export function mutateCronJobsInWorker(
       ({ db }) => {
         try {
           const receiptSchema = prepareCronRunReceiptWriteSchema(db);
-          const inventory = loadCronStoreForChanges(db, input.storeKey);
+          const targetJobIds = resolveMutationTargetJobIds(db, input);
+          const inventory = loadCronStoreForChanges(db, input.storeKey, targetJobIds);
           const previous = inventory.store;
           if (input.agentId !== undefined && isAgentDeletionBlocked(input.agentId, {}, db)) {
             throw new CronAgentDeletionBlockedError(input.agentId);
@@ -256,7 +329,7 @@ export function mutateCronJobsInWorker(
               facts: streamFacts,
             });
           }
-          const changes = prepareCronStoreChanges(previous, plan.next);
+          const changes = buildTargetedCronStoreChanges(previous, plan, input.jobMutation);
           const hooks: CronAdmittedStoreTransactionHooks = {
             receiptSchema,
             hooks: {
@@ -265,7 +338,7 @@ export function mutateCronJobsInWorker(
               },
             },
           };
-          const store = saveCronStoreChangesInDatabase(
+          const committed = saveTargetedCronStoreChangesInDatabase(
             db,
             input.storeKey,
             input.storeKey,
@@ -274,7 +347,7 @@ export function mutateCronJobsInWorker(
             undefined,
             hooks,
           );
-          cancelChangedQueuedRuns(db, input, changes, previous.jobs, store, receiptSchema);
+          cancelChangedQueuedRuns(db, input, changes, committed.upsertedById, receiptSchema);
           const approval = streamSecurity
             ? operatorApprovalPublication.capture(db, () => {
                 if (
@@ -314,14 +387,15 @@ export function mutateCronJobsInWorker(
           }
           return {
             outcome: {
-              store,
+              upsertedJobs: committed.upsertedJobs,
+              removedJobIds: committed.removedJobIds,
               configRevisions: new Map(
                 input.includeConfigRevisions
-                  ? store.jobs.map((job) => [job.id, captureCronJobConfigRevision(job)])
+                  ? committed.upsertedJobs.map((job) => [job.id, captureCronJobConfigRevision(job)])
                   : [],
               ),
               ...(approval?.result ? { consumedStreamApproval: approval.result } : {}),
-              names: inventory.names,
+              nameDeltas: committed.nameDeltas,
               changed: changes.changedIds.size > 0,
               notifications: plan.notifications,
               logs: plan.logs,

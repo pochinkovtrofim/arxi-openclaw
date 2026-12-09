@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseByPathAsync as closeDatabase } from "../../state/openclaw-state-db.js";
@@ -9,8 +10,9 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
+import { CronService } from "../service.js";
 import { noteCronJobsStoreCommit, saveCronJobsStore, saveCronJobsStoreChanges } from "../store.js";
-import type { CronStoreFile } from "../types.js";
+import type { CronJob, CronStoreFile } from "../types.js";
 import { prepareCronJobNameResolver as prepareNames } from "./job-name.js";
 
 const namedStore = (name: string): CronStoreFile => ({
@@ -101,6 +103,94 @@ it("does not overwrite committed names with a delayed worker read", async () => 
     } finally {
       release.resolve();
       await pending.catch(() => undefined);
+    }
+  });
+});
+
+it("patches retained name resolvers and host observers incrementally across add, update, and remove", async () => {
+  await withOpenClawTestState({ label: "cron-name-delta-service" }, async (fixture) => {
+    const storePath = fixture.statePath("cron", "jobs.json");
+    await saveCronJobsStore(storePath, {
+      version: 1,
+      jobs: [
+        makeCronJob({ id: "first", name: "First" }),
+        makeCronJob({ id: "second", name: "Second" }),
+      ],
+    });
+    const definitionChanges: Array<{ prevId?: string; nextId?: string; nextName?: string }> = [];
+    const service = new CronService(
+      createCronRegressionState({
+        storePath,
+        cronEnabled: true,
+        runIsolatedAgentJob: async () => ({ status: "ok" }),
+        onDefinitionChange: (previous: CronJob | undefined, next: CronJob | undefined) => {
+          definitionChanges.push({
+            prevId: previous?.id,
+            nextId: next?.id,
+            nextName: next?.name,
+          });
+        },
+      }).deps,
+    );
+    try {
+      await service.start();
+      definitionChanges.length = 0;
+
+      const resolveName = await prepareNames(["first", "second", "third"], storePath);
+      expect(resolveName("first")).toBe("First");
+      expect(resolveName("second")).toBe("Second");
+      expect(resolveName("third")).toBeUndefined();
+
+      await service.add({
+        id: "third",
+        name: "Third",
+        enabled: true,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "main",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "systemEvent", text: "Third event" },
+      });
+      expect(resolveName("first")).toBe("First");
+      expect(resolveName("second")).toBe("Second");
+      expect(resolveName("third")).toBe("Third");
+      expect(definitionChanges).toEqual([
+        { prevId: undefined, nextId: "third", nextName: "Third" },
+      ]);
+
+      definitionChanges.length = 0;
+      await service.update("first", { name: "First Renamed" });
+      expect(resolveName("first")).toBe("First Renamed");
+      expect(resolveName("second")).toBe("Second");
+      expect(resolveName("third")).toBe("Third");
+      expect(definitionChanges).toEqual([
+        { prevId: "first", nextId: "first", nextName: "First Renamed" },
+      ]);
+
+      definitionChanges.length = 0;
+      await service.remove("second");
+      expect(resolveName("first")).toBe("First Renamed");
+      expect(resolveName("second")).toBeUndefined();
+      expect(resolveName("third")).toBe("Third");
+      expect(definitionChanges).toEqual([
+        { prevId: "second", nextId: undefined, nextName: undefined },
+      ]);
+
+      const listed = await service.list({ includeDisabled: true });
+      expect(listed.map((job) => [job.id, job.name])).toEqual([
+        ["first", "First Renamed"],
+        ["third", "Third"],
+      ]);
+
+      // A concurrent revision change invalidates retained resolvers and forces authoritative reload.
+      noteCronJobsStoreCommit(storePath);
+      expect(() => resolveName("first")).toThrow(/refresh/);
+      const reloaded = await service.list({ includeDisabled: true });
+      expect(reloaded.map((job) => [job.id, job.name])).toEqual([
+        ["first", "First Renamed"],
+        ["third", "Third"],
+      ]);
+    } finally {
+      service.stop();
     }
   });
 });

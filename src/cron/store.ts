@@ -71,8 +71,13 @@ export function getCronJobsStoreRevision(storePath: string): number {
   return cronStoreRevisions.get(storePath) ?? nextCronStoreRevision;
 }
 
-export function noteCronJobsStoreCommit(storeKey?: string): void {
-  invalidateCronJobNames(storeKey);
+export function noteCronJobsStoreCommit(
+  storeKey?: string,
+  opts?: { invalidateNames?: boolean },
+): void {
+  if (opts?.invalidateNames !== false) {
+    invalidateCronJobNames(storeKey);
+  }
   // A bounded monotonic fact invalidates sibling service snapshots without
   // polling SQLite or discarding the current scheduler's transient run state.
   if (storeKey === undefined) {

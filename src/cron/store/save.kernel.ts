@@ -21,6 +21,7 @@ import {
   loadedCronStoreFromRows,
   loadCronRows,
   projectCronJobThroughStorageCodec,
+  readNextCronJobSortOrder,
   replaceCronRows,
   upsertCronJobRow,
   updateCronRuntimeRows,
@@ -133,8 +134,15 @@ function assertCronStoreChangesCurrent(
 }
 
 /** Load once inside the write transaction and share with mutation planning. */
-export function loadCronStoreForChanges(db: EngineConnection, storeKey: string) {
-  const rows = loadCronRows(db, storeKey, undefined, { includeGrantDefinitionProjection: true });
+export function loadCronStoreForChanges(
+  db: EngineConnection,
+  storeKey: string,
+  jobIds?: ReadonlySet<string>,
+) {
+  const rows =
+    jobIds && jobIds.size === 0
+      ? []
+      : loadCronRows(db, storeKey, jobIds, { includeGrantDefinitionProjection: true });
   const store = loadedCronStoreFromRows(rows).store;
   const currentJobs = store.jobs;
   const authority = loadCronRuntimeAuthorities({ db, storeKey, jobs: currentJobs });
@@ -148,6 +156,96 @@ export function loadCronStoreForChanges(db: EngineConnection, storeKey: string) 
   }
   const names = new Map(rows.map((row) => [row.job_id, normalizeOptionalString(row.name)]));
   return { rows, store, names };
+}
+
+export type TargetedCronStoreChangesResult = {
+  upsertedJobs: CronStoredJob[];
+  upsertedById: Map<string, CronStoredJob>;
+  removedJobIds: string[];
+  nameDeltas: Map<string, string | undefined>;
+};
+
+/** Applies targeted row-scoped changes inside the caller's synchronous write transaction. */
+export function saveTargetedCronStoreChangesInDatabase(
+  db: EngineConnection,
+  storeKey: string,
+  resolvedStorePath: string,
+  prepared: PreparedCronStoreChanges,
+  inventory: ReturnType<typeof loadCronStoreForChanges>,
+  opts?: CronStoreChangesOptions,
+  hooks?: CronAdmittedStoreTransactionHooks,
+): TargetedCronStoreChangesResult {
+  const { previousById, nextById, changedIds } = prepared;
+  const { rows, store, names } = inventory;
+  const rowsById = new Map(rows.map((row) => [row.job_id, row] as const));
+  const currentById = new Map(store.jobs.map((job) => [job.id, job] as const));
+  const upsertedById = new Map<string, CronStoredJob>();
+  const removedJobIds: string[] = [];
+  const nameDeltas = new Map<string, string | undefined>();
+  // Change-save hooks own receipts, not the loaded job definitions or grants.
+  hooks?.hooks.beforeWrite?.(db, hooks.receiptSchema);
+  assertCronStoreChangesCurrent(prepared, currentById, resolvedStorePath, opts);
+  let nextSortOrder: number | undefined;
+  for (const jobId of changedIds) {
+    const before = previousById.get(jobId);
+    const after = nextById.get(jobId);
+    const current = currentById.get(jobId);
+    if (!after) {
+      if (current) {
+        deleteCronJobRowInDatabase(db, storeKey, jobId);
+        names.delete(jobId);
+        removedJobIds.push(jobId);
+        nameDeltas.set(toUSVString(jobId), undefined);
+      }
+      currentById.delete(jobId);
+      continue;
+    }
+    if (!before && current && opts?.preserveConcurrentAdds) {
+      continue;
+    }
+    const merged: CronStoredJob = current
+      ? {
+          ...mergeCronRuntimeAuthority(before ?? after, after, current),
+          state: mergeCronRuntimeChanges(before?.state ?? {}, after.state, current.state),
+          updatedAtMs: Math.max(after.updatedAtMs, current.updatedAtMs),
+        }
+      : after;
+    const existingRow =
+      rowsById.get(toUSVString(normalizeOptionalString(merged.id) ?? merged.id)) ?? null;
+    const existingSortOrder = rowsById.get(jobId)?.sort_order;
+    let sortOrder: number;
+    if (existingSortOrder !== undefined) {
+      sortOrder = existingSortOrder;
+    } else {
+      nextSortOrder ??= readNextCronJobSortOrder(db, storeKey);
+      sortOrder = nextSortOrder++;
+    }
+    const persisted = upsertCronJobRow(db, storeKey, merged, sortOrder, {
+      knownExistingRow: existingRow,
+    });
+    if (hasCanonicalCronDeliveryMode(persisted.delivery)) {
+      replaceCronRuntimeAuthorityRows({ db, storeKey, jobs: [persisted] });
+      const postimage = projectCronJobThroughStorageCodec(persisted);
+      if (persisted.runtimeAuthorityRecoveryRequired === true) {
+        postimage.runtimeAuthorityRecoveryRequired = true;
+      } else if (persisted.runtimeAuthority) {
+        postimage.runtimeAuthority = persisted.runtimeAuthority;
+      }
+      currentById.set(jobId, postimage);
+      upsertedById.set(jobId, postimage);
+      const normalizedId = toUSVString(persisted.id);
+      const normalizedName = normalizeOptionalString(toUSVString(persisted.name));
+      names.set(normalizedId, normalizedName);
+      nameDeltas.set(normalizedId, normalizedName);
+    }
+  }
+  hooks?.hooks.afterWrite?.(db, hooks.receiptSchema);
+  return {
+    upsertedJobs: [...upsertedById.values()],
+    upsertedById,
+    removedJobIds,
+    nameDeltas,
+  };
 }
 
 /** Applies prepared changes inside the caller's synchronous write transaction. */
