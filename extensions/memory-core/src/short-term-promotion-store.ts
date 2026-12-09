@@ -1,9 +1,15 @@
-import { asNullableRecord, readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import {
+  asNullableRecord,
+  asOptionalObjectRecord,
+  readNonBlankString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { RecallPruneOperations } from "../recall-operation-api.js";
 import {
   SHORT_TERM_META_NAMESPACE,
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
   SHORT_TERM_RECALL_NAMESPACE,
+  deleteMemoryCoreWorkspaceEntry,
   memoryCoreStateReference,
   memoryCoreWorkspaceEntryKey,
   openWorkspaceStore,
@@ -22,7 +28,17 @@ import {
   enforceShortTermRecallStoreRetention,
   normalizeShortTermRecallStore,
   toFiniteNonNegativeInt,
+  truncateShortTermSnippet,
 } from "./short-term-promotion-utils.js";
+
+const RECALL_DELTA_YIELD_EVERY = 10;
+
+type RecallStoreReadSnapshot = {
+  persistedKeys: Set<string>;
+  normalizedKeys: Set<string>;
+};
+
+const recallStoreReadSnapshots = new WeakMap<ShortTermRecallStore, RecallStoreReadSnapshot>();
 
 const SHORT_TERM_STORE_NAMESPACES = {
   recall: SHORT_TERM_RECALL_NAMESPACE,
@@ -103,11 +119,21 @@ export async function readStore(
   workspaceDir: string,
   nowIso: string,
 ): Promise<ShortTermRecallStore> {
-  const store = normalizeShortTermRecallStore(
-    await readShortTermStore(workspaceDir, "recall", nowIso),
-    nowIso,
-  );
+  const raw = await readShortTermStore(workspaceDir, "recall", nowIso);
+  const persistedKeys = new Set(Object.keys(raw.entries));
+  const store = normalizeShortTermRecallStore(raw, nowIso);
   enforceShortTermRecallStoreRetention(store);
+  const normalizedKeys = new Set<string>();
+  for (const [key, entry] of Object.entries(store.entries)) {
+    const rawEntry = asOptionalObjectRecord(raw.entries[key]);
+    if (
+      !persistedKeys.has(key) ||
+      (typeof rawEntry?.snippet === "string" && rawEntry.snippet !== entry.snippet)
+    ) {
+      normalizedKeys.add(key);
+    }
+  }
+  recallStoreReadSnapshots.set(store, { persistedKeys, normalizedKeys });
   return store;
 }
 
@@ -166,4 +192,63 @@ export async function writeStore(workspaceDir: string, store: ShortTermRecallSto
   enforceShortTermRecallSnippetCap(store);
   enforceShortTermRecallStoreRetention(store);
   await writeShortTermStore(workspaceDir, "recall", store);
+}
+
+export async function writeRecallStoreDelta(
+  workspaceDir: string,
+  store: ShortTermRecallStore,
+  mutatedKeys: ReadonlySet<string>,
+): Promise<void> {
+  const dirtyKeys = new Set<string>(mutatedKeys);
+  for (const [key, entry] of Object.entries(store.entries)) {
+    const capped = truncateShortTermSnippet(entry.snippet);
+    if (capped !== entry.snippet) {
+      entry.snippet = capped;
+      dirtyKeys.add(key);
+    }
+  }
+  enforceShortTermRecallStoreRetention(store);
+  const snapshot = recallStoreReadSnapshots.get(store);
+  if (!snapshot) {
+    await writeShortTermStore(workspaceDir, "recall", store);
+    return;
+  }
+  for (const key of snapshot.normalizedKeys) {
+    dirtyKeys.add(key);
+  }
+  const keysToWrite = [...dirtyKeys].filter((key) => Object.hasOwn(store.entries, key));
+  const keysToDelete = [...snapshot.persistedKeys].filter(
+    (key) => !Object.hasOwn(store.entries, key),
+  );
+  // Settle entry upserts before deleting evicted rows or updating metadata.
+  let completed = 0;
+  for (const key of keysToWrite) {
+    await writeMemoryCoreWorkspaceEntry({
+      namespace: SHORT_TERM_RECALL_NAMESPACE,
+      workspaceDir,
+      key,
+      value: store.entries[key],
+    });
+    if (++completed % RECALL_DELTA_YIELD_EVERY === 0) {
+      await yieldToEventLoop();
+    }
+  }
+  for (const key of keysToDelete) {
+    await deleteMemoryCoreWorkspaceEntry({
+      namespace: SHORT_TERM_RECALL_NAMESPACE,
+      workspaceDir,
+      key,
+    });
+    if (++completed % RECALL_DELTA_YIELD_EVERY === 0) {
+      await yieldToEventLoop();
+    }
+  }
+  await writeMemoryCoreWorkspaceEntry({
+    namespace: SHORT_TERM_META_NAMESPACE,
+    workspaceDir,
+    key: "recall",
+    value: { updatedAt: store.updatedAt },
+  });
+  snapshot.persistedKeys = new Set(Object.keys(store.entries));
+  snapshot.normalizedKeys.clear();
 }
