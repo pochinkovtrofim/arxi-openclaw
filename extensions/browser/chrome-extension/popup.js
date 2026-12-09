@@ -51,7 +51,7 @@ async function refresh() {
 }
 
 async function toggleActiveTabAccess() {
-  errorLine.classList.add("hidden");
+  errorLine.textContent = "";
   const result = await chrome.runtime.sendMessage({
     type: "toggleTabAccess",
     tabId: Number(tabAction.dataset.tabId),
@@ -60,7 +60,6 @@ async function toggleActiveTabAccess() {
   });
   if (!result?.ok) {
     errorLine.textContent = result?.error ?? "Could not update tab access.";
-    errorLine.classList.remove("hidden");
   }
   await refresh();
 }
