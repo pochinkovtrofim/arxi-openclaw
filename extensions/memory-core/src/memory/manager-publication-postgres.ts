@@ -40,6 +40,12 @@ import type {
   MemoryPublicationResult,
 } from "./manager-publication-task.js";
 import { MEMORY_EMBEDDING_CACHE_WRITE_SCOPE } from "./manager-publication-task.js";
+import {
+  advanceRecallReconciliationWatermarkIfWasClean,
+  captureRecallReconciliationCleanState,
+  clearRecallReconciliationWatermark,
+  writeRecallReconciliationWatermarkIfCurrent,
+} from "./manager-recall-reconciliation-state.js";
 import type { MemoryIndexMeta } from "./manager-reindex-state.js";
 import { readMemoryDatabaseFacts, type MemoryDatabaseFacts } from "./manager-retrieval-read.js";
 import { memoryTextSearchSchema, memoryVectorSearchSchema } from "./manager-search-schema.js";
@@ -388,6 +394,8 @@ export function bindPostgresMemoryPublication(
             ...readMemoryDatabaseFacts(db),
             meta: null,
             serialized: null,
+            sessionSourceCount: 0,
+            recallReconciliation: null,
             hasIndexedChunks: false,
             hasSemanticChunks: false,
             invalidatedSources: [],
@@ -438,6 +446,7 @@ export function bindPostgresMemoryPublication(
           if (command.input.vectorIndexComplete) {
             markMemoryVectorIndexClean(db);
           }
+          clearRecallReconciliationWatermark(db);
           advanceMemoryIndexRevision(db);
           rebuilding = undefined;
         },
@@ -511,13 +520,32 @@ export function bindPostgresMemoryPublication(
         { publishFacts: true },
       );
     }
+    if (command.type === "index.writeRecallWatermark") {
+      return rebuilding
+        ? { ok: true, value: false }
+        : write(() => writeRecallReconciliationWatermarkIfCurrent(db, command.input), {
+            publishFacts: true,
+          });
+    }
     if (command.type === "source.refresh" || command.type === "source.delete") {
       return rebuilding
         ? { ok: true, value: false }
-        : writeChangedIndex(() =>
-            command.type === "source.refresh"
-              ? refreshMemorySessionSourceState(db, command.input)
-              : new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(command.input),
+        : write(
+            () => {
+              const recallBefore = captureRecallReconciliationCleanState(db);
+              const changed =
+                command.type === "source.refresh"
+                  ? refreshMemorySessionSourceState(db, command.input)
+                  : new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(
+                      command.input,
+                    );
+              if (changed) {
+                advanceMemoryIndexRevision(db);
+                advanceRecallReconciliationWatermarkIfWasClean(db, recallBefore);
+              }
+              return changed;
+            },
+            { publishFacts: true },
           );
     }
     if (command.type === "cache.clear") {
@@ -598,6 +626,7 @@ export function bindPostgresMemoryPublication(
     }
     return write(
       () => {
+        const recallBefore = rebuilding ? undefined : captureRecallReconciliationCleanState(db);
         const sources =
           command.type === "source.replace.group"
             ? command.input.sources
@@ -623,6 +652,9 @@ export function bindPostgresMemoryPublication(
         new MemorySourceIndexKernel(db, command.input.state).replaceGroup(replacements());
         if (!rebuilding) {
           advanceMemoryIndexRevision(db);
+          if (recallBefore) {
+            advanceRecallReconciliationWatermarkIfWasClean(db, recallBefore);
+          }
         }
         return true;
       },

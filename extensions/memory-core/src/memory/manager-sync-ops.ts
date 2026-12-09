@@ -19,6 +19,7 @@ import {
   resolveMemoryFallbackProviderRequest,
   resolveMemoryPrimaryProviderRequest,
 } from "./manager-provider-state.js";
+import { isRecallReconciliationClean } from "./manager-recall-reconciliation-state.js";
 import type { MemoryManagerProviderFactory } from "./manager-registry.js";
 import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
@@ -183,24 +184,60 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     // after a sync publishes its memory files cleanly.
     const cacheWrittenSince = this.cacheRetireSince ?? Date.now();
     let memoryPublished = false;
+    const persistPublishedFullReindexWatermark = async () => {
+      if (!this.reindexProgress && this.sources.has("sessions") && !this.database.readOnly) {
+        await this.database.refreshFacts();
+        await this.persistRecallReconciliationWatermark({
+          revision: this.database.facts.revision,
+          sessionSourceCount: this.database.facts.sessionSourceCount,
+        });
+      }
+    };
     try {
       if (await this.resumeReindex(params)) {
         needsFullReindex = true;
         hasTargetArchiveFiles = false;
         syncingSources = true;
         await this.runInPlaceReindex(progress);
+        await persistPublishedFullReindexWatermark();
         return;
       }
       if (!needsFullReindex && this.sources.has("sessions")) {
-        const excluded = await resolveActiveMemoryRecallSources({
-          rows: await this.database.readSourceState({ source: "sessions" }),
-          cfg: this.cfg,
-          agentId: this.agentId,
-        });
-        // Invalid helper rows do not need an embedding provider or a forced rebuild.
-        // Reconcile them before an unrelated source can fail to embed.
-        for (const row of excluded) {
-          await this.deleteIndexedFile(row.path, "sessions", row.hash);
+        await this.database.refreshFacts();
+        const before = this.database.facts;
+        if (
+          !isRecallReconciliationClean({
+            watermark: before.recallReconciliation,
+            revision: before.revision,
+            sessionSourceCount: before.sessionSourceCount,
+          })
+        ) {
+          const rows = await this.database.readSourceState({ source: "sessions" });
+          const excluded = await resolveActiveMemoryRecallSources({
+            rows,
+            cfg: this.cfg,
+            agentId: this.agentId,
+          });
+          let expectedRevision = before.revision;
+          let expectedSessionSourceCount = before.sessionSourceCount;
+          let exactMatch = rows.length === before.sessionSourceCount;
+          // Invalid helper rows do not need an embedding provider or a forced rebuild.
+          // Reconcile them before an unrelated source can fail to embed.
+          for (const row of excluded) {
+            const deleted = await this.deleteIndexedFile(row.path, "sessions", row.hash);
+            if (deleted) {
+              expectedRevision += 1;
+              expectedSessionSourceCount -= 1;
+            } else {
+              exactMatch = false;
+            }
+          }
+          if (exactMatch && !this.database.readOnly) {
+            await this.persistRecallReconciliationWatermark({
+              revision: expectedRevision,
+              sessionSourceCount: expectedSessionSourceCount,
+            });
+          }
         }
       }
       // An unavailable configured provider must not replace semantic vectors
@@ -377,6 +414,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           this.recordAutomaticRebuild();
         }
         await this.runInPlaceReindex(progress);
+        await persistPublishedFullReindexWatermark();
         return;
       }
 
@@ -417,6 +455,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           needsFullReindex = true;
           this.beginSyncProviderGeneration();
           await this.runInPlaceReindex(progress);
+          await persistPublishedFullReindexWatermark();
         } else {
           this.requestSessionIndexRetry(true);
         }

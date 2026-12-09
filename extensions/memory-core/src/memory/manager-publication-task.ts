@@ -9,6 +9,7 @@ import type {
   MemoryEmbeddingCacheEvictionPreference,
 } from "./manager-embedding-cache.js";
 import type { MemoryRebuildEmbeddingQuery } from "./manager-rebuild-embeddings.js";
+import type { MemoryRecallReconciliationWatermark } from "./manager-recall-reconciliation-state.js";
 import type { MemoryIndexMeta, MemoryIndexProviderIdentity } from "./manager-reindex-state.js";
 import type { MemoryDatabaseFacts } from "./manager-retrieval-read.js";
 import type { MemoryShadowConnection, MemoryShadowFailure } from "./manager-shadow-task.js";
@@ -86,6 +87,10 @@ export type MemoryPublicationOperations = {
     output: MemoryPublicationResult<boolean>;
   };
   "index.writeMetadata": { input: MemoryIndexMeta; output: MemoryPublicationResult<void> };
+  "index.writeRecallWatermark": {
+    input: MemoryRecallReconciliationWatermark;
+    output: MemoryPublicationResult<boolean>;
+  };
   "schema.admit": {
     input: Pick<
       Parameters<typeof ensureMemoryIndexSchema>[0],

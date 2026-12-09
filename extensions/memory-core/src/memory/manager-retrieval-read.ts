@@ -12,6 +12,13 @@ import {
   getNodeSqliteKysely,
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import {
+  parseRecallReconciliationWatermark,
+  RECALL_RECONCILIATION_META_KEY,
+  readRecallReconciliationWatermark,
+  readSessionSourceCount,
+  type MemoryRecallReconciliationWatermark,
+} from "./manager-recall-reconciliation-state.js";
 import type { MemoryIndexMeta } from "./manager-reindex-state.js";
 import { loadMemorySourceFileState } from "./manager-source-state.js";
 import {
@@ -26,6 +33,8 @@ export type MemoryDatabaseFacts = {
   meta: MemoryIndexMeta | null;
   serialized: string | null;
   revision: number;
+  sessionSourceCount: number;
+  recallReconciliation: MemoryRecallReconciliationWatermark | null;
   hasIndexedChunks: boolean;
   hasSemanticChunks: boolean;
   invalidatedSources: MemorySource[];
@@ -68,6 +77,16 @@ export function readMemoryDatabaseFacts(
           .select("value")
           .where("key", "=", VECTOR_REBUILD_META_KEY)
           .as("vectorMarker"),
+        eb
+          .selectFrom("memory_index_meta")
+          .select("value")
+          .where("key", "=", RECALL_RECONCILIATION_META_KEY)
+          .as("recallWatermark"),
+        eb
+          .selectFrom("memory_index_sources")
+          .select((sb) => sb.fn.count<number>("source").as("count"))
+          .where("source", "=", "sessions")
+          .as("sessionSourceCount"),
         eb.exists(eb.selectFrom("memory_index_chunks").select("model")).as("hasIndexedChunks"),
         ...(
           [
@@ -123,6 +142,8 @@ export function readMemoryDatabaseFacts(
   return {
     ...metadata,
     revision: row.revision,
+    sessionSourceCount: Number(row.sessionSourceCount ?? 0),
+    recallReconciliation: parseRecallReconciliationWatermark(row.recallWatermark),
     hasIndexedChunks: Boolean(row.hasIndexedChunks),
     hasSemanticChunks: Boolean(row.hasSemanticChunks),
     invalidatedSources: (["memory", "sessions"] as const).filter((source) => row[source]),
@@ -162,12 +183,24 @@ export function readMemoryRetrievalIndexState(db: EngineConnection) {
     const facts = readMemoryDatabaseFacts(db);
     return {
       meta: facts.meta,
+      revision: facts.revision,
+      sessionSourceCount: facts.sessionSourceCount,
+      recallReconciliation: facts.recallReconciliation,
       hasIndexedChunks: facts.hasIndexedChunks,
       hasFtsContent: false,
       vectorState: facts.vectorState,
     };
   }
   const { meta } = readMemoryIndexMetadata(db);
+  const revisionRow = db.prepare("SELECT revision FROM memory_index_state WHERE id = 1").get() as
+    | { revision?: unknown }
+    | undefined;
+  const revision =
+    typeof revisionRow?.revision === "number" && Number.isSafeInteger(revisionRow.revision)
+      ? revisionRow.revision
+      : 0;
+  const sessionSourceCount = readSessionSourceCount(db);
+  const recallReconciliation = readRecallReconciliationWatermark(db);
   const hasIndexedChunks =
     db.prepare("SELECT 1 FROM memory_index_chunks LIMIT 1").get() !== undefined;
   const hasFtsContent =
@@ -186,7 +219,15 @@ export function readMemoryRetrievalIndexState(db: EngineConnection) {
               .get() !== undefined,
         })
       : { state: "empty" as const };
-  return { meta, hasIndexedChunks, hasFtsContent, vectorState };
+  return {
+    meta,
+    revision,
+    sessionSourceCount,
+    recallReconciliation,
+    hasIndexedChunks,
+    hasFtsContent,
+    vectorState,
+  };
 }
 
 export type MemoryRecallQuery = {
