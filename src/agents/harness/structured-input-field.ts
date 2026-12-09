@@ -1,5 +1,5 @@
 import { isQuestionThumbnail } from "../../../packages/gateway-protocol/src/question-media.js";
-import { compileSafeRegex } from "../../security/safe-regex.js";
+import { compileSafeRegex, testRegexWithBoundedInput } from "../../security/safe-regex.js";
 import {
   boundStructuredInputText as boundText,
   hasUnsafeVisibleCharacters,
@@ -68,7 +68,12 @@ export function compileStringField(
     return "uses an unsupported or unsafe pattern constraint.";
   }
   // The configuration regex guard trims input; schema patterns retain significant whitespace.
-  const exactRegex = regex && typeof pattern === "string" ? new RegExp(pattern, "u") : undefined;
+  const exactRegex =
+    regex && typeof pattern === "string"
+      ? pattern === pattern.trim()
+        ? regex
+        : new RegExp(pattern, "u")
+      : undefined;
   const suggestions = readSuggestions(schema, options);
   if (typeof suggestions === "string") {
     return suggestions;
@@ -93,7 +98,7 @@ export function compileStringField(
     if (maxLength !== undefined && length > maxLength) {
       return `must contain at most ${maxLength} characters.`;
     }
-    if (exactRegex && !exactRegex.test(value)) {
+    if (exactRegex && !testRegexWithBoundedInput(exactRegex, value)) {
       return "does not match its required pattern.";
     }
     if (format && !matchesStringFormat(value, format)) {
