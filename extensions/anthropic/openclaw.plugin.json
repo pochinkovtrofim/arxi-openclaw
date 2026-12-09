@@ -429,7 +429,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "attestNativeLogin": { "type": "boolean", "default": false }
+          "attestNativeLogin": { "type": "boolean", "default": false },
+          "trustSingleOwnerHost": { "type": "boolean", "default": false }
         }
       },
       "managedNativeTools": {
@@ -504,6 +505,10 @@
     "historyRecovery.attestNativeLogin": {
       "label": "Attest Native Claude Login",
       "help": "Off by default. When on, OpenClaw reads the access token of the native Claude login on this Gateway and sends it only to https://api.anthropic.com/api/oauth/profile to learn which account owns it, so saved history is replayed only to that same account. When off, history recovery never reads or sends that token, and fresh native-login sessions get no saved history."
+    },
+    "historyRecovery.trustSingleOwnerHost": {
+      "label": "Trust Single-Owner Host History",
+      "help": "Off by default. For dedicated single-owner hosts (such as an isolated per-owner VM) where account switching is enforced outside OpenClaw. Allows fresh native-login Claude CLI sessions to recover saved OpenClaw history and day summaries without reading or sending the Claude CLI OAuth token."
     }
   }
 }

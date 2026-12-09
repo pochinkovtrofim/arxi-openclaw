@@ -511,6 +511,23 @@ export function isNativeCliLoginAttestationEnabled(
 }
 
 /**
+ * Dedicated single-owner host opt-in:
+ * `plugins.entries.anthropic.config.historyRecovery.trustSingleOwnerHost: true`.
+ * Off by default. When on, local `claude-cli` runs on a native login recover saved
+ * OpenClaw history without reading or sending the CLI's OAuth token.
+ */
+export function isSingleOwnerNativeCliHistoryTrusted(
+  backendId: string,
+  config: OpenClawConfig | undefined,
+): boolean {
+  const pluginConfig = asOptionalRecord(config?.plugins?.entries?.anthropic?.config);
+  return (
+    backendId === "claude-cli" &&
+    asOptionalRecord(pluginConfig?.historyRecovery)?.trustSingleOwnerHost === true
+  );
+}
+
+/**
  * Owner of the native login a local run of this CLI backend would use under
  * `env`, attested by the provider for the credential itself rather than read
  * from local account metadata. No owner when the backend has no native login or

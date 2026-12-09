@@ -36,6 +36,7 @@ import {
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import {
   isNativeCliLoginAttestationEnabled,
+  isSingleOwnerNativeCliHistoryTrusted,
   readAttestedNativeCliLoginOwner,
   resolveNativeCliLoginOwner,
 } from "../cli-credentials.js";
@@ -209,24 +210,32 @@ async function prepareCliHistoryBoundaryOnce(
   const childEnv =
     !credential && preparedBackend ? resolvePreparedChildEnv(params, preparedBackend) : undefined;
   const provider = normalizeProviderId(params.provider);
+  const executionKind = resolveCliExecutionTarget({ params, backendId: provider }).kind;
+  const trustSingleOwnerHost =
+    !credential &&
+    executionKind !== "node" &&
+    isSingleOwnerNativeCliHistoryTrusted(provider, params.config);
   // A forwarded credential decides which account runs. Without one, the CLI runs under the
   // native login its own environment selects, unless it is node-placed and runs under the
   // node's login instead. The Gateway process environment is never the identity source.
-  // The owner is the account the provider attests for that login's credential, and only when
-  // the operator opted in to sending it there. It is attested before planning so no read
-  // source is held across the network request.
+  // On a dedicated single-owner host (trustSingleOwnerHost), the host isolates accounts
+  // outside OpenClaw, so local history is trusted without reading or attesting the CLI token.
+  // Otherwise, the owner is the account the provider attests for that login's credential, and
+  // only when the operator opted in to sending it there. It is attested before planning so no
+  // read source is held across the network request.
   const nativeLogin =
     credential ||
+    trustSingleOwnerHost ||
     !childEnv ||
     !isNativeCliLoginAttestationEnabled(provider, params.config) ||
-    resolveCliExecutionTarget({ params, backendId: provider }).kind === "node"
+    executionKind === "node"
       ? undefined
       : await resolveNativeCliLoginOwner(provider, childEnv);
   if (nativeLogin) {
     assertRunCurrent();
   }
   const nativeLoginOwner = nativeLogin?.owner;
-  const owner = { credential, nativeLoginOwner };
+  const owner = { credential, nativeLoginOwner, trustSingleOwnerHost };
   const memory = captureSessionActorStorageOwner(requested, {
     assertCurrent: assertRunCurrent,
     authorize() {},
@@ -481,7 +490,11 @@ async function prepareCliHistoryBoundaryOnce(
 
 async function planCliHistoryBoundary(
   params: PreparedCliRunContext["params"],
-  identity: { credential?: AuthProfileCredential; nativeLoginOwner?: string },
+  identity: {
+    credential?: AuthProfileCredential;
+    nativeLoginOwner?: string;
+    trustSingleOwnerHost?: boolean;
+  },
   target: SessionTranscriptRuntimeTarget,
   admission: UserTurnTranscriptAdmissionReceipt | undefined,
   assertCurrent: () => void,
@@ -507,10 +520,11 @@ async function planCliHistoryBoundary(
   const priorMaxSeq = admission ? admission.rawSeq - 1 : watermark.maxSeq;
   const currentUserIsLast = !admission || watermark.maxSeq === admission.rawSeq;
   const stored = snapshot.cliHistoryBoundary;
-  const { credential, nativeLoginOwner } = identity;
+  const { credential, nativeLoginOwner, trustSingleOwnerHost } = identity;
   // Native reuse epochs intentionally tolerate identity-less OAuth and stable
   // SecretRefs. History cannot: use the resolved static credential or a named
-  // OAuth account, never a profile name, reference, or opaque CLI login alone.
+  // OAuth account, never a profile name, reference, or opaque CLI login alone,
+  // unless the operator explicitly declared a dedicated single-owner host.
   const owner =
     credential?.type === "oauth"
       ? credential.accountId?.trim() || credential.email?.trim()
@@ -530,7 +544,9 @@ async function planCliHistoryBoundary(
           ? ["token", credential.provider, credential.token]
           : nativeLoginOwner
             ? ["native-login", nativeLoginOwner]
-            : undefined;
+            : trustSingleOwnerHost
+              ? ["single-owner-host"]
+              : undefined;
   const fingerprint = owner
     ? sha256Hex(JSON.stringify(["cli-history-v1", normalizeProviderId(params.provider), owner]))
     : undefined;
@@ -539,12 +555,13 @@ async function planCliHistoryBoundary(
     fingerprint &&
     currentUserIsLast &&
     params.cliSessionBinding?.forceReuse !== true &&
-    isKnownCliHistoryBoundary(stored) &&
-    stored.sessionId === target.sessionId &&
-    stored.authFingerprint === fingerprint &&
-    stored.generation === watermark.generation &&
-    (stored.maxSeq === priorMaxSeq ||
-      (admission && stored.writerRunId === writerRunId && stored.maxSeq === watermark.maxSeq)),
+    (trustSingleOwnerHost ||
+      (isKnownCliHistoryBoundary(stored) &&
+        stored.sessionId === target.sessionId &&
+        stored.authFingerprint === fingerprint &&
+        stored.generation === watermark.generation &&
+        (stored.maxSeq === priorMaxSeq ||
+          (admission && stored.writerRunId === writerRunId && stored.maxSeq === watermark.maxSeq)))),
   );
   if (
     !allowed &&
