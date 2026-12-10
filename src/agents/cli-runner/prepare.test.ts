@@ -264,6 +264,7 @@ function setCliBackendForPrepareTest(
     modelProvider?: string;
     pluginId?: string;
     prepareExecution?: CliBackendPlugin["prepareExecution"];
+    resolveDefaultContextWindow?: CliBackendPlugin["resolveDefaultContextWindow"];
     sessionMode?: "always" | "existing" | "none";
     reseedFromRawTranscriptWhenUncompacted?: boolean;
   } = {},
@@ -285,6 +286,9 @@ function setCliBackendForPrepareTest(
           ? { autoSelectAuthProfile: params.autoSelectAuthProfile }
           : {}),
         ...(params.prepareExecution ? { prepareExecution: params.prepareExecution } : {}),
+        ...(params.resolveDefaultContextWindow
+          ? { resolveDefaultContextWindow: params.resolveDefaultContextWindow }
+          : {}),
         config: {
           ...createJsonlStdinBackendConfig(params.command ?? "claude"),
           systemPromptFileArg: "--append-system-prompt-file",
@@ -613,6 +617,51 @@ describe("prepareCliRunContext", () => {
     expect(context.contextWindowInfo?.tokens).toBe(testCase.expected);
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({ contextTokenBudget: testCase.expected }),
+    );
+  });
+
+  it("applies backend resolveDefaultContextWindow when unselected and lets session selection override it", async () => {
+    const prepareExecution = vi.fn(async () => undefined);
+    setCliBackendForPrepareTest({
+      prepareExecution,
+      resolveDefaultContextWindow: () => "200k",
+    });
+    setCliRunnerPrepareTestDeps({
+      loadManifestModelCatalog: vi.fn(() => [
+        {
+          id: "claude-fable-5",
+          name: "Claude Fable 5",
+          provider: "anthropic",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault: "1m",
+        },
+      ]),
+    });
+
+    const defaulted = await fixture.prepare({
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      config: {},
+    });
+    expect(defaulted.contextWindowInfo?.tokens).toBe(200_000);
+    expect(prepareExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindow: "200k", contextTokenBudget: 200_000 }),
+    );
+
+    prepareExecution.mockClear();
+    const explicit = await fixture.prepare({
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      config: {},
+      contextWindow: "1m",
+    });
+    expect(explicit.contextWindowInfo?.tokens).toBe(1_000_000);
+    expect(prepareExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindow: "1m", contextTokenBudget: 1_000_000 }),
     );
   });
 

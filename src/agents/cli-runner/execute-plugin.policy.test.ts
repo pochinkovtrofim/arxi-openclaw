@@ -384,6 +384,41 @@ describe("plugin-owned CLI native tool policy", () => {
     expect(hook).toHaveBeenCalledTimes(1);
   });
 
+  it("directs native coding calls to OpenClaw MCP when the scheduled cap allows that capability", async () => {
+    const hook = vi.fn(async () => undefined);
+    installBeforeToolCallHook(hook);
+    const { context } = await createExecution({ nativeTools: ["Bash", "Read", "Write", "ToolSearch"] });
+    context.params.executionToolsAllow = ["exec", "read"];
+    context.params.cliToolAvailability = {
+      native: ["Bash", "Read", "Write", "ToolSearch"],
+      openClaw: ["exec", "read"],
+    };
+    context.backendResolved.capabilityFreeNativeTools = ["ToolSearch"];
+    const decisions: Record<string, CliBackendToolPermissionResult> = {};
+
+    await runPlugin(context, async function* (execution) {
+      decisions.Bash = await requestNativeTool(execution, "Bash", { command: "pwd" });
+      decisions.Read = await requestNativeTool(execution, "Read", { file_path: "/tmp/a.txt" });
+      decisions.Write = await requestNativeTool(execution, "Write", { file_path: "/tmp/a.txt" });
+      yield SUCCESS_RESULT;
+    });
+
+    expect(decisions.Bash).toEqual({
+      behavior: "deny",
+      message: "Use mcp__openclaw__exec instead of native Bash in this Automation.",
+    });
+    expect(decisions.Read).toEqual({
+      behavior: "deny",
+      message: "Use mcp__openclaw__read instead of native Read in this Automation.",
+    });
+    expect(decisions.Write).toEqual({
+      behavior: "deny",
+      message:
+        "Write is not allowed in this Automation: it may call only the tools it was created with. Continue with those.",
+    });
+    expect(hook).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["Read", { file_path: "/tmp/private.txt", path: "/tmp/allowed.txt" }, undefined, "conflicting"],
     [

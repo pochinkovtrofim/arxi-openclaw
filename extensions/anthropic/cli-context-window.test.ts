@@ -49,4 +49,48 @@ describe("Claude CLI context-window selection", () => {
       expect(resolveModelId?.({ modelId: "claude-opus-4-8" })).toBe("claude-opus-4-8");
     },
   );
+
+  it("applies configured defaultContextWindow when a session makes no explicit selection", () => {
+    const backend = buildAnthropicCliBackend();
+    const config = {
+      plugins: { entries: { anthropic: { config: { defaultContextWindow: "200k" } } } },
+    };
+
+    expect(backend.resolveDefaultContextWindow?.({ config, modelId: "claude-opus-5-5" })).toBe(
+      "200k",
+    );
+    expect(backend.resolveDefaultContextWindow?.({ modelId: "claude-opus-5-5" })).toBeUndefined();
+    expect(
+      backend.prepareExecution?.({
+        workspaceDir: "/tmp/openclaw-claude-cli",
+        provider: "claude-cli",
+        modelId: "claude-opus-5-5",
+        contextTokenBudget: 1_000_000,
+        config,
+      }),
+    ).toEqual({
+      env: {
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
+        CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
+        CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+      },
+    });
+    expect(
+      backend.prepareExecution?.({
+        workspaceDir: "/tmp/openclaw-claude-cli",
+        provider: "claude-cli",
+        modelId: "claude-opus-5-5",
+        contextWindow: "1m",
+        contextTokenBudget: 1_000_000,
+        config,
+      }),
+    ).toEqual({
+      env: {
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000",
+        CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+      },
+    });
+  });
 });

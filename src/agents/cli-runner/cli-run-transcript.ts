@@ -66,7 +66,10 @@ export function buildCliHookUserMessage(prompt: string): Extract<AgentMessage, {
     role: "user",
     content: prompt,
     timestamp: Date.now(),
-  };
+    // Expose the exact prompt projected into the CLI turn so agent_end hooks
+    // can match frozen prompt segments across embedded and CLI runtimes alike.
+    __openclaw: { modelPromptProjection: { version: 1, text: prompt } },
+  } as Extract<AgentMessage, { role: "user" }>;
 }
 
 /** Interrupted turns persist as aborted so replayed history never treats partial text as complete. */

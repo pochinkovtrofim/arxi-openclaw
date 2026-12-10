@@ -38,11 +38,15 @@ const input = {
 };
 
 describe("a scheduled cap enforced at execution", () => {
-  it("launches the uncapped run's surface and carries the cap for execution", async () => {
+  it.each([
+    ["ordinary tools", CAP],
+    ["a cap naming a shell tool", [...CAP, "exec"]],
+    ["a cap naming a file tool", [...CAP, "group:fs"]],
+  ])("launches the uncapped run's surface and carries the cap for execution (%s)", async (_label, toolsAllow) => {
     const uncapped = await resolveCliRuntimeToolPolicy(input);
     const capped = await resolveCliRuntimeToolPolicy({
       ...input,
-      params: { ...params, toolsAllow: CAP, scheduledToolPolicy },
+      params: { ...params, toolsAllow, scheduledToolPolicy },
     });
 
     expect(capped.params.cliToolAvailability).toEqual(uncapped.params.cliToolAvailability);
@@ -50,13 +54,11 @@ describe("a scheduled cap enforced at execution", () => {
     expect(capped.runtimeToolsAllowPolicy).toEqual(uncapped.runtimeToolsAllowPolicy);
     expect(capped.managedNativeTools).toEqual(uncapped.managedNativeTools);
     expect(capped.params.toolsAllow).toBeUndefined();
-    expect(capped.params.executionToolsAllow).toEqual(CAP);
+    expect(capped.params.executionToolsAllow).toEqual(toolsAllow);
     expect(uncapped.params.executionToolsAllow).toBeUndefined();
   });
 
   it.each([
-    ["a cap naming a shell tool", { toolsAllow: [...CAP, "exec"], scheduledToolPolicy }],
-    ["a cap naming a file tool", { toolsAllow: [...CAP, "group:fs"], scheduledToolPolicy }],
     ["a cap without scheduled provenance", { toolsAllow: CAP }],
     [
       "a cap on a run with tools disabled",

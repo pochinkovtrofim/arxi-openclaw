@@ -134,6 +134,15 @@ function resolveClaudeManagedNativeTools(
     : kept;
 }
 
+/** Operator selection under `plugins.entries.anthropic.config.defaultContextWindow`. */
+function resolveClaudeDefaultContextWindow(
+  config: OpenClawConfig | undefined,
+): "200k" | "1m" | undefined {
+  const pluginConfig = config?.plugins?.entries?.anthropic?.config;
+  const value = isRecord(pluginConfig) ? pluginConfig.defaultContextWindow : undefined;
+  return value === "200k" || value === "1m" ? value : undefined;
+}
+
 /** Operator selection under `plugins.entries.anthropic.config.deferredTools`. */
 function resolveClaudeDeferredMcpTools(
   ctx: Parameters<NonNullable<CliBackendPlugin["resolveDeferredMcpTools"]>>[0],
@@ -185,9 +194,10 @@ function resolveClaudeCliSubagentModelEnv(selection: unknown): Record<string, st
  *
  * `subagentModels` beside it (`{haiku, sonnet}`, full Claude model ids) lets a
  * subagent run on a named smaller model: those aliases then name these models,
- * and a subagent's own model choice stands instead of being forced to the turn's
- * model. A subagent that names no model, every other alias and the program's own
- * calls stay on the turn's model.
+ * Claude Code's own small fast utility calls (`ANTHROPIC_SMALL_FAST_MODEL`) use
+ * `haiku` (or `sonnet` when only `sonnet` is configured), and a subagent's own
+ * model choice stands instead of being forced to the turn's model. A subagent
+ * that names no model and every other alias stay on the turn's model.
  */
 function resolveClaudeCliTurnModelEnv(
   config: OpenClawConfig | undefined,
@@ -204,7 +214,15 @@ function resolveClaudeCliTurnModelEnv(
   const pinned = Object.fromEntries(CLAUDE_CLI_MODEL_ENV.map((name) => [name, modelId]));
   const subagentModels = resolveClaudeCliSubagentModelEnv(pluginConfig.subagentModels);
   if (Object.keys(subagentModels).length > 0) {
-    return { ...pinned, ...subagentModels, CLAUDE_CODE_NO_MODEL_FALLBACK: "1" };
+    const smallFastModel =
+      subagentModels.ANTHROPIC_DEFAULT_HAIKU_MODEL ??
+      subagentModels.ANTHROPIC_DEFAULT_SONNET_MODEL;
+    return {
+      ...pinned,
+      ...subagentModels,
+      ...(smallFastModel ? { ANTHROPIC_SMALL_FAST_MODEL: smallFastModel } : {}),
+      CLAUDE_CODE_NO_MODEL_FALLBACK: "1",
+    };
   }
   return {
     ...pinned,
@@ -329,6 +347,7 @@ export function buildAnthropicCliBackend(
     projectNativeToolAuthority: projectClaudeNativeToolAuthority,
     resolveManagedNativeTools: resolveClaudeManagedNativeTools,
     resolveDeferredMcpTools: resolveClaudeDeferredMcpTools,
+    resolveDefaultContextWindow: ({ config }) => resolveClaudeDefaultContextWindow(config),
     capabilityFreeNativeTools: [CLAUDE_TOOL_SEARCH],
     nativeDelegationTools: CLAUDE_DELEGATION_NATIVE_TOOLS,
     nativeToolSearch: CLAUDE_TOOL_SEARCH,
@@ -426,6 +445,14 @@ export function buildAnthropicCliBackend(
                 },
               }
             : undefined;
+        const effectiveContextWindow =
+          context.contextWindow ?? resolveClaudeDefaultContextWindow(context.config);
+        const effectiveContextTokenBudget =
+          effectiveContextWindow === "200k"
+            ? context.contextTokenBudget !== undefined
+              ? Math.min(context.contextTokenBudget, 200_000)
+              : 200_000
+            : context.contextTokenBudget;
         const env = {
           // Claude rebuilds the startup Git snapshot on process resume, rewriting
           // the conversation prefix after workspace edits or commits. OpenClaw
@@ -443,8 +470,8 @@ export function buildAnthropicCliBackend(
                     : "false",
               }
             : {}),
-          ...resolveClaudeCliAutoCompactEnv(context.contextTokenBudget),
-          ...(context.contextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
+          ...resolveClaudeCliAutoCompactEnv(effectiveContextTokenBudget),
+          ...(effectiveContextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
           ...resolveClaudeCliThinkingEnv(context.thinkingLevel),
           ...resolveClaudeCliTurnModelEnv(context.config, context.modelId),
           ...authInput?.env,

@@ -612,6 +612,14 @@ type CliBackendPluginBase = {
     agentId: string;
   }) => readonly string[];
   /**
+   * Optional operator-configured default selectable context-window id (for
+   * example `"200k"`) when a session has not explicitly chosen one.
+   */
+  resolveDefaultContextWindow?: (ctx: {
+    config?: OpenClawConfig;
+    modelId: string;
+  }) => string | undefined;
+  /**
    * Native tools that confer no capability of their own, such as Claude Code's
    * `ToolSearch`, which only loads listed tools. A scheduled run whose cap lists
    * the uncapped surface may call these and no other native tool.

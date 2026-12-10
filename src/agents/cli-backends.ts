@@ -37,6 +37,7 @@ export type ResolvedCliBackend = Pick<
   | "projectNativeToolAuthority"
   | "resolveManagedNativeTools"
   | "resolveDeferredMcpTools"
+  | "resolveDefaultContextWindow"
   | "capabilityFreeNativeTools"
   | "nativeDelegationTools"
   | "nativeToolSearch"
@@ -316,6 +317,7 @@ export function resolveCliBackendConfig(
     projectNativeToolAuthority: backend.projectNativeToolAuthority,
     resolveManagedNativeTools: backend.resolveManagedNativeTools,
     resolveDeferredMcpTools: backend.resolveDeferredMcpTools,
+    resolveDefaultContextWindow: backend.resolveDefaultContextWindow,
     capabilityFreeNativeTools: backend.capabilityFreeNativeTools,
     nativeDelegationTools: backend.nativeDelegationTools,
     nativeToolSearch: backend.nativeToolSearch,

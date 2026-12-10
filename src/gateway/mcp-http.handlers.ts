@@ -96,8 +96,9 @@ async function fitLoopbackImages(
   );
 }
 
-// Claude Code reads this MCP `_meta` key per tool: false keeps the tool behind
-// its tool search even though the server entry loads everything up front.
+// Claude Code reads this MCP `_meta` key per tool: `true` loads core tools up
+// front even when the server entry sets `alwaysLoad: false` for tool search,
+// while `false` keeps rarely used tools behind ToolSearch until needed.
 const CLAUDE_ALWAYS_LOAD_META = "anthropic/alwaysLoad";
 
 function matchesDeferredTool(name: string, patterns: readonly string[]): boolean {
@@ -106,7 +107,7 @@ function matchesDeferredTool(name: string, patterns: readonly string[]): boolean
   );
 }
 
-/** Marks the operator's deferred tools; the listed set and its schemas are unchanged. */
+/** Marks the operator's deferred and always-loaded tools; the listed set and its schemas are unchanged. */
 export function markDeferredTools(
   toolSchema: McpToolSchemaEntry[],
   deferredTools: readonly string[] | undefined,
@@ -114,11 +115,10 @@ export function markDeferredTools(
   if (!deferredTools?.length) {
     return toolSchema;
   }
-  return toolSchema.map((tool) =>
-    matchesDeferredTool(tool.name, deferredTools)
-      ? { ...tool, _meta: { [CLAUDE_ALWAYS_LOAD_META]: false } }
-      : tool,
-  );
+  return toolSchema.map((tool) => ({
+    ...tool,
+    _meta: { [CLAUDE_ALWAYS_LOAD_META]: !matchesDeferredTool(tool.name, deferredTools) },
+  }));
 }
 
 /** Handles one MCP loopback JSON-RPC message and returns a response or notification null. */

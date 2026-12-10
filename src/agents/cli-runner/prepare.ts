@@ -580,7 +580,8 @@ async function prepareCliRunContextWithinReadFence(
   // CLI's own menu resolves it to; OpenClaw keeps no alias table of its own.
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const normalizedContextModelId = params.nativeModelId ?? normalizedCatalogModel;
-  const { contextWindowInfo, providerThinkingLevel } = resolveCliModelCapabilities({
+  const { contextWindowInfo, effectiveContextWindow, providerThinkingLevel } =
+    resolveCliModelCapabilities({
     run: params,
     runConfig,
     workspaceDir,
@@ -1142,7 +1143,7 @@ async function prepareCliRunContextWithinReadFence(
       agentDir,
       provider: params.provider,
       modelId,
-      ...(params.contextWindow ? { contextWindow: params.contextWindow } : {}),
+      ...(effectiveContextWindow ? { contextWindow: effectiveContextWindow } : {}),
       contextTokenBudget: contextWindowInfo.tokens,
       thinkingLevel: providerThinkingLevel,
       authProfileId: effectiveAuthProfileId,
