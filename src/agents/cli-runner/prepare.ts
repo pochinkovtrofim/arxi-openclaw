@@ -1384,12 +1384,33 @@ async function prepareCliRunContextWithinReadFence(
         sessionId: candidateClaudeCliSessionId,
         workspaceDir: cwd,
       }));
-    const claudeCliInvalidatedReason: "missing-transcript" | "orphaned-tool-use" | undefined =
+    const priorContextTokens = params.sessionEntry?.contextTokens;
+    const priorTotalTokens = params.sessionEntry?.totalTokens;
+    const claudeCliContextWindowNarrowed =
+      hasClaudeCliCandidate &&
+      effectiveContextWindow === "200k" &&
+      ((typeof priorTotalTokens === "number" &&
+        Number.isFinite(priorTotalTokens) &&
+        priorTotalTokens >= contextWindowInfo.tokens) ||
+        (typeof priorContextTokens === "number" &&
+          Number.isFinite(priorContextTokens) &&
+          priorContextTokens > contextWindowInfo.tokens &&
+          (params.sessionEntry?.totalTokensFresh !== true ||
+            typeof priorTotalTokens !== "number" ||
+            !Number.isFinite(priorTotalTokens) ||
+            priorTotalTokens >= Math.floor(contextWindowInfo.tokens * 0.85))));
+    const claudeCliInvalidatedReason:
+      | "missing-transcript"
+      | "orphaned-tool-use"
+      | "context-window-narrowed"
+      | undefined =
       claudeCliTranscriptMissing && !hasManagedClaudeLiveSession
         ? "missing-transcript"
         : claudeCliTranscriptOrphanedToolUse
           ? "orphaned-tool-use"
-          : undefined;
+          : claudeCliContextWindowNarrowed
+            ? "context-window-narrowed"
+            : undefined;
     const reusableCliSession: CliReusableSession = claudeCliInvalidatedReason
       ? { mode: "invalidate", invalidatedReason: claudeCliInvalidatedReason }
       : backendReusableCliSession;

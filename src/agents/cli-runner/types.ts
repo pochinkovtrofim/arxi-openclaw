@@ -240,7 +240,11 @@ export type CliReusableSession =
   | ReturnType<typeof resolveCliSessionReuse>
   | {
       mode: "invalidate";
-      invalidatedReason: "system-prompt" | "missing-transcript" | "orphaned-tool-use";
+      invalidatedReason:
+        | "system-prompt"
+        | "missing-transcript"
+        | "orphaned-tool-use"
+        | "context-window-narrowed";
     };
 
 export function captureCliRunStartTime() {

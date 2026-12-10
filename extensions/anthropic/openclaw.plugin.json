@@ -424,6 +424,10 @@
         "type": "string",
         "enum": ["200k", "1m"]
       },
+      "contextTokenBudget": {
+        "type": "integer",
+        "minimum": 1
+      },
       "deferredTools": {
         "type": "array",
         "uniqueItems": true,
@@ -485,6 +489,10 @@
     "defaultContextWindow": {
       "label": "Default Claude Context Window",
       "help": "Default selectable context window (200k or 1m) for Claude CLI runs when a session has not chosen one explicitly."
+    },
+    "contextTokenBudget": {
+      "label": "Claude CLI Context Token Budget",
+      "help": "Optional upper bound (in tokens) on Claude CLI context budgeting and auto-compaction (for example 300000 or 400000 inside a 1m window)."
     },
     "deferredTools": {
       "label": "OpenClaw Tools Loaded on Demand",

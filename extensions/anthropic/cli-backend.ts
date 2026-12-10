@@ -139,8 +139,27 @@ function resolveClaudeDefaultContextWindow(
   config: OpenClawConfig | undefined,
 ): "200k" | "1m" | undefined {
   const pluginConfig = config?.plugins?.entries?.anthropic?.config;
-  const value = isRecord(pluginConfig) ? pluginConfig.defaultContextWindow : undefined;
-  return value === "200k" || value === "1m" ? value : undefined;
+  if (!isRecord(pluginConfig) || !Object.hasOwn(pluginConfig, "defaultContextWindow")) {
+    return undefined;
+  }
+  const value = pluginConfig.defaultContextWindow;
+  if (value === undefined) {
+    return undefined;
+  }
+  // Fail closed to 200k on an unexpected value so a typo or unknown setting never
+  // widens a session back to the 1M window.
+  return value === "1m" ? "1m" : "200k";
+}
+
+/** Operator token budget cap under `plugins.entries.anthropic.config.contextTokenBudget`. */
+function resolveClaudeContextTokenBudget(config: OpenClawConfig | undefined): number | undefined {
+  const pluginConfig = config?.plugins?.entries?.anthropic?.config;
+  const value = isRecord(pluginConfig) ? pluginConfig.contextTokenBudget : undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return undefined;
+  }
+  const normalized = Math.floor(value);
+  return normalized > 0 ? normalized : undefined;
 }
 
 /** Operator selection under `plugins.entries.anthropic.config.deferredTools`. */
@@ -348,6 +367,7 @@ export function buildAnthropicCliBackend(
     resolveManagedNativeTools: resolveClaudeManagedNativeTools,
     resolveDeferredMcpTools: resolveClaudeDeferredMcpTools,
     resolveDefaultContextWindow: ({ config }) => resolveClaudeDefaultContextWindow(config),
+    resolveContextTokenBudget: ({ config }) => resolveClaudeContextTokenBudget(config),
     capabilityFreeNativeTools: [CLAUDE_TOOL_SEARCH],
     nativeDelegationTools: CLAUDE_DELEGATION_NATIVE_TOOLS,
     nativeToolSearch: CLAUDE_TOOL_SEARCH,
@@ -447,12 +467,20 @@ export function buildAnthropicCliBackend(
             : undefined;
         const effectiveContextWindow =
           context.contextWindow ?? resolveClaudeDefaultContextWindow(context.config);
-        const effectiveContextTokenBudget =
-          effectiveContextWindow === "200k"
-            ? context.contextTokenBudget !== undefined
-              ? Math.min(context.contextTokenBudget, 200_000)
-              : 200_000
-            : context.contextTokenBudget;
+        const configuredContextTokenBudget = resolveClaudeContextTokenBudget(context.config);
+        let effectiveContextTokenBudget = context.contextTokenBudget;
+        if (effectiveContextWindow === "200k") {
+          effectiveContextTokenBudget =
+            effectiveContextTokenBudget !== undefined
+              ? Math.min(effectiveContextTokenBudget, 200_000)
+              : 200_000;
+        }
+        if (configuredContextTokenBudget !== undefined) {
+          effectiveContextTokenBudget =
+            effectiveContextTokenBudget !== undefined
+              ? Math.min(effectiveContextTokenBudget, configuredContextTokenBudget)
+              : configuredContextTokenBudget;
+        }
         const env = {
           // Claude rebuilds the startup Git snapshot on process resume, rewriting
           // the conversation prefix after workspace edits or commits. OpenClaw

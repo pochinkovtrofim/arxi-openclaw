@@ -67,7 +67,10 @@ export function resolveCliModelCapabilities(params: {
   >;
   runConfig: OpenClawConfig;
   workspaceDir: string;
-  backend: Pick<ResolvedCliBackend, "id" | "modelProvider" | "resolveDefaultContextWindow">;
+  backend: Pick<
+    ResolvedCliBackend,
+    "id" | "modelProvider" | "resolveDefaultContextWindow" | "resolveContextTokenBudget"
+  >;
   modelId: string;
   normalizedModel: string;
   contextModelIds: string[];
@@ -143,6 +146,17 @@ export function resolveCliModelCapabilities(params: {
     if (contextWindowProfile.contextWindow && contextWindowProfile.contextTokens !== undefined) {
       modelContextTokens = Math.min(modelContextTokens, contextWindowProfile.contextTokens);
     }
+  }
+  const configuredContextTokenBudget = params.backend.resolveContextTokenBudget?.({
+    config: params.runConfig,
+    modelId: params.modelId,
+  });
+  if (
+    typeof configuredContextTokenBudget === "number" &&
+    Number.isFinite(configuredContextTokenBudget) &&
+    configuredContextTokenBudget > 0
+  ) {
+    modelContextTokens = Math.min(modelContextTokens, Math.floor(configuredContextTokenBudget));
   }
   const resolvedContextWindowInfo = resolveContextWindowInfo({
     cfg: params.run.config,

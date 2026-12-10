@@ -265,6 +265,7 @@ function setCliBackendForPrepareTest(
     pluginId?: string;
     prepareExecution?: CliBackendPlugin["prepareExecution"];
     resolveDefaultContextWindow?: CliBackendPlugin["resolveDefaultContextWindow"];
+    resolveContextTokenBudget?: CliBackendPlugin["resolveContextTokenBudget"];
     sessionMode?: "always" | "existing" | "none";
     reseedFromRawTranscriptWhenUncompacted?: boolean;
   } = {},
@@ -288,6 +289,9 @@ function setCliBackendForPrepareTest(
         ...(params.prepareExecution ? { prepareExecution: params.prepareExecution } : {}),
         ...(params.resolveDefaultContextWindow
           ? { resolveDefaultContextWindow: params.resolveDefaultContextWindow }
+          : {}),
+        ...(params.resolveContextTokenBudget
+          ? { resolveContextTokenBudget: params.resolveContextTokenBudget }
           : {}),
         config: {
           ...createJsonlStdinBackendConfig(params.command ?? "claude"),
@@ -663,6 +667,126 @@ describe("prepareCliRunContext", () => {
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({ contextWindow: "1m", contextTokenBudget: 1_000_000 }),
     );
+  });
+
+  it("caps effective context tokens with backend resolveContextTokenBudget inside a 1m window", async () => {
+    const prepareExecution = vi.fn(async () => undefined);
+    setCliBackendForPrepareTest({
+      prepareExecution,
+      resolveDefaultContextWindow: () => "1m",
+      resolveContextTokenBudget: () => 300_000,
+    });
+    setCliRunnerPrepareTestDeps({
+      loadManifestModelCatalog: vi.fn(() => [
+        {
+          id: "claude-fable-5",
+          name: "Claude Fable 5",
+          provider: "anthropic",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault: "1m",
+        },
+      ]),
+    });
+
+    const capped = await fixture.prepare({
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      config: {},
+    });
+    expect(capped.contextWindowInfo?.tokens).toBe(300_000);
+    expect(prepareExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindow: "1m", contextTokenBudget: 300_000 }),
+    );
+
+    prepareExecution.mockClear();
+    const narrower = await fixture.prepare({
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      config: {},
+      contextWindow: "200k",
+    });
+    expect(narrower.contextWindowInfo?.tokens).toBe(200_000);
+    expect(prepareExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindow: "200k", contextTokenBudget: 200_000 }),
+    );
+  });
+
+  it.each([
+    {
+      name: "invalidates oversized claude-cli session when narrowed to 200k",
+      sessionEntry: {
+        sessionId: "cli-session",
+        updatedAt: 0,
+        contextTokens: 400_000,
+        totalTokens: 260_000,
+        totalTokensFresh: true,
+      },
+      expected: { mode: "invalidate", invalidatedReason: "context-window-narrowed" },
+    },
+    {
+      name: "invalidates stale-usage claude-cli session when narrowed from >200k to 200k",
+      sessionEntry: {
+        sessionId: "cli-session",
+        updatedAt: 0,
+        contextTokens: 300_000,
+        totalTokens: 110_000,
+        totalTokensFresh: false,
+      },
+      expected: { mode: "invalidate", invalidatedReason: "context-window-narrowed" },
+    },
+    {
+      name: "keeps claude-cli session when narrowed to 200k with fresh usage well under limit",
+      sessionEntry: {
+        sessionId: "cli-session",
+        updatedAt: 0,
+        contextTokens: 400_000,
+        totalTokens: 100_000,
+        totalTokensFresh: true,
+      },
+      expected: { mode: "reuse", sessionId: "downgraded-claude-sid" },
+    },
+  ])("$name", async (testCase) => {
+    const { dir } = fixture.session;
+    setCliBackendForPrepareTest({
+      resolveDefaultContextWindow: () => "200k",
+      resolveContextTokenBudget: () => 200_000,
+    });
+    setCliRunnerPrepareTestDeps({
+      claudeCliSessionTranscriptHasContent: vi.fn(async () => true),
+      claudeCliSessionTranscriptHasOrphanedToolUse: vi.fn(async () => false),
+      loadManifestModelCatalog: vi.fn(() => [
+        {
+          id: "claude-fable-5",
+          name: "Claude Fable 5",
+          provider: "anthropic",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault: "1m",
+        },
+      ]),
+    });
+
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:telegram:direct:peer",
+      prompt: "follow-up",
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      cliSessionBinding: {
+        sessionId: "downgraded-claude-sid",
+        cwdHash: hashCliSessionText(dir),
+      },
+      cliSessionId: "downgraded-claude-sid",
+      sessionEntry: testCase.sessionEntry,
+    });
+
+    expect(context.reusableCliSession).toEqual(testCase.expected);
   });
 
   beforeEach(() => {

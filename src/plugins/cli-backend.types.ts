@@ -620,6 +620,16 @@ type CliBackendPluginBase = {
     modelId: string;
   }) => string | undefined;
   /**
+   * Optional operator-configured upper bound (in tokens) on the effective
+   * context budget for CLI runs (for example `300_000` or `400_000` inside a
+   * `1m` window so auto-compaction, reseed sizing, and context budgets stay
+   * bounded below the model's hard limit).
+   */
+  resolveContextTokenBudget?: (ctx: {
+    config?: OpenClawConfig;
+    modelId: string;
+  }) => number | undefined;
+  /**
    * Native tools that confer no capability of their own, such as Claude Code's
    * `ToolSearch`, which only loads listed tools. A scheduled run whose cap lists
    * the uncapped surface may call these and no other native tool.
