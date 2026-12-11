@@ -20,7 +20,6 @@ import { joinPresentSections } from "./developer-instruction-sections.js";
 import {
   isMessageOnlyCodexSourceReply,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
-  shouldDisableCodexToolSearchForModel,
 } from "./dynamic-tool-profile.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import { buildCodexProjectDocThreadConfig } from "./project-doc-thread-config.js";
@@ -409,6 +408,7 @@ function resolveDirectOnlyToolNamespaces(
   );
 }
 
+/** Native delegation stays at Codex's own default unless the run is restricted or bounded. */
 export function isCodexNativeDelegationDisabledForRun(
   params: CodexThreadConfigurationContext,
   hostSystemAgentActive = isHostScopedAgentToolActive("openclaw"),
@@ -511,9 +511,6 @@ export function buildCodexRuntimeThreadConfigForRun(
         : undefined,
       params.pluginHarnessToolPolicySafeDeniedTools?.includes("image_generate")
         ? { "features.image_generation": false }
-        : undefined,
-      shouldDisableCodexToolSearchForModel(params.modelId)
-        ? { "features.multi_agent": false }
         : undefined,
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||

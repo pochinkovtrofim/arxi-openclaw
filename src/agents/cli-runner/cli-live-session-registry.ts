@@ -15,7 +15,6 @@ import {
   FailoverError,
 } from "../failover/error.js";
 import { runCliCleanup } from "./cleanup.js";
-import { createCliRunCurrentAssertion } from "./execution-target.js";
 import { createCliFailoverError } from "./exit-error.js";
 import {
   buildCliLiveSessionFingerprint,
@@ -71,7 +70,6 @@ type CliLiveSessionRecord = {
   ownerKey: string;
   handle: CliBackendLiveSessionHandle;
   owner: PreparedCliRunContext["preparedBackend"];
-  approvalGrants: Set<string>;
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
   /** Layout of the native skills plugin dir this record claimed and cleans up. */
@@ -162,7 +160,6 @@ function retireRecord(record: CliLiveSessionRecord, cause: CliBackendLiveSession
   rememberEndCause(ownerKey, evictedHandles.has(handle) ? "evicted" : cause);
   record.capture?.revoke();
   liveSessions.delete(ownerKey);
-  record.approvalGrants.clear();
   retiringSessionHandles.add(handle);
   // Native runtime artifacts remain process-owned until its child exits.
   record.cleanupPromise = Promise.resolve()
@@ -217,14 +214,6 @@ export function getCliLiveSessionGeneration(owner: CliLiveSessionOwner): string 
   return liveSessions.get(buildCliLiveRegistryKey(owner))?.handle.generation;
 }
 
-/** Reads owner-private standing approvals only from this exact current live process. */
-export function getCliLiveSessionApprovalGrants(
-  context: PreparedCliRunContext,
-): Set<string> | undefined {
-  const record = liveSessions.get(buildCliLiveSessionKey(context));
-  return record?.owner === context.preparedBackend ? record.approvalGrants : undefined;
-}
-
 export async function closeCliLiveSession(
   context: PreparedCliRunContext,
   reason: CliBackendLiveSessionCloseReason,
@@ -239,8 +228,7 @@ export async function restartCliLiveSession(
   context: PreparedCliRunContext,
   signal = context.params.abortSignal,
 ): Promise<void> {
-  const assertActive = createCliRunCurrentAssertion(context.params, signal);
-  assertActive();
+  signal?.throwIfAborted();
   const key = buildCliLiveSessionKey(context);
   const record = liveSessions.get(key);
   const pendingCleanup = retiredSessionCleanup.get(key);
@@ -248,7 +236,7 @@ export async function restartCliLiveSession(
     context.params,
     "cli-live-session-close",
     async () => {
-      assertActive();
+      signal?.throwIfAborted();
       await context.preparedBackend.closeLiveSession?.("restart");
       await pendingCleanup;
     },
@@ -260,13 +248,13 @@ export async function restartCliLiveSession(
       "cli-live-session-restart",
       () => {
         // One-shot cleanup schedules this callback; fence the actual close.
-        assertActive();
+        signal?.throwIfAborted();
         return closeRecord(record, "restart");
       },
       "required",
     );
   }
-  assertActive();
+  signal?.throwIfAborted();
 }
 
 async function closeRecord(
@@ -465,9 +453,8 @@ export function createCliLiveSessionCapability(params: {
       },
       { code },
     );
-  const assertActive = createCliRunCurrentAssertion(params.context.params, params.abortSignal);
   const requireRegisteredRecord = (handle: CliBackendLiveSessionHandle) => {
-    assertActive();
+    params.abortSignal?.throwIfAborted();
     const record = liveSessions.get(ownerKey);
     if (handle.fingerprint !== fingerprint || record?.handle !== handle) {
       throw new Error("CLI live session no longer belongs to this admitted run.");
@@ -480,7 +467,7 @@ export function createCliLiveSessionCapability(params: {
   // Edited skill files reach a process whose plugin dir links their source dirs
   // once it rescans; any other changed input still needs a new process.
   const skillsReloadable = (handle: CliBackendLiveSessionHandle) => {
-    assertActive();
+    params.abortSignal?.throwIfAborted();
     const record = liveSessions.get(ownerKey);
     const previous = handleFingerprintParts.get(handle);
     return (
@@ -499,7 +486,7 @@ export function createCliLiveSessionCapability(params: {
       ? { idleTimeoutMs: PERSON_TURN_LIVE_SESSION_IDLE_MS }
       : {}),
     current: () => {
-      assertActive();
+      params.abortSignal?.throwIfAborted();
       const handle = liveSessions.get(ownerKey)?.handle;
       startReasons.set(
         params.context,
@@ -520,7 +507,7 @@ export function createCliLiveSessionCapability(params: {
       return handle;
     },
     restart: async () => {
-      assertActive();
+      params.abortSignal?.throwIfAborted();
       if (params.requiredGeneration) {
         throw requiredSessionError("cli_live_session_changed");
       }
@@ -546,7 +533,7 @@ export function createCliLiveSessionCapability(params: {
       return true;
     },
     register: (handle) => {
-      assertActive();
+      params.abortSignal?.throwIfAborted();
       if (retiredSessionCleanup.has(ownerKey)) {
         throw new Error("Previous CLI live session cleanup has not settled.");
       }
@@ -569,7 +556,6 @@ export function createCliLiveSessionCapability(params: {
         ownerKey,
         handle,
         owner: params.context.preparedBackend,
-        approvalGrants: new Set(),
         ...(cleanup ? { cleanup } : {}),
         // Only the record that claimed the plugin dir keeps it until exit.
         ...(cleanup && params.context.preparedBackend.skillsReloadLayout

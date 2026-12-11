@@ -4,6 +4,7 @@ import { readRootJsonObjectSync } from "@openclaw/fs-safe/json";
 import { isEmbeddedStandaloneModule, resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveRuntimeProcessDistRoot } from "../../runtime-process-bootstrap.generated.mjs";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
+import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 
 declare const SEALED_RUNTIME_BUILD: boolean;
 
@@ -62,12 +63,16 @@ export function runtimeNeedsTypeScriptLoader(modulePath: string, execPath = proc
   return /\.[cm]?ts$/.test(modulePath) && !isBunTargetRuntime(execPath);
 }
 
+function sourceWorkerPreload(): string[] {
+  return ["--import", resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workerThreadLoader).href];
+}
+
 export function resolveRuntimeWorkerArgv(url: URL, execPath = process.execPath): string[] {
   const entry = fileURLToPath(url);
-  // Resolve the preload here: Node resolves bare imports from the child cwd.
-  return runtimeNeedsTypeScriptLoader(entry, execPath)
-    ? ["--import", import.meta.resolve("tsx"), entry]
-    : [...resolveRuntimeArgs(execPath), entry];
+  const args = runtimeNeedsTypeScriptLoader(entry, execPath)
+    ? sourceWorkerPreload()
+    : resolveRuntimeArgs(execPath);
+  return [...args, entry];
 }
 
 /** Self-hosted embedded entries use the image dispatcher; transferred scripts use Bun's runner. */
@@ -90,6 +95,6 @@ export function resolveRuntimeWorkerThreadExecArgv(
     return [];
   }
   return url.protocol === "file:" && runtimeNeedsTypeScriptLoader(fileURLToPath(url), execPath)
-    ? ["--import", import.meta.resolve("tsx/esm")]
+    ? sourceWorkerPreload()
     : [];
 }

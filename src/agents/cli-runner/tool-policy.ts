@@ -40,9 +40,21 @@ export function isCliNativeToolCallable(
   );
 }
 
+const NATIVE_TO_OPENCLAW_MCP_EQUIVALENT: Readonly<Record<string, string>> = {
+  Bash: "exec",
+  Read: "read",
+  Write: "write",
+  Edit: "edit",
+  WebFetch: "web_fetch",
+  WebSearch: "web_search",
+};
+
 /**
  * A run listing its uncapped surface calls only its scheduled cap's tools plus the
  * backend's capability-free natives; returns the model-readable refusal otherwise.
+ * When a native tool is refused even though its mediated OpenClaw MCP equivalent is
+ * allowed by the cap, direct the model to that MCP tool so coding automations run
+ * through OpenClaw's own implementation instead of giving up.
  */
 export function refuseOutsideExecutionCap(
   run: Pick<RunCliAgentParams, "executionToolsAllow" | "cliToolAvailability">,
@@ -53,10 +65,19 @@ export function refuseOutsideExecutionCap(
     return undefined;
   }
   const openClawToolName = stripOpenClawMcpToolPrefix(toolName);
-  const callable =
-    openClawToolName !== toolName
-      ? run.cliToolAvailability?.openClaw.includes(openClawToolName)
-      : backend.capabilityFreeNativeTools?.includes(toolName) &&
-        run.cliToolAvailability?.native.includes(toolName);
-  return callable ? undefined : formatToolNotAllowedInAutomation(openClawToolName);
+  const isMcpTool = openClawToolName !== toolName;
+  const callable = isMcpTool
+    ? run.cliToolAvailability?.openClaw.includes(openClawToolName)
+    : backend.capabilityFreeNativeTools?.includes(toolName) &&
+      run.cliToolAvailability?.native.includes(toolName);
+  if (callable) {
+    return undefined;
+  }
+  if (!isMcpTool) {
+    const equivalent = NATIVE_TO_OPENCLAW_MCP_EQUIVALENT[toolName];
+    if (equivalent && run.cliToolAvailability?.openClaw.includes(equivalent)) {
+      return `Use mcp__openclaw__${equivalent} instead of native ${toolName} in this Automation.`;
+    }
+  }
+  return formatToolNotAllowedInAutomation(openClawToolName);
 }

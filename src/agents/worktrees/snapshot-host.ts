@@ -9,6 +9,7 @@ import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { withWorktreeMutationLease, type WorktreeAllocationGuard } from "./allocation.js";
 import type { WorktreeGitPolicy } from "./checkout-git-config.js";
 import { removeUnusedEmptyWorktreeSource } from "./empty-source.js";
+import { WorktreePreservationError } from "./errors.js";
 import { requireGit, worktreePathExists, commandError, listGitWorktrees, runGit } from "./git.js";
 import { hydrateCommitObjects, missingCommitObjects } from "./object-hydration.js";
 import { collectOrphanWorktreeBranches } from "./orphan-branches.js";
@@ -21,7 +22,7 @@ import {
 import { deferWorktreeCleanup } from "./registry-retirement.js";
 import { deleteRegistryWorktree, createWorktreeRemovalClaimsGuard } from "./registry.js";
 import { assertExactStateSourceIdentity } from "./removal-git.js";
-import { resolveRepository } from "./repository-paths.js";
+import { resolveRegisteredRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext, withWorktreeRunEnd } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
@@ -40,6 +41,7 @@ export async function captureManagedWorktreeSnapshot(params: {
   env: NodeJS.ProcessEnv;
   reason: string;
   provisionedPaths: readonly string[];
+  foregroundEviction?: boolean;
   exactState?: ExactStateRetirement;
   retirementName?: string;
   git: WorktreeGitPolicy;
@@ -92,7 +94,8 @@ export async function captureManagedWorktreeSnapshot(params: {
           params.signal?.throwIfAborted();
           params.assertCurrent?.();
           // Keep the cleanup owner's shared-repository backoff on failed hydration.
-          throw new Error(
+          throw new WorktreePreservationError(
+            "repository-corrupt",
             `Worktree snapshot has missing blob ${missing[0]}; check the promisor remote or repair the repository before retrying cleanup. Checkout preserved.`,
             { cause },
           );
@@ -120,6 +123,7 @@ export async function captureManagedWorktreeSnapshot(params: {
       {
         signal: params.signal,
         assertCurrent: params.assertCurrent,
+        foregroundWorktreeEviction: params.foregroundEviction,
         git: params.git.worker,
         onEffect: async (effect, { signal }) => {
           const assertCurrent = () => {
@@ -326,7 +330,7 @@ async function prepareExactSnapshotRetirement(params: {
   };
   await requireGit(record.repoRoot, ["check-ref-format", ref], options);
   await requireGit(record.repoRoot, ["check-ref-format", expected.retainedSourceRef], options);
-  const repository = await resolveRepository(record.repoRoot);
+  const repository = await resolveRegisteredRepository(record.repoRoot);
   assertCurrent();
   if (
     repository.repoRoot !== record.repoRoot ||

@@ -1,6 +1,24 @@
-# Ro Runtime
+<p align="center">
+  <a href="https://rorobotai.com">
+    <img src="docs/assets/ro-banner.jpg" alt="Ro — personal AI companion adjusting her glasses over sunlit rooftops" width="840">
+  </a>
+</p>
 
-The open-source agent runtime that powers [Ro](https://rorobotai.com) — a personal AI companion that handles everyday tasks on your behalf while keeping every call, payment, and outgoing message behind your confirmation.
+<h1 align="center">Ro Runtime</h1>
+
+<p align="center">
+  The open-source agent runtime that powers <a href="https://rorobotai.com"><strong>Ro</strong></a> — a personal AI companion that calls, emails, and works 24/7 on her own computer while keeping every call, payment, and outgoing message behind your confirmation.
+</p>
+
+<p align="center">
+  <a href="https://rorobotai.com"><img src="https://img.shields.io/badge/website-rorobotai.com-111110?style=flat-square" alt="Website: rorobotai.com"></a>
+  <a href="https://t.me/rorobotai"><img src="https://img.shields.io/badge/telegram-%40rorobotai-229ED9?style=flat-square&logo=telegram&logoColor=white" alt="Try Ro in Telegram"></a>
+  <a href="https://rorobotai.com/how-ro-works"><img src="https://img.shields.io/badge/architecture-How_Ro_works-dc2626?style=flat-square" alt="How Ro works"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2f855a?style=flat-square" alt="License: MIT"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-24%2B-339933?style=flat-square" alt="Node.js 24+"></a>
+</p>
+
+---
 
 This repository is Ro's trimmed, production-focused fork of [OpenClaw](https://github.com/openclaw/openclaw), licensed under the [MIT License](LICENSE). Everything Ro does not ship — upstream desktop/mobile apps, Control UI, unused integrations, and generic multi-platform packaging — has been removed so the codebase reflects only the Linux runtime Ro actually runs.
 

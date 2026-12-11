@@ -39,7 +39,6 @@ import {
   tsdownPackageOutputRoot,
 } from "./lib/tsdown-output-roots.mts";
 import {
-  TSDOWN_MAX_OLD_SPACE_MB_ENV,
   TSDOWN_DECLARATION_EXTENSIONS,
   TSDOWN_PACKAGES_CACHE_INPUT,
   listTsdownOutputRoots,
@@ -177,10 +176,7 @@ const ASSET_RUNTIME_STEP_LABELS = [
   ...RUNTIME_FINALIZE_STEP_LABELS,
 ];
 const BUILD_METADATA_STEP_LABELS = ["write-build-info", "write-cli-startup-metadata"] as const;
-const FINAL_BUILD_ARTIFACTS_STEP_LABELS = [
-  "check-plugin-sdk-exports",
-  ...BUILD_METADATA_STEP_LABELS,
-] as const;
+const FINAL_BUILD_ARTIFACTS_STEP_LABELS = [...BUILD_METADATA_STEP_LABELS] as const;
 // The final runtime pass rewrites package JS without declaration modules, whose
 // shared helpers otherwise change chunk boundaries between full/runtime builds.
 // Isolated plugin assets finish before declarations capture their inputs.
@@ -192,23 +188,25 @@ const PACKAGE_DECLARATION_RUNTIME_STEP_LABELS = ASSET_RUNTIME_STEP_LABELS.flatMa
 const CI_ARTIFACT_STEP_LABELS = [
   ...PACKAGE_DECLARATION_RUNTIME_STEP_LABELS,
   "write-plugin-sdk-entry-dts",
+  "check-plugin-sdk-exports",
   ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
 ];
 const FULL_RUNTIME_STEP_LABELS = PACKAGE_DECLARATION_RUNTIME_STEP_LABELS.flatMap((step) =>
   step === "external-plugins:local-dist" ? [step, "write-unified-entry-dts"] : [step],
 );
-const FULL_BUILD_STEP_LABELS = [
-  ...FULL_RUNTIME_STEP_LABELS,
-  ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
-];
-const RUNTIME_ONLY_STEP_LABELS = [
-  ...ASSET_RUNTIME_STEP_LABELS,
-  ...BUILD_METADATA_STEP_LABELS,
-];
+// Ordinary and update builds skip the plugin SDK artifact check; CI artifact and package
+// builds run it, so its maintainer budgets never fail a user's build.
+const FULL_BUILD_STEP_LABELS = [...FULL_RUNTIME_STEP_LABELS, ...FINAL_BUILD_ARTIFACTS_STEP_LABELS];
+const RUNTIME_ONLY_STEP_LABELS = [...ASSET_RUNTIME_STEP_LABELS, ...BUILD_METADATA_STEP_LABELS];
 
 const BUILD_ALL_PROFILES: Record<string, string[]> = {
   full: [...FULL_BUILD_STEP_LABELS],
-  package: ["clean:dist", ...FULL_BUILD_STEP_LABELS],
+  package: [
+    "clean:dist",
+    ...FULL_RUNTIME_STEP_LABELS,
+    "check-plugin-sdk-exports",
+    ...FINAL_BUILD_ARTIFACTS_STEP_LABELS,
+  ],
   runtime: RUNTIME_ONLY_STEP_LABELS,
   ciArtifacts: [...CI_ARTIFACT_STEP_LABELS],
   // Smoke builds retain typed compilation and publication checks without the UI/metadata tail.
@@ -403,7 +401,7 @@ function resolveBuildAllTsdownPlan(
   const plan = resolveTsdownBuildPlan({ ...params, env });
   return {
     // Direct Node steps need NODE_OPTIONS; tsdown descendants also need the frozen budget.
-    env: { ...plan.env, [TSDOWN_MAX_OLD_SPACE_MB_ENV]: String(plan.maxOldSpaceMb) },
+    env: plan.env,
     heapShortfall: plan.heapShortfall,
   };
 }

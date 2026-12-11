@@ -24,6 +24,11 @@ const hasPendingPackageLifecycle = () =>
   (existsSync(new URL("./.openclaw-lifecycle-pending", import.meta.url)) ||
     existsSync(new URL("./dist/openclaw-install-guard", import.meta.url)));
 
+const hasReleaseLauncherMarker = () =>
+  process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED !== "1" &&
+  (existsSync(new URL("./.openclaw-launcher", import.meta.url)) ||
+    existsSync(new URL("./.git/openclaw-launcher", import.meta.url)));
+
 let resolveOpenClawCliInvocation;
 let resolveOpenClawCliRespawn;
 let isForegroundGatewayRunArgv;
@@ -40,6 +45,7 @@ let runRespawnedChild;
 let watchCliRespawnParent;
 let detectCurrentSqliteCapabilities;
 let nodeRuntimeFailure;
+let forwardToReleaseLauncher;
 
 const loadFullLauncherModules = async () => {
   const [
@@ -49,6 +55,7 @@ const loadFullLauncherModules = async () => {
     nodeHostLauncher,
     nodeRuntimeRecovery,
     nodeSqlite,
+    releaseLauncherForward,
   ] = await Promise.all([
     import("./cli-invocation.mjs"),
     import("./gateway-run-argv.mjs"),
@@ -56,6 +63,7 @@ const loadFullLauncherModules = async () => {
     import("./node-host-launcher.mjs"),
     import("./node-runtime-recovery.mjs"),
     import("./node-sqlite.mjs"),
+    import("./release-launcher-forward.mjs"),
   ]);
   ({ resolveOpenClawCliInvocation, resolveOpenClawCliRespawn } = cliInvocation);
   ({ isForegroundGatewayRunArgv } = gatewayRunArgv);
@@ -74,6 +82,7 @@ const loadFullLauncherModules = async () => {
     watchCliRespawnParent,
   } = nodeRuntimeRecovery);
   ({ detectCurrentSqliteCapabilities, nodeRuntimeFailure } = nodeSqlite);
+  ({ forwardToReleaseLauncher } = releaseLauncherForward);
 };
 
 const RECOMMENDED_NODE_MAJOR = 26;
@@ -649,7 +658,8 @@ function tryEarlyLauncherVersionFastPath() {
   if (
     !isLauncherVersionFastPathArgv(process.argv) ||
     normalizeLauncherMetadataValue(process.env.OPENCLAW_CONTAINER) ||
-    hasPendingPackageLifecycle()
+    hasPendingPackageLifecycle() ||
+    hasReleaseLauncherMarker()
   ) {
     return false;
   }
@@ -725,7 +735,7 @@ if (!tryEarlyLauncherVersionFastPath()) {
       // Fail closed without falling through to config loading or text on protocol stdout.
       process.exitCode = 1;
     }
-  } else {
+  } else if (!(await forwardToReleaseLauncher(new URL("./", import.meta.url)))) {
     await runLauncher();
   }
 }

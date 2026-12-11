@@ -56,6 +56,7 @@ import {
   releaseManifestChildEvidence,
   releaseManifestRootPublication,
 } from "./lib/full-release-manifest.mjs";
+import { INITIAL_NPM_PREPARATION_JOB } from "./lib/full-release-publication-inputs.mjs";
 import {
   BETA_FINAL_EVIDENCE_REUSE_POLICY,
   promotionSourceIdentity,
@@ -187,6 +188,7 @@ async function githubAttemptJobs(runId, runAttempt, signal) {
 
 const EFFECTIVE_PARENT_GATE_ENV = new Map([
   ["Prepare release npm artifacts", "NPM_PREPARATION_RESULT"],
+  [INITIAL_NPM_PREPARATION_JOB, "NPM_PREPARATION_RESULT"],
   ["Qualify release npm artifacts", "NPM_QUALIFICATION_RESULT"],
   ["Prepare exact plugin npm artifacts", "PLUGIN_NPM_PREPARATION_RESULT"],
   ["Prepare release Docker artifacts", "DOCKER_PREPARATION_RESULT"],
@@ -763,6 +765,7 @@ function publicationKnownBudget(record, evidenceReuse, reusedManifest) {
   const context = manifestContextFromEnvironment(source);
   const candidateRequest = candidateRequestFromEnvironment();
   const inputs = {
+    qualificationInputs: source.qualificationInputs,
     childPhaseVersion: 3,
     parentRunId: source.runId,
     parentRunAttempt: source.runAttempt,
@@ -780,6 +783,22 @@ function publicationKnownBudget(record, evidenceReuse, reusedManifest) {
     resolveTargetResult: "success",
     evidenceReuse: evidenceReuse?.requested === true,
   };
+  // Build-only plans require the admitted coverage the sealed plan will carry.
+  if (context.rerunGroup === "build-only") {
+    const event = readArtifact(
+      requiredString(process.env.GITHUB_EVENT_PATH, "workflow event path"),
+      "workflow event",
+    );
+    inputs.qualificationInputs = event.inputs;
+    inputs.qualificationCoverage = verifyQualificationAdmission({
+      descriptor: source.qualificationAdmission,
+      repository: source.repository,
+      candidateSha: source.candidateSha,
+      qualificationSha: source.workflow.sha,
+      workflowRef: context.workflowRef,
+      inputs: event.inputs,
+    }).coverage;
+  }
   const built = buildReleaseExecutionPlan(inputs);
   const plan = buildReleaseExecutionPlanArtifact({
     ...record,
@@ -1106,7 +1125,10 @@ async function writeManifestMode() {
     context: manifestContextFromEnvironment(plan.sourceAdmission),
     reusedManifest,
   });
-  if (manifest.sourceAdmission?.validationPurpose === "publish" && manifest.rerunGroup === "all") {
+  if (
+    manifest.sourceAdmission?.validationPurpose === "publish" &&
+    ["all", "build-only"].includes(manifest.rerunGroup)
+  ) {
     const outputDir = mkdtempSync(
       join(
         requiredString(process.env.RUNNER_TEMP, "runner temporary directory"),
@@ -1626,7 +1648,7 @@ function readStateCandidates(root, prefix, runId, maxParentRunAttempt, filename)
   return candidates;
 }
 
-async function validateManifestMode() {
+async function validateManifestMode({ preserveValidationOutcome = false } = {}) {
   const expected = stateArtifactExpected();
   const manifestPath = requiredString(
     process.env.RELEASE_VALIDATION_MANIFEST_PATH,
@@ -1639,23 +1661,46 @@ async function validateManifestMode() {
   const executionPlan = validateReleaseExecutionPlanArtifact(executionPlanPayload, expected);
   const verified =
     executionPlan.attemptEvidenceVersion !== undefined
-      ? verifyReleaseStateArtifacts(
-          executionPlanPayload,
-          readArtifact(
+      ? (() => {
+          const decision = readArtifact(
             requiredString(process.env.RELEASE_DECISION_PATH, "release decision path"),
             "release decision",
-          ),
-          readArtifact(
+          );
+          const drain = readArtifact(
             requiredString(process.env.DIAGNOSTIC_DRAIN_PATH, "diagnostic drain path"),
             "diagnostic drain",
-          ),
-          { ...expected, effectiveGates: effectiveReleasePlanGates(executionPlan.gates) },
-        )
+          );
+          const stateExpected = {
+            ...expected,
+            effectiveGates: effectiveReleasePlanGates(executionPlan.gates),
+          };
+          // Retain failed validation honestly, without weakening state identity,
+          // plan binding, or monotonic decision-to-drain evidence checks.
+          return preserveValidationOutcome
+            ? selectReleaseStateArtifacts(
+                executionPlanPayload,
+                [
+                  {
+                    name: `full-release-decision-${executionPlan.parentRunId}-${decision.parentRunAttempt}`,
+                    payload: decision,
+                  },
+                ],
+                [
+                  {
+                    name: `full-release-diagnostics-${executionPlan.parentRunId}-${drain.parentRunAttempt}`,
+                    payload: drain,
+                  },
+                ],
+                stateExpected,
+              )
+            : verifyReleaseStateArtifacts(executionPlanPayload, decision, drain, stateExpected);
+        })()
       : undefined;
   const drain = verified?.drain;
   const rawManifest = readArtifact(manifestPath, "release validation manifest");
   const { validateParentManifest } = await import("./release-ci-summary.mjs");
   const manifest = validateParentManifest(rawManifest, {
+    deferWaiverPolicy: preserveValidationOutcome,
     sourceAdmissionContract: expected.sourceAdmissionContract,
     candidateBinding: executionPlan.candidate ?? null,
     repository: expected.repository,
@@ -1798,6 +1843,8 @@ function main() {
       return selectMode();
     case "validate-manifest":
       return validateManifestMode();
+    case "validate-manifest-evidence":
+      return validateManifestMode({ preserveValidationOutcome: true });
     case "decision":
     case "drain":
       return collectMode(mode);

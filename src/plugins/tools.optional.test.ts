@@ -204,29 +204,6 @@ function createMalformedTool(name: string) {
   };
 }
 
-function installConsoleMethodSpy(method: "log" | "warn") {
-  const spy = vi.fn();
-  loggingState.rawConsole = {
-    log: method === "log" ? spy : vi.fn(),
-    info: vi.fn(),
-    warn: method === "warn" ? spy : vi.fn(),
-    error: vi.fn(),
-  };
-  return spy;
-}
-
-function requireConsoleMessage(spy: { mock: { calls: unknown[][] } }, index = 0): string {
-  const call = spy.mock.calls[index];
-  if (!call) {
-    throw new Error(`expected console call ${index}`);
-  }
-  expect(typeof call[0]).toBe("string");
-  if (typeof call[0] !== "string") {
-    throw new Error(`expected console call ${index} to contain a string message`);
-  }
-  return call[0];
-}
-
 function resolveOptionalDemoTools(toolAllowlist?: readonly string[]) {
   return resolvePluginTools(createResolveToolsParams({ toolAllowlist }));
 }
@@ -1066,7 +1043,7 @@ describe("resolvePluginTools optional tools", () => {
 
     // No ensureStandalonePluginToolRegistryLoaded pre-call and no pinned channel registry —
     // resolvePluginTools must trigger standalone load itself when the registry is cold.
-    // This is the regression path from PR #76004 where path-based plugin tools disappeared.
+    // Without a standalone load, path-based plugin tools disappear.
     const tools = resolvePluginTools(
       createResolveToolsParams({
         context,
@@ -1584,43 +1561,6 @@ describe("resolvePluginTools optional tools", () => {
         expect.stringContaining(expectedMessage),
         expect.stringContaining("broken_tool missing execute function"),
       ]);
-    },
-  );
-
-  it.each([
-    { duration: 1200, level: "warn", logged: true },
-    { duration: 5, level: "trace", logged: true },
-    { duration: 5, level: "warn", logged: false },
-  ] as const)(
-    "reports factory timings at $level after $duration ms",
-    ({ duration, level, logged }) => {
-      vi.useFakeTimers({ now: 0 });
-      const spy = installConsoleMethodSpy(level === "trace" ? "log" : "warn");
-      setLoggerOverride({ level: "silent", consoleLevel: level });
-      setRegistry([
-        createNamedToolEntry("optional-demo", "optional_tool", {
-          optional: true,
-          factory: () => {
-            vi.advanceTimersByTime(duration);
-            return makeTool("optional_tool");
-          },
-        }),
-      ]);
-      expectResolvedToolNames(resolveOptionalDemoTools(["optional_tool"]), ["optional_tool"]);
-      if (!logged) {
-        expect(spy).not.toHaveBeenCalled();
-        return;
-      }
-      expect(spy).toHaveBeenCalledTimes(1);
-      const message = requireConsoleMessage(spy);
-      expect(message).toContain("[trace:plugin-tools] factory timings");
-      expect(message).toContain(`totalMs=${duration}`);
-      expect(message).toContain(`optional-demo:${duration}ms@${duration}ms`);
-      if (level === "warn") {
-        expect(message).toContain("names=[optional_tool]");
-        expect(message).toContain("result=single");
-        expect(message).toContain("count=1");
-      }
     },
   );
 
@@ -2153,12 +2093,9 @@ describe("resolvePluginTools optional tools", () => {
     expect(factory).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { assembled: false, warm: true },
-    { assembled: true, warm: true },
-  ])(
-    "does not retain bundled authority after owner replacement (assembled: $assembled, warm: $warm)",
-    async ({ assembled, warm }) => {
+  it.each([false, true])(
+    "does not retain bundled authority after owner replacement (assembled: %s, warm: true)",
+    async (assembled) => {
       const context = createConfiguredFeishuToolContext("delegated");
       const bundledFactory = vi.fn(() => makeTool("feishu_chat"));
       const originalRegistry = setFeishuConversationToolRegistry({
@@ -2167,12 +2104,10 @@ describe("resolvePluginTools optional tools", () => {
         origin: "bundled",
         source: "/tmp/bundled-feishu.js",
       });
-      if (warm) {
-        resolvePluginTools(createResolveToolsParams({ context }));
-      }
+      resolvePluginTools(createResolveToolsParams({ context }));
       const [cachedTool] = resolvePluginTools(createResolveToolsParams({ context }));
       expect(cachedTool?.name).toBe("feishu_chat");
-      expect(bundledFactory).toHaveBeenCalledTimes(warm ? 2 : 1);
+      expect(bundledFactory).toHaveBeenCalledTimes(2);
       const retainedTool = assembled ? { ...cachedTool } : cachedTool;
 
       const externalFactory = vi.fn(() => makeTool("feishu_chat"));
@@ -2427,5 +2362,3 @@ describe("resolvePluginTools optional tools", () => {
     );
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

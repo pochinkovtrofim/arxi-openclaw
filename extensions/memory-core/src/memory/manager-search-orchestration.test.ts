@@ -293,7 +293,7 @@ describe("memory index", () => {
     expectFixtureHit(await manager.search("alpha"));
   });
 
-  // #183425: an all-zero query embedding skips vector recall; that must be visible
+  // An all-zero query embedding skips vector recall; that must be visible
   // in the Gateway log instead of silently returning keyword-only results.
   it("warns when the query embedding is all zeros and keeps keyword results", async () => {
     const manager = await syncedManager({ provider: "openai", minScore: 0 }, true);
@@ -700,7 +700,7 @@ describe("memory index", () => {
     });
     const maintenance = {
       adoptReindexRetryState: vi.fn(),
-      sync: vi.fn(maintenanceWork.run),
+      syncBackground: vi.fn(maintenanceWork.run),
       close: vi.fn(async () => {}),
     };
     const getSpy = vi.spyOn(MemoryIndexManager, "get").mockResolvedValue(maintenance as never);

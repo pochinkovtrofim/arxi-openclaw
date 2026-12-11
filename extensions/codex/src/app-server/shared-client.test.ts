@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { withTempDir } from "openclaw/plugin-sdk/test-env";
+import { expectCollected, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { createCodexAppServerAgentHarness } from "../../harness.js";
@@ -20,6 +20,7 @@ import { registerSharedClientInferenceTests } from "./shared-client-inference.te
 import { retireSharedCodexAppServerClientsBeforeDesktopGeneration } from "./shared-client-lifecycle.js";
 import { registerSharedClientLifetimeTests } from "./shared-client-lifetime.test-support.js";
 import { registerSharedClientManagedFallbackTests } from "./shared-client-managed-fallback.test-support.js";
+import { registerSharedClientStartIdentityTests } from "./shared-client-start-identity.test-support.js";
 import {
   createInitializingClientHarness,
   createStartOptions,
@@ -27,7 +28,6 @@ import {
 import { registerSharedClientUsageTests } from "./shared-client-usage.test-support.js";
 import { registerSharedClientWebSocketStartupTests } from "./shared-client-websocket-startup.test-support.js";
 import { createClientHarness } from "./test-support.js";
-import { resolveCodexAppServerSpawnEnv, withCodexAppServerGitConfig } from "./transport-stdio.js";
 import { CODEX_APP_SERVER_VERSION, MIN_SUPPORTED_CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const mocks = vi.hoisted(() => ({
@@ -318,36 +318,7 @@ describe("shared Codex app-server client", () => {
     mocks.resolveDefaultAgentDir.mockClear();
   });
 
-  it.each(["catalog-first", "turn-first"])(
-    "reuses the native writer across Git policy preparation: %s",
-    async (order) => {
-      const start = vi
-        .spyOn(CodexAppServerClient, "start")
-        .mockImplementation(async () => createInitializingClientHarness().client);
-      const base = createStartOptions({
-        homeScope: "user",
-        env: { GIT_CONFIG_PARAMETERS: "'user.name=Native'" },
-      });
-      const turn = withCodexAppServerGitConfig(base, "'maintenance.auto=false' 'gc.auto=0'");
-      const starts = order === "catalog-first" ? [base, turn] : [turn, base];
-      const first = await getLeasedSharedCodexAppServerClient({ startOptions: starts[0] });
-      const second = await getLeasedSharedCodexAppServerClient({ startOptions: starts[1] });
-      try {
-        expect(second).toBe(first);
-        expect(start).toHaveBeenCalledTimes(1);
-        const startedOptions = start.mock.calls[0]?.[0];
-        if (!startedOptions) {
-          throw new Error("Expected app-server process options");
-        }
-        expect(resolveCodexAppServerSpawnEnv(startedOptions, {}).GIT_CONFIG_PARAMETERS).toBe(
-          "'user.name=Native' 'maintenance.auto=false' 'gc.auto=0'",
-        );
-      } finally {
-        releaseLeasedSharedCodexAppServerClient(second);
-        releaseLeasedSharedCodexAppServerClient(first);
-      }
-    },
-  );
+  registerSharedClientStartIdentityTests();
 
   registerSharedClientWebSocketStartupTests({
     createStartOptions,
@@ -363,36 +334,6 @@ describe("shared Codex app-server client", () => {
         : options,
     );
   }, sendInitializeResult);
-
-  it.each(["websocket", "unix"] as const)(
-    "preserves explicit start options over the plugin endpoint for $0",
-    async (transport) => {
-      const harness = createInitializingClientHarness();
-      const startSpy = vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
-
-      const client = await getSharedCodexAppServerClient({
-        pluginConfig: {
-          appServer: {
-            transport,
-            url: transport === "unix" ? "unix://" : "ws://127.0.0.1:39175",
-          },
-        },
-        startOptions: createStartOptions({
-          transport: "websocket",
-          args: [],
-          url: "ws://127.0.0.1:39176",
-        }),
-        timeoutMs: 1_000,
-      });
-
-      expect(client).toBe(harness.client);
-      expect(startSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ transport: "websocket", url: "ws://127.0.0.1:39176" }),
-        expect.anything(),
-      );
-      await client.closeAndWait();
-    },
-  );
 
   it.each(["shared", "isolated"] as const)(
     "opens a native %s catalog client without selecting an OpenClaw agent",
@@ -461,6 +402,22 @@ describe("shared Codex app-server client", () => {
 
     expect(mocks.resolveManagedCodexAppServerStartOptions).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it("releases the caller's startup observer while the shared client stays open", async () => {
+    const transport = createClientHarness();
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
+    async function acquire() {
+      const onStartedClient = () => {};
+      const pending = getLeasedSharedCodexAppServerClient({ onStartedClient });
+      await sendInitializeResult(transport, "codex-cli/0.175.0");
+      expect(await pending).toBe(transport.client);
+      return new WeakRef(onStartedClient);
+    }
+    const observer = await acquire();
+    vi.clearAllMocks();
+    await expectCollected(observer);
+    releaseLeasedSharedCodexAppServerClient(transport.client);
   });
 
   it.each(["implicit", "explicit"] as const)(
@@ -2463,5 +2420,3 @@ describe("shared Codex app-server client", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,4 +1,5 @@
 import { ensureAuthProfileStoreAsync, type AuthProfileStore } from "../agents/auth-profiles.js";
+import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
 import {
   listProviderUsagePluginDescriptors,
@@ -30,6 +31,7 @@ export async function loadProviderUsageSummary(
     timeoutMs?: number;
     providers?: UsageProviderId[];
     auth?: ProviderAuth[];
+    requiredAuthProfileId?: string;
     authStore?: AuthProfileStore;
     agentDir?: string;
     workspaceDir?: string;
@@ -84,6 +86,7 @@ export async function loadProviderUsageSummary(
             (
               await resolveProviderAuths({
                 providers: [provider],
+                requiredAuthProfileId: opts.requiredAuthProfileId,
                 agentDir: opts.agentDir,
                 config,
                 env,
@@ -103,7 +106,13 @@ export async function loadProviderUsageSummary(
           if (!auth) {
             // Without a login of OpenClaw's own, a CLI that signs in itself may
             // still have reported its plan's limits.
-            return readCliRateLimitSnapshot(provider, now);
+            return !opts.requiredAuthProfileId ||
+              opts.requiredAuthProfileId === CLAUDE_CLI_PROFILE_ID
+              ? readCliRateLimitSnapshot(provider, now)
+              : undefined;
+          }
+          if (opts.requiredAuthProfileId && auth.authProfileId !== opts.requiredAuthProfileId) {
+            return undefined;
           }
           const snapshot = await resolveProviderUsageSnapshotWithPlugin({
             provider: auth.hookProvider ?? auth.provider,
@@ -119,6 +128,7 @@ export async function loadProviderUsageSummary(
               token: auth.token,
               accountId: auth.accountId,
               authProfileId: auth.authProfileId,
+              requiredAuthProfileId: opts.requiredAuthProfileId,
               subscriptionType: auth.subscriptionType,
               authFlow: auth.authFlow,
               rateLimitTier: auth.rateLimitTier,

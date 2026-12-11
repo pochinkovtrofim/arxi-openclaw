@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import nativeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,6 +12,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
+import { createMainThreadStallMonitor } from "./main-thread-stall.js";
 import * as databaseAdmission from "./sqlite-database-admission.js";
 import type {
   AdmissionTaskInput,
@@ -33,8 +35,32 @@ function createPool() {
   );
 }
 
+it("attributes a synchronous SQLite path admission stall", () => {
+  const location = path.join(directories.make("sync-path-admission-"), "existing.sqlite");
+  new DatabaseSync(location).close();
+  let now = 0;
+  const monitor = createMainThreadStallMonitor(() => now);
+  const statSync = nativeFs.statSync;
+  const stat = vi.spyOn(nativeFs, "statSync").mockImplementation((...args) => {
+    if (args[0] === location) {
+      now += 300;
+    }
+    return statSync(...args);
+  });
+  try {
+    databaseAdmission.readSqliteDatabaseCleanClose(location);
+    expect(monitor.drain().stalls).toEqual([
+      expect.objectContaining({ task: "sync-wait:sqlite-path-admission", taskMs: 300 }),
+    ]);
+  } finally {
+    stat.mockRestore();
+    monitor.stop();
+    databaseAdmission.retireSqliteDatabaseAdmissionForPath(location);
+  }
+});
+
 it.for(["event", "pump"] as const)(
-  "nested broker creation only resolves the source loader synchronously through %s delivery and cleanup",
+  "nested broker creation performs no main-thread Sync FS through %s delivery and cleanup",
   async (mode, { signal }) => {
     const databasePath = path.join(directories.make("nested-create-owner-"), "created.sqlite");
     const pool = createPool();
@@ -96,10 +122,7 @@ it.for(["event", "pump"] as const)(
         await task.release({ retire: true }).result;
       }
       await pool.close();
-      // Source loader resolution may call realpathSync once; compiled workers need none.
-      const { realpathSync = 0, ...otherCalls } = observed.calls();
-      expect(realpathSync).toBeLessThanOrEqual(1);
-      expect(otherCalls).toEqual({});
+      expect(observed.calls()).toEqual({});
     } finally {
       Atomics.store(gate, 1, 1);
       Atomics.notify(gate, 1);

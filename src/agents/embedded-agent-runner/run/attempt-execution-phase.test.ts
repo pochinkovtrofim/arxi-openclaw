@@ -48,10 +48,10 @@ const { createFixture, mocks } = await vi.hoisted(
 
 import { runEmbeddedAttemptExecutionPhase } from "./attempt-execution-phase.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
-import { createChatGPTV2CompactionBoundary } from "./chatgpt-v2-compaction.js";
 import type { EmbeddedContextAccountingEvent } from "./internal-params.js";
 import { streamWithIdleTimeout } from "./llm-idle-timeout.js";
 import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
+import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { claimAgentSessionWriter } from "./session-bootstrap.js";
 
 registerAgentSessionLoopTestLifecycle();
@@ -410,12 +410,25 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
       const { admission } = fixture;
       const replacement = prepareSystemAgentRunAdmission({}, "run-1", "main", "compaction-test");
       const admittedRunContext = await admission.admit("embedded");
-      const model = { ...testModel, api: "compaction-test-api", contextWindow: 4_096 };
+      const model = {
+        ...testModel,
+        api: "compaction-test-api",
+        contextWindow: 16_384,
+        maxTokens: 1_024,
+      };
       const settingsManager = createAutoCompactionSettings();
-      applyAgentCompactionSettingsFromConfig({ settingsManager, contextTokenBudget: 4_096 });
+      applyAgentCompactionSettingsFromConfig({
+        settingsManager,
+        contextTokenBudget: model.contextWindow,
+      });
       applyAgentAutoCompactionGuard({ settingsManager, compactionMode: "default" });
       const sessionManager = guardSessionManager(SessionManager.inMemory(), { runId: "run-1" });
-      sessionManager.appendMessage({ role: "user", content: "Remember Blue Heron", timestamp: 1 });
+      // Give the calibrated cold summarizer real history behind the high usage measurement.
+      sessionManager.appendMessage({
+        role: "user",
+        content: "Remember Blue Heron. " + "Blue Heron project notes. ".repeat(1_300),
+        timestamp: 1,
+      });
       sessionManager.appendMessage({
         ...createAssistant(model, "Blue Heron is the project."),
         timestamp: 2,
@@ -450,7 +463,7 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
       streamMocks.streamSimple.mockImplementation((activeModel, _context, options) => {
         if (++requests === 1) {
           return createAssistantResultStream(
-            createAssistant(activeModel, "Blue Heron answer", "stop", 4_090),
+            createAssistant(activeModel, "Blue Heron answer", "stop", 13_000),
           );
         }
         const response = createAssistantMessageEventStream();
@@ -505,7 +518,12 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
       );
       try {
         expect(session.autoCompactionEnabled).toBe(true);
-        await Promise.race([summaryStarted.promise, work]);
+        await Promise.race([
+          summaryStarted.promise,
+          work.then(() => {
+            throw new Error("Attempt finished before summarization: " + JSON.stringify(ends));
+          }),
+        ]);
         expect(session.isCompacting).toBe(true);
         const entriesBefore = structuredClone(sessionManager.getEntries());
         const messagesBefore = structuredClone(session.messages);
@@ -710,7 +728,8 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
       onIdleTimeout,
     );
     const onFallback = vi.fn();
-    const boundary = createChatGPTV2CompactionBoundary({
+    const boundary = createRequestBoundaryCompaction({
+      variant: "native-checkpoint",
       session,
       contextTokenBudget: 8_000,
       reserveTokens: 2_000,
@@ -718,7 +737,7 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
       timeoutMs: 1_000,
       assertActive: () => fixture.input.runAbortController.signal.throwIfAborted(),
       withTranscriptWrite: (write) => withSessionManagerWrite(manager, write),
-      onFallback,
+      onPrecheck: onFallback,
     });
     vi.useFakeTimers();
     try {

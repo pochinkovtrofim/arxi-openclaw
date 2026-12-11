@@ -4,6 +4,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { resolveStaleCronDeliveryError } from "./isolated-agent/delivery-dispatch-policy.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import type { CronEvent } from "./service.js";
@@ -101,6 +102,80 @@ it("disables a retained one-shot after success and does not replay it when re-en
   expect(f.deps.runSessionEvent).toHaveBeenCalledOnce();
 });
 
+it.each([120_000, 4 * 60 * 60_000])(
+  "measures automatic retry delivery from its deadline across restart (delay %s)",
+  async (delayMs) => {
+    let now = atMs;
+    const retryAt = atMs + 4 * 60 * 60_000;
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        rateLimitResetAt: retryAt,
+      })
+      .mockImplementation(async ({ job }) => {
+        const deliveryError = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt: now,
+        });
+        return { status: "ok", delivered: !deliveryError, deliveryError };
+      });
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+    const { job } = await f.run(isolatedJob({ deleteAfterRun: false }));
+    expect(f.cron.getJob(job.id)?.state.nextRunAtMs).toBe(retryAt);
+    now = retryAt + delayMs;
+    await f.restart();
+    now += 60_000;
+    await f.restart();
+    expect(run).toHaveBeenCalledOnce();
+    now += 60_001;
+    await f.tick(now);
+    expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
+    expect(f.history(job.id)[0]?.delivered).toBe(delayMs === 120_000);
+    expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+    await f.restart();
+    await f.tick(++now);
+    expect(run).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(["before pause", "while paused", "after deadline"] as const)(
+  "runs only the unconsumed retry after a manual success %s",
+  async (when) => {
+    let now = atMs;
+    const retry = now + 120_000;
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        rateLimitResetAt: retry,
+      })
+      .mockResolvedValue({ status: "ok" });
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+    const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+    expect(f.cron.getJob(job.id)?.state.nextRunAtMs).toBe(retry);
+    now += 1_000;
+    if (when === "before pause") {
+      await f.cron.run(job.id, "force");
+    }
+    const paused = await f.cron.update(job.id, { enabled: false });
+    expect(paused.state.nextRunAtMs).toBeUndefined();
+    await f.restart();
+    if (when !== "before pause") {
+      now = when === "after deadline" ? retry + 1 : now;
+      await f.cron.run(job.id, "force");
+    }
+    expect(f.cron.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+    const resumed = await f.cron.update(job.id, { enabled: true });
+    expect(resumed.state.nextRunAtMs).toBe(when === "after deadline" ? undefined : retry);
+    now = retry + 2;
+    await f.tick(now);
+    expect(run).toHaveBeenCalledTimes(when === "after deadline" ? 2 : 3);
+  },
+);
+
 it.each([
   ["default delivery failure", undefined, false, undefined, "failed"],
   ["best-effort delivery failure", true, false, undefined, "succeeded"],
@@ -146,10 +221,11 @@ it.each([
   },
 );
 
-// An owned job without the opt-out gets a repair turn instead of this notice
-// (service.failure-repair.test.ts).
-it.each([["legacy session", { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" }]] as const)(
-  "notifies the %s after refusing a main-session event without enqueuing a replay",
+it.each([
+  ["legacy session", { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" }],
+  ["owner session", { owner: { sessionKey: "agent:ops:telegram:direct:123:thread:123:456" } }],
+] as const)(
+  "records a refused main-session event for the %s without enqueuing a replay",
   async (_name, origin) => {
     await using f = await fixture({
       runSessionEvent: async () => ({
@@ -159,23 +235,20 @@ it.each([["legacy session", { sessionKey: "agent:ops:telegram:direct:123:thread:
       }),
     });
     const job = await f.cron.add(
-      mainJob({ ...origin, schedule: { kind: "at", at: new Date(1).toISOString() } }),
+      mainJob({
+        ...origin,
+        failureAlert: false,
+        schedule: { kind: "at", at: new Date(1).toISOString() },
+      }),
     );
     await f.cron.run(job.id, "force");
     expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
-    expect(f.deps.enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("auto-disabled"),
-      expect.objectContaining({
-        contextKey: `cron:${job.id}:auto-disabled`,
-        agentId: "ops",
-        sessionKey: "agent:ops:telegram:direct:123:thread:123:456",
-      }),
-    );
+    expect(f.deps.enqueueSessionEvent).not.toHaveBeenCalled();
     expect(f.cron.getJob(job.id)?.state).toMatchObject({
       lastRunStatus: "error",
       lastError: "session admission refused",
-      autoDisabled: { reason: "consecutive-failures", consecutiveErrors: 1 },
     });
+    expect(f.cron.getJob(job.id)?.state.autoDisabled).toBeUndefined();
     expect(f.history(job.id)).toMatchObject([{ status: "error", completionStatus: "failed" }]);
   },
 );
@@ -192,7 +265,10 @@ it.each([
         error: "session admission refused",
         executionStarted: false,
       }),
-      runIsolatedAgentJob: async () => ({ status: "error", error: "invalid automation configuration" }),
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: "invalid automation configuration",
+      }),
     });
     // Its owner reconciles the disabled row; a re-enable would rerun a past occurrence.
     // The same routable origin as the notified case above: only the opt-out differs.
@@ -208,9 +284,10 @@ it.each([
       enabled: false,
       state: {
         lastRunStatus: "error",
-        autoDisabled: { reason: "consecutive-failures", consecutiveErrors: 1 },
+        oneShotEnded: true,
       },
     });
+    expect(f.cron.getJob(quiet.id)?.state.autoDisabled).toBeUndefined();
     expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
     expect(f.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   },
@@ -267,13 +344,10 @@ it.each([false, true])(
     const stored = f.cron.getJob(job.id);
     expect(stored).toMatchObject({ enabled: !executionStarted, state: { consecutiveErrors: 1 } });
     if (executionStarted) {
-      expect(stored?.state.autoDisabled).toMatchObject({
-        reason: "consecutive-failures",
-        consecutiveErrors: 1,
-      });
+      expect(stored?.state.autoDisabled).toBeUndefined();
       expect(stored?.state.nextRunAtMs).toBeUndefined();
       expect(f.deps.enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('Automation "one-shot" was auto-disabled'),
+        expect.stringContaining('Automation "one-shot" failed'),
         expect.objectContaining({ contextKey: `cron:${job.id}:failure-alert` }),
       );
     } else {

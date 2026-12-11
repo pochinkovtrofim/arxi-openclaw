@@ -8,7 +8,6 @@ import type {
   SkillsLibraryReceipt,
   SkillsLibrarySaveParams,
 } from "../../../../packages/gateway-protocol/src/schema/skill-library.js";
-import { parseSkillsPromptCatalog } from "../../../../src/skills/loading/skill-prompt-catalog.js";
 import { closeWireServer } from "./paired-node-worker-wire-fixture.js";
 
 type ProviderItem = {
@@ -78,10 +77,13 @@ function contentText(value: unknown): string {
 }
 
 function catalogSkills(instructions: string, blocks: "all" | "newest" = "all"): CatalogSkill[] {
-  const matches = [...instructions.matchAll(/<available_skills>[\s\S]*?<\/available_skills>/gu)];
-  return (blocks === "newest" ? matches.slice(-1) : matches).flatMap((match) =>
-    parseSkillsPromptCatalog(match[0]).map(({ name }) => ({ name })),
-  );
+  const matches = [...instructions.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/gu)];
+  const catalog = (blocks === "newest" ? matches.slice(-1) : matches)
+    .map((match) => match[1])
+    .join("\n");
+  return [...catalog.matchAll(/^- ("(?:\\.|[^"\\])*")/gmu)].map((match) => ({
+    name: JSON.parse(match[1]!) as string,
+  }));
 }
 
 function catalogContext(text: string) {
@@ -324,23 +326,8 @@ export async function startSkillLibraryWireProvider() {
             catalogId ? { id: catalogId, args } : args,
           );
         };
-        const authorResult = (callId: string) => {
-          const returned = output(callId);
-          if (returned === undefined || !catalogId) {
-            return returned;
-          }
-          const envelope = JSON.parse(returned) as {
-            tool?: { id?: string };
-            result?: { content?: unknown };
-          };
-          const text = contentText(envelope.result?.content);
-          if (envelope.tool?.id !== catalogId || !text) {
-            throw new Error("Workshop dispatcher did not return the requested tool result");
-          }
-          return text;
-        };
         const createId = `${authorMarker}_create`;
-        const created = authorResult(createId);
+        const created = output(createId);
         if (created === undefined) {
           invoke(createId, {
             action: "create",
@@ -357,7 +344,7 @@ export async function startSkillLibraryWireProvider() {
           throw new Error(`Workshop did not return a publication receipt: ${created}`);
         }
         const readId = `${authorMarker}_read`;
-        const read = authorResult(readId);
+        const read = output(readId);
         if (read === undefined) {
           invoke(readId, { action: "read", target: "personal", skill_id: receipt.entry.skillId });
           return;
@@ -378,7 +365,7 @@ export async function startSkillLibraryWireProvider() {
           throw new Error(`Workshop read did not expose the authored revision: ${read}`);
         }
         const updateId = `${authorMarker}_update`;
-        const updated = authorResult(updateId);
+        const updated = output(updateId);
         if (updated === undefined) {
           // Consume the real read's revision and omit files; the Gateway must preserve supporting bytes.
           invoke(updateId, {
@@ -423,8 +410,8 @@ export async function startSkillLibraryWireProvider() {
       }
       const readId = `${marker}_read`;
       const execId = `${marker}_exec`;
-      const readResult = output(readId);
-      if (readResult === undefined) {
+      const readOutput = output(readId);
+      if (readOutput === undefined) {
         const dispatcher = body.tools?.find((tool) => tool.name === "dispatch_action");
         const args = { id: "skills_read", args: { name: skillName } };
         if (!dispatcher?.parameters || !Value.Check(dispatcher.parameters, args)) {
@@ -433,13 +420,8 @@ export async function startSkillLibraryWireProvider() {
         emitTool(readId, "dispatch_action", args);
         return;
       }
-      const envelope = JSON.parse(readResult) as {
-        tool?: { name?: string };
-        result?: { content?: unknown };
-      };
-      const readOutput = contentText(envelope.result?.content);
       const location = readOutput.match(/^Skill location: (.+)$/mu)?.[1];
-      if (envelope.tool?.name !== "skills_read" || !location) {
+      if (!location) {
         throw new Error("Skill reader did not return the requested instructions and location");
       }
       observation.readOutput = readOutput;

@@ -37,6 +37,10 @@ it.each([
       "node-sqlite.mjs",
       "throw new Error('early version fast path must not load node-sqlite.mjs');\n",
     );
+    await write(
+      "release-launcher-forward.mjs",
+      "throw new Error('early version fast path must not load release-launcher-forward.mjs');\n",
+    );
     const preloadPath = path.join(fixtureRoot, "guard-preload.mjs");
     await fs.writeFile(
       preloadPath,
@@ -212,4 +216,40 @@ it("falls through to full admission on --version when OPENCLAW_CONTAINER or inst
   );
   expect(guardResult.status).not.toBe(0);
   expect(guardResult.stderr).toContain("full admission loaded for install guard");
+});
+
+it("forwards --version to the release launcher when .openclaw-launcher marker is present", async () => {
+  const fixtureRoot = roots.make("openclaw-launcher-version-forward-");
+  const write = (name: string, value: string) => fs.writeFile(path.join(fixtureRoot, name), value);
+  await stageLauncherFixture(fixtureRoot);
+  await write("package.json", JSON.stringify({ name: "openclaw", version: "1.2.3-old" }));
+  const forwardedLauncher = path.join(fixtureRoot, "forwarded-launcher.mjs");
+  await fs.writeFile(forwardedLauncher, 'process.stdout.write("forwarded-release-version\\n");\n');
+  await write(".openclaw-launcher", `${forwardedLauncher}\n`);
+  const preloadPath = path.join(fixtureRoot, "supported-node.mjs");
+  await fs.writeFile(
+    preloadPath,
+    'Object.defineProperty(process.versions, "node", { value: "24.22.1" });\n',
+  );
+
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(preloadPath).href,
+      path.join(fixtureRoot, "openclaw.mjs"),
+      "--version",
+    ],
+    {
+      cwd: fixtureRoot,
+      env: {
+        ...process.env,
+        OPENCLAW_CONTAINER: undefined,
+        OPENCLAW_RELEASE_LAUNCHER_FORWARDED: undefined,
+      },
+      encoding: "utf8",
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toBe("forwarded-release-version\n");
 });

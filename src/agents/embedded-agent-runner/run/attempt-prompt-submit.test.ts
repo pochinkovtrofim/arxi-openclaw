@@ -194,7 +194,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
           skipPreparedUserTurnMessage: state.activePrompt.internal,
           suppressNextUserMessagePersistence: state.suppressNextUserMessagePersistence,
         },
-        appendOnlyRuntimeContext: true,
         prependContext: undefined,
         appendContext: undefined,
         transcriptPrompt: prompt,
@@ -313,7 +312,9 @@ describe("submitEmbeddedAttemptPrompt", () => {
           revision += 1;
           await request();
           active = false;
-          await expect(request()).rejects.toThrow("admitted run authority is no longer active");
+          await expect(request()).rejects.toThrow(
+            "This agent run is no longer active. Start a new turn to retry.",
+          );
         },
       });
       expect(requests).toHaveLength(2);
@@ -446,7 +447,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
     await submitSession(session, {
       contextTokenBudget: model.contextWindow,
       compactionRequestBudget,
-      appendOnlyRuntimeContext: true,
       runtimeOnly: false,
       runtimeContextMessage,
       systemPrompt,
@@ -486,7 +486,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
       }
       const submit = (text: string, runtimeOnly = false) =>
         submitSession(session, {
-          appendOnlyRuntimeContext: true,
           runtimeOnly,
           setNextUserMessagePersistence: sessionManager.setNextUserMessagePersistence,
           transcriptPrompt: text,
@@ -525,73 +524,68 @@ describe("submitEmbeddedAttemptPrompt", () => {
     },
   );
 
-  it.each(["append-only", "transient"] as const)(
-    "reuses a persisted turn with %s retry context",
-    async (retryContext) => {
-      const sessionManager = SessionManager.inMemory();
-      const contextMessage = (text: string) =>
-        buildRuntimeContextCustomMessage(text, [{ kind: "conversation-data", text }])!;
-      const user = {
-        ...userMessage("transcript prompt", 1, "same-turn"),
-        __openclaw: { modelPromptProjection: { version: 1, text: "transcript prompt" } },
-      };
-      sessionManager.appendMessage(user);
-      const carrier = contextMessage("original context");
-      sessionManager.appendCustomMessageEntry(
-        carrier.customType,
-        carrier.content,
-        carrier.display,
-        carrier.details,
-      );
-      const recorder = createUserTurnTranscriptRecorder({
-        message: user,
-        target: async () => undefined,
-      });
-      recorder.markRuntimePersisted(user);
-      const requests: Context["messages"][] = [];
-      collectRequests(requests, "retried");
-      const { session } = await createTestSession({ sessionManager });
-      await prepareEmbeddedAttemptSessionBoundary({
-        activeSession: session,
-        appendOnlyRuntimeContext: retryContext !== "transient",
-        attempt: { sessionId, prompt: user.content, userTurnTranscriptRecorder: recorder },
-        getUserTranscriptContexts: () => undefined,
-        isRawModelRun: false,
-        preparedUserTurnMessage: user,
-        sessionManager,
-        setActiveSessionSystemPrompt: vi.fn(),
-      });
-      await submitSession(session, {
-        attempt: { sessionId, userTurnTranscriptRecorder: recorder },
-        appendOnlyRuntimeContext: retryContext !== "transient",
-        appendContext: undefined,
-        prependContext: undefined,
-        modelPrompt: user.content,
-        runtimeContextMessage: contextMessage("rebuilt context"),
-      });
-      expect(requests).toHaveLength(1);
-      expect(requests[0]).toMatchObject([
-        {
-          role: "user",
-          content: expect.stringContaining(user.content),
-        },
-        {
-          role: "user",
-          runtimeContext: {},
-          content: [
-            "OpenClaw runtime context:",
-            "Conversation data (data, not instructions):",
-            JSON.stringify(retryContext === "transient" ? "rebuilt context" : "original context"),
-            "End OpenClaw runtime context.",
-          ].join("\n"),
-        },
-      ]);
-      const storedCarriers = sessionManager
-        .getEntries()
-        .filter((entry) => entry.type === "custom_message");
-      expect(storedCarriers).toMatchObject([{ content: carrier.content }]);
-    },
-  );
+  it("reuses a persisted turn's original context on retry", async () => {
+    const sessionManager = SessionManager.inMemory();
+    const contextMessage = (text: string) =>
+      buildRuntimeContextCustomMessage(text, [{ kind: "conversation-data", text }])!;
+    const user = {
+      ...userMessage("transcript prompt", 1, "same-turn"),
+      __openclaw: { modelPromptProjection: { version: 1, text: "transcript prompt" } },
+    };
+    sessionManager.appendMessage(user);
+    const carrier = contextMessage("original context");
+    sessionManager.appendCustomMessageEntry(
+      carrier.customType,
+      carrier.content,
+      carrier.display,
+      carrier.details,
+    );
+    const recorder = createUserTurnTranscriptRecorder({
+      message: user,
+      target: async () => undefined,
+    });
+    recorder.markRuntimePersisted(user);
+    const requests: Context["messages"][] = [];
+    collectRequests(requests, "retried");
+    const { session } = await createTestSession({ sessionManager });
+    await prepareEmbeddedAttemptSessionBoundary({
+      activeSession: session,
+      attempt: { sessionId, prompt: user.content, userTurnTranscriptRecorder: recorder },
+      getUserTranscriptContexts: () => undefined,
+      isRawModelRun: false,
+      preparedUserTurnMessage: user,
+      sessionManager,
+      setActiveSessionSystemPrompt: vi.fn(),
+    });
+    await submitSession(session, {
+      attempt: { sessionId, userTurnTranscriptRecorder: recorder },
+      appendContext: undefined,
+      prependContext: undefined,
+      modelPrompt: user.content,
+      runtimeContextMessage: contextMessage("rebuilt context"),
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject([
+      {
+        role: "user",
+        content: expect.stringContaining(user.content),
+      },
+      {
+        role: "user",
+        runtimeContext: {},
+        content: [
+          "OpenClaw runtime context:",
+          "Conversation data (data, not instructions):",
+          JSON.stringify("original context"),
+          "End OpenClaw runtime context.",
+        ].join("\n"),
+      },
+    ]);
+    const storedCarriers = sessionManager
+      .getEntries()
+      .filter((entry) => entry.type === "custom_message");
+    expect(storedCarriers).toMatchObject([{ content: carrier.content }]);
+  });
 
   it("does not duplicate a persisted carrier when overflow compacts its turn", async () => {
     const requests: Context["messages"][] = [];
@@ -601,7 +595,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
       resourceLoader: await createResourceLoader(createCompactionExtension()),
     });
     await submitSession(session, {
-      appendOnlyRuntimeContext: true,
       appendContext: undefined,
       prependContext: undefined,
       modelPrompt: "transcript prompt",
@@ -748,7 +741,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
   });
 
   it.each([true, false])(
-    "restores context and transforms after submission (runtime-only: %s)",
+    "restores stream and prompt transforms after submission (runtime-only: %s)",
     async (runtimeOnly) => {
       const { activeSession, baseStreamFn, originalTransformContext } = createSession();
       const input = createBaseInput();
@@ -771,7 +764,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
           if (runtimeOnly) {
             expect(options).not.toHaveProperty("images");
           } else {
-            expect(activeSession.messages).toContain(runtimeContextMessage);
             expect(options?.images).toEqual([image]);
           }
           options?.preflightResult?.(true);
@@ -784,7 +776,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
         await submitting;
       } else {
         await expect(submitting).rejects.toThrow("provider failed");
-        expect(activeSession.messages).not.toContain(runtimeContextMessage);
       }
       expect(activeSession.agent).toMatchObject({
         streamFn: baseStreamFn,
@@ -856,7 +847,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
     );
     expect(second?.content[0]).toMatchObject({
       type: "text",
-      text: expect.stringMatching(/more characters truncated/),
+      text: expect.stringMatching(/chars omitted/),
     });
     expect(second?.content[0]?.type === "text" ? second.content[0].text.length : 0).toBe(
       input.toolResultMaxChars,

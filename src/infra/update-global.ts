@@ -19,7 +19,6 @@ import {
 import { readPackageName, readPackageVersion } from "./package-json.js";
 import { realpathOrResolve } from "./path-existence.js";
 import { parseSemver } from "./runtime-guard.js";
-import { collectGitRuntimeErrors, type GitRuntimeIdentity } from "./update-git-runtime.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import {
   applyNonInteractivePackageManagerEnv,
@@ -75,7 +74,7 @@ type NpmLifecyclePolicyGate =
   | { policy: NpmLifecyclePolicy | null; error: null }
   | { policy: null; error: string };
 
-function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
+export function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
   const parsed = parseSemver(version);
   if (!parsed) {
     return null;
@@ -139,18 +138,21 @@ export function isMainPackageTarget(value: string | null): boolean {
 function isExplicitPackageInstallSpec(value: string): boolean {
   const trimmed = value.trim();
   return (
-    /\.(?:tgz|tar\.gz)$/iu.test(trimmed) ||
+    /\.(?:tgz|tar\.gz|tar)$/iu.test(trimmed) ||
     trimmed.includes("://") ||
     trimmed.includes("#") ||
     /^(?:file|github|git\+ssh|git\+https|git\+http|git\+file|npm):/i.test(trimmed)
   );
 }
 
-function resolveNpmInstallScriptsAllowFlag(
+export function npmInstallScriptsAllowArgs(
   spec: string,
   installCwd: string | null | undefined,
   policy: NpmLifecyclePolicy,
-): string {
+): string[] {
+  if (policy === "unflagged") {
+    return [];
+  }
   const normalized = spec.trim();
   const unaliased = stripPrimaryPackageAlias(normalized);
   let identity =
@@ -211,7 +213,7 @@ function resolveNpmInstallScriptsAllowFlag(
       "npm cannot allow lifecycle scripts for this install target; use a package URL or local path without commas",
     );
   }
-  return `--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`;
+  return [`--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`];
 }
 
 function resolveNpmAliasPackageName(spec: string): string | null {
@@ -252,36 +254,23 @@ export function resolveExpectedInstalledVersionFromSpec(
     return null;
   }
   const rawVersion = normalizedSpec.slice(normalizedPackageName.length + 1).trim();
+  if (isExplicitPackageInstallSpec(rawVersion)) {
+    return null;
+  }
   // npm-package-arg classifies registry specs as exact versions with the same
   // loose SemVer check. Everything else may resolve to a different version.
   return validSemver(rawVersion, true);
 }
 
 /**
- * Verifies packaged installs, or the exact checkout built by a Git update.
- * An explicit package spec alone never authorizes a source checkout.
+ * Verifies packaged installs; explicit package specs do not authorize source checkouts.
  */
 export async function collectInstalledGlobalPackageErrors(params: {
   packageRoot: string;
   expectedVersion?: string | null;
-  expectedGitCheckout?: GitRuntimeIdentity;
 }): Promise<string[]> {
   const errors: string[] = [];
-  if (params.expectedGitCheckout) {
-    const installedRoot = await fs.realpath(params.packageRoot).catch(() => null);
-    if (installedRoot !== params.expectedGitCheckout.root) {
-      errors.push(
-        `expected checkout ${params.expectedGitCheckout.root}, found ${installedRoot ?? "<missing>"}`,
-      );
-    } else {
-      errors.push(...(await collectGitRuntimeErrors(params.expectedGitCheckout)));
-      if (!(await pathExists(path.join(installedRoot, "openclaw.mjs")))) {
-        errors.push(`missing ${path.join(installedRoot, "openclaw.mjs")}`);
-      }
-    }
-  } else {
-    errors.push(...(await collectSourceCheckoutInstallErrors(params.packageRoot)));
-  }
+  errors.push(...(await collectSourceCheckoutInstallErrors(params.packageRoot)));
   const installedVersion = await readPackageVersion(params.packageRoot);
   const expectedComparable = normalizePackageVersionForComparison(params.expectedVersion);
   const installedComparable = normalizePackageVersionForComparison(installedVersion);
@@ -290,15 +279,13 @@ export async function collectInstalledGlobalPackageErrors(params: {
       `expected installed version ${expectedComparable}, found ${installedComparable ?? "<missing>"}`,
     );
   }
-  if (!params.expectedGitCheckout) {
-    errors.push(
-      ...(await collectInstalledPackageDistErrors({
-        packageRoot: params.packageRoot,
-        installedVersion,
-        expectedVersion: params.expectedVersion,
-      })),
-    );
-  }
+  errors.push(
+    ...(await collectInstalledPackageDistErrors({
+      packageRoot: params.packageRoot,
+      installedVersion,
+      expectedVersion: params.expectedVersion,
+    })),
+  );
   return errors;
 }
 
@@ -1142,9 +1129,7 @@ export function globalInstallArgs(
     resolved.command,
     "i",
     "-g",
-    ...(npmLifecyclePolicy !== "unflagged"
-      ? [resolveNpmInstallScriptsAllowFlag(spec, installCwd, npmLifecyclePolicy)]
-      : []),
+    ...npmInstallScriptsAllowArgs(spec, installCwd, npmLifecyclePolicy),
     ...(installPrefix ? ["--prefix", installPrefix] : []),
     spec,
     ...NPM_GLOBAL_INSTALL_QUIET_FLAGS,
@@ -1203,4 +1188,3 @@ export async function cleanupGlobalRenameDirs(params: {
   }
   return { removed };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

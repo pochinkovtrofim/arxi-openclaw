@@ -1,6 +1,7 @@
-import { type Command, Option } from "commander";
+import type { Command } from "commander";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "../../../node-sqlite.mjs";
 import { TRIAGE_EXTERNAL_AGENTS } from "../../commands/triage-handoff.js";
+import { isTruthyEnvValue } from "../../infra/env.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { formatErrorMessage as formatError, runCommandWithRuntime } from "../cli-utils.js";
 import { listExplicitOptionFlagsExcept } from "../command-options.js";
@@ -50,14 +51,8 @@ export function registerMaintenanceCommands(
       false,
     )
     .option("--non-interactive", "Run without prompts (safe migrations only)", false)
-    .addOption(
-      new Option(
-        "--state-upgrade-live-state-dir <path>",
-        "Internal state-upgrade publication destination",
-      ).hideHelp(),
-    )
     .option(
-      "--client-credentials",
+      "--client-credentials [source]",
       "Prepare local client credentials and runtime intent (requires --repair --non-interactive)",
       false,
     )
@@ -126,7 +121,16 @@ export function registerMaintenanceCommands(
         );
       }
       if (
-        opts.clientCredentials === true &&
+        typeof opts.clientCredentials === "string" &&
+        opts.clientCredentials !== "macos-identity"
+      ) {
+        return exitDoctorError(
+          "Unknown --client-credentials source; expected macos-identity.",
+          opts.json === true,
+        );
+      }
+      if (
+        opts.clientCredentials &&
         (!(opts.repair === true || opts.fix === true) || opts.nonInteractive !== true)
       ) {
         return exitDoctorError(
@@ -135,7 +139,7 @@ export function registerMaintenanceCommands(
         );
       }
       if (
-        opts.clientCredentials === true &&
+        opts.clientCredentials &&
         listExplicitOptionFlagsExcept(command, CLIENT_CREDENTIALS_ALLOWED_OPTION_NAMES).length > 0
       ) {
         return exitDoctorError(
@@ -158,7 +162,7 @@ export function registerMaintenanceCommands(
       const jsonImpliesLint =
         opts.json === true &&
         opts.lint !== true &&
-        opts.clientCredentials !== true &&
+        !opts.clientCredentials &&
         opts.postUpgrade !== true &&
         typeof opts.stateSqlite !== "string" &&
         typeof opts.sessionSqlite !== "string";
@@ -233,14 +237,26 @@ export function registerMaintenanceCommands(
               await import("../../commands/doctor/shared/model-replacement.js")
             ).parseDoctorModelReplacements(opts.replaceModel)
           : [];
-        if (opts.clientCredentials === true) {
-          const { prepareStartupClientCredentials } =
+        if (
+          (opts.fix || opts.repair) &&
+          isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+        ) {
+          const { waitForServiceRepairState } =
+            await import("../daemon-cli/service-start-maintenance.js");
+          await waitForServiceRepairState();
+        }
+        if (opts.clientCredentials) {
+          const { prepareStartupClientCredentials, prepareLegacyMacIdentityCredentials } =
             await import("../../commands/startup-client-credentials.js");
-          await prepareStartupClientCredentials({
-            env: process.env,
-            runtime: defaultRuntime,
-            prepareRuntimePins: true,
-          });
+          if (opts.clientCredentials === "macos-identity") {
+            await prepareLegacyMacIdentityCredentials(process.env, defaultRuntime);
+          } else {
+            await prepareStartupClientCredentials({
+              env: process.env,
+              runtime: defaultRuntime,
+              prepareRuntimePins: true,
+            });
+          }
           if (opts.json === true) {
             defaultRuntime.writeJson({ ok: true });
           }
@@ -266,9 +282,6 @@ export function registerMaintenanceCommands(
             {
               watchExitAfterComplete: hasCliProcessScope(),
               ...(modelReplacements.length ? { modelReplacements } : {}),
-              ...(typeof opts.stateUpgradeLiveStateDir === "string"
-                ? { stateUpgradeLiveStateDir: opts.stateUpgradeLiveStateDir }
-                : {}),
               workspaceSuggestions: opts.workspaceSuggestions,
               yes: Boolean(opts.yes),
               repair: Boolean(opts.repair) || Boolean(opts.fix),
@@ -385,7 +398,8 @@ export function registerMaintenanceCommands(
     .description("Reset local config/state (keeps the CLI installed)")
     .addHelpText("after", () => formatDocsHelp("/cli/reset"))
     .option("--scope <scope>", "config|config+creds+sessions|full (default: interactive prompt)")
-    .option("--yes", "Skip confirmation prompts", false)
+    .option("--yes", "Skip the ordinary reset confirmation", false)
+    .option("--allow-partial", "Accept a combined reset that skips newer databases", false)
     .option("--non-interactive", "Disable prompts (requires --scope + --yes)", false)
     .option("--dry-run", "Print actions without removing files", false)
     .action(async (opts) => {

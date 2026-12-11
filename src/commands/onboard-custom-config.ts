@@ -6,7 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "../agents/context-window-guard.js";
 import { DEFAULT_PROVIDER, resolveDefaultModelMaxTokens } from "../agents/defaults.js";
-import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-ref-shared.js";
+import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import { buildModelAliasIndex, modelKey, type ModelRef } from "../agents/model-selection.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { ModelApi } from "../config/types.models.js";
@@ -384,13 +384,20 @@ function assertValidCustomProviderId(providerId: string | undefined): void {
   }
 }
 
+function normalizeCustomSetupBaseUrl(baseUrl: string): string {
+  // Keep the query and fragment byte-for-byte: slashes there are data, not path separators.
+  const suffix = baseUrl.search(/[?#]/);
+  const pathEnd = suffix < 0 ? baseUrl.length : suffix;
+  return baseUrl.slice(0, pathEnd).replace(/\/+$/, "") + baseUrl.slice(pathEnd);
+}
+
 export function resolveCustomProviderId(params: {
   config: OpenClawConfig;
   baseUrl: string;
   providerId?: string;
 }): { providerId: string; providerIdRenamedFrom?: string } {
   const providers = params.config.models?.providers ?? {};
-  const baseUrl = params.baseUrl.trim();
+  const baseUrl = normalizeCustomSetupBaseUrl(params.baseUrl.trim());
   const explicitProviderId = params.providerId?.trim();
   assertValidCustomProviderId(explicitProviderId);
   const requestedId =
@@ -400,7 +407,7 @@ export function resolveCustomProviderId(params: {
   // the existing provider id across deployment-path and /openai/v1 variants.
   if (
     !existing?.baseUrl ||
-    existing.baseUrl === baseUrl ||
+    normalizeCustomSetupBaseUrl(existing.baseUrl) === baseUrl ||
     (isAzureUrl(baseUrl) && hasSameHost(existing.baseUrl, baseUrl))
   ) {
     return { providerId: requestedId };
@@ -570,7 +577,7 @@ export function parseNonInteractiveCustomApiFlags(params: ParseNonInteractiveCus
 
 /** Applies custom provider config and optionally makes its model the primary model. */
 export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
-  const baseUrl = normalizeOptionalString(params.baseUrl) ?? "";
+  const baseUrl = normalizeCustomSetupBaseUrl(normalizeOptionalString(params.baseUrl) ?? "");
   if (!isHttpUrl(baseUrl)) {
     throw new CustomApiError(
       "invalid_base_url",

@@ -53,6 +53,12 @@ import {
   inspectActionsArtifactZipWithPolicy,
   sha256Digest,
 } from "./lib/actions-artifact-archive.mjs";
+import { artifactProducerSlots } from "./lib/full-release-publication-artifacts.mjs";
+import { INITIAL_NPM_PREPARATION_JOB } from "./lib/full-release-publication-inputs.mjs";
+import {
+  dispatchReceiptRecovery,
+  parseReceiptRecoveryArgs,
+} from "./lib/full-release-recovery-dispatch.mjs";
 import { execPlainGh, plainGhAuthenticatedEnv, resolvePlainGhBin } from "./lib/plain-gh.mjs";
 import {
   RELEASE_PRIORITY_VARIABLE,
@@ -91,7 +97,7 @@ const DEFAULT_CHILD_MAX_ATTEMPTS = 2;
 const PLAN_ARTIFACT_PROPAGATION_MS = 2 * 60_000;
 const PLAN_FILENAME = "full-release-execution-plan.json";
 const USAGE =
-  "usage: pnpm frv <status|watch|cancel|continue|rerun|verify> --run <id> [--failed [--wait-for-seal] | --job <child>:<name> [--no-follow] | --child <key|run-id> [--max-attempts <n>]] | pnpm frv logs --job <job-id> [--grep <text>] | pnpm frv prioritize --restore <record>";
+  "usage: pnpm frv <status|watch|cancel|continue|rerun|verify|recover> --run <id> [--failed [--wait-for-seal] | --job <child>:<name> [--no-follow] | --child <key|run-id> [--max-attempts <n>]] | pnpm frv logs --job <job-id> [--grep <text>] | pnpm frv prioritize --restore <record> | pnpm frv recover --run <original> --workflow-sha <P> [--request-file <path> [--policy-sha <Q> --policy-admission-run <id>] | --prepare-policy-admission --policy-sha <Q>] | pnpm frv recover --reconcile-request <path>";
 const PACIFIC_TIME_FORMAT = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Los_Angeles",
   year: "numeric",
@@ -150,9 +156,7 @@ function remainingOperationTime(deadline, label = "FRV operation") {
 function parseArgs(argv) {
   const command = argv[0];
   if (command === "recover") {
-    throw new Error(
-      "recover is retired; receipt-backed recovery is no longer supported. Run fresh qualification with pnpm ci:full-release for the same immutable candidate.",
-    );
+    return parseReceiptRecoveryArgs(argv.slice(1));
   }
   const options = {
     command,
@@ -677,7 +681,7 @@ async function legacyNpmRecoveryProducers(
   };
 }
 
-function artifactRecoveryJobs(workflow) {
+function artifactRecoveryJobs(workflow, inputs, attemptJobs) {
   let source;
   try {
     source = parseYaml(workflow);
@@ -689,7 +693,7 @@ function artifactRecoveryJobs(workflow) {
     return [];
   }
   const producers = [];
-  for (const job of Object.values(jobs)) {
+  for (const job of artifactProducerSlots(source, inputs, attemptJobs)) {
     if (!job || typeof job !== "object" || Array.isArray(job)) {
       continue;
     }
@@ -763,7 +767,11 @@ async function artifactRecoveryProducers(
   }
   const producers = [];
   let pending = false;
-  for (const { jobName, stage, allowsReuse } of artifactRecoveryJobs(workflow)) {
+  for (const { jobName, stage, allowsReuse } of artifactRecoveryJobs(
+    workflow,
+    plan.qualificationInputs,
+    parentJobs.filter((job) => Number(job.run_attempt) === plan.parentRunAttempt),
+  )) {
     const matches = parentJobs.filter(
       (job) => job.name === jobName && Number(job.run_attempt) === plan.parentRunAttempt,
     );
@@ -1385,7 +1393,9 @@ async function inspectQualificationStatus(plan, runId, client) {
           operationDeadline,
         );
         evidence = (await client.verifySeal(runId, plan, operationDeadline, attempts))
-          ? "accepted"
+          ? plan.rerunGroup === "build-only"
+            ? "prepared-validation-skipped"
+            : "accepted"
           : "needs-refresh";
       } catch {
         evidence = "unavailable";
@@ -1395,18 +1405,20 @@ async function inspectQualificationStatus(plan, runId, client) {
   }
   const qualification = {
     state:
-      evidence === "accepted"
-        ? "passed"
-        : evidence === "unavailable"
-          ? "observation-unavailable"
-          : decision && !["qualifying", "passed"].includes(decision.state)
-            ? "blocked"
-            : parent.status === "completed" ||
-                status.failed.length ||
-                status.missing.length ||
-                blockers.length
+      evidence === "prepared-validation-skipped"
+        ? "prepared-not-validated"
+        : evidence === "accepted"
+          ? "passed"
+          : evidence === "unavailable"
+            ? "observation-unavailable"
+            : decision && !["qualifying", "passed"].includes(decision.state)
               ? "blocked"
-              : "running",
+              : parent.status === "completed" ||
+                  status.failed.length ||
+                  status.missing.length ||
+                  blockers.length
+                ? "blocked"
+                : "running",
     evidence,
   };
   let candidate = releaseCandidateIdentity(plan);
@@ -1418,7 +1430,7 @@ async function inspectQualificationStatus(plan, runId, client) {
   const nextCommand = `pnpm frv ${
     status.active.length || parent.status !== "completed"
       ? "watch"
-      : qualification.state === "blocked"
+      : qualification.state === "blocked" && plan.rerunGroup !== "build-only"
         ? "continue --failed --dry-run"
         : "verify"
   } --run ${runId}`;
@@ -1478,7 +1490,7 @@ export function createClient(repository, dependencies = {}) {
       process.execPath,
       [
         "scripts/release-ci-summary.mjs",
-        "--validate-run",
+        plan.rerunGroup === "build-only" ? "--verify-build-only" : "--validate-run",
         runId,
         "--repo",
         repository,
@@ -2599,8 +2611,16 @@ export async function loadPlan(options, loadExecutionPlan = downloadExecutionPla
   if (plan.attemptEvidenceVersion === undefined) {
     throw new Error("run predates attempt-aware immutable plans; run a fresh all-group FRV");
   }
-  if (plan.rerunGroup !== "all") {
-    throw new Error("FRV continuation requires an all-group root");
+  if (
+    plan.rerunGroup !== "all" &&
+    !(
+      plan.rerunGroup === "build-only" &&
+      ["status", "watch", "verify", "cancel"].includes(options.command)
+    )
+  ) {
+    throw new Error(
+      "FRV continuation requires an all-group root; build-only permits status, watch, verify and cancel only",
+    );
   }
   return plan;
 }
@@ -3471,6 +3491,7 @@ const DISPATCHED_CHILD_PATTERN =
   /Dispatched ([\w.-]+\.ya?ml): https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)/gu;
 const ARTIFACT_DISPATCH_JOBS = [
   ["Prepare release npm artifacts", "artifact:npm"],
+  [INITIAL_NPM_PREPARATION_JOB, "artifact:npm"],
   ["Prepare release Docker artifacts", "artifact:docker"],
   ["Acquire full release candidate", "artifact:candidate"],
   ["Prepare exact plugin npm artifacts", "artifact:plugin-npm"],
@@ -4011,7 +4032,9 @@ function print(value, json) {
     );
     console.log(`candidate: ${value.candidate.sha}; tip: ${value.candidate.state}`);
     if (value.decision) {
-      console.log(formatReleaseStateOutcome(value.decision));
+      console.log(
+        formatReleaseStateOutcome(value.decision, { observedDrainStatus: value.drain.status }),
+      );
     }
     for (const error of value.observationErrors) {
       console.log(`observation: ${error}`);
@@ -4091,6 +4114,50 @@ async function main() {
     console.log(USAGE);
     return;
   }
+  if (options.command === "recover") {
+    const client = createReleaseEvidenceClient(options.repository);
+    const result = await dispatchReceiptRecovery(options, {
+      ...client,
+      async listRecoveryRuns() {
+        const inventory = await ghJson(
+          options.repository,
+          "actions/workflows/full-release-receipt-recovery.yml/runs?event=workflow_dispatch&branch=main&per_page=100",
+        );
+        if (!Array.isArray(inventory.workflow_runs)) {
+          throw new Error("Invalid recovery run inventory");
+        }
+        return inventory.workflow_runs;
+      },
+      async postRecovery(wire) {
+        const directory = mkdtempSync(join(dirname(options.requestFile), ".frv-recovery-"));
+        const path = join(directory, "dispatch.json");
+        try {
+          writeFileSync(path, wire, { flag: "wx", mode: 0o600 });
+          await execGh([
+            "api",
+            "--method",
+            "POST",
+            "repos/" +
+              options.repository +
+              "/actions/workflows/full-release-receipt-recovery.yml/dispatches",
+            "--input",
+            path,
+          ]);
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      },
+    });
+    print(result, options.json || options.preparePolicyAdmission);
+    if (!options.json && !options.preparePolicyAdmission) {
+      const runSummary = `recovery run: ${result.runId ?? "unconfirmed"}; status: ${result.status ?? "unknown"}; conclusion: ${result.conclusion ?? "unknown"}`;
+      console.log(result.guidance ?? runSummary);
+      if (!result.complete) {
+        console.log("next: " + result.nextCommand);
+      }
+    }
+    return;
+  }
   if (options.publicationRunId) {
     const value = await inspectPublicationStatus(options);
     print(value, options.json);
@@ -4129,9 +4196,28 @@ async function main() {
   }
   const client = createClient(options.repository);
   if (options.command === "logs") {
-    const log = stripVTControlCharacters(
-      await client.getJobLog(positiveInteger(options.job, "--job")),
-    );
+    const jobId = positiveInteger(options.job, "--job");
+    let log;
+    try {
+      log = stripVTControlCharacters(await client.getJobLog(jobId));
+    } catch (error) {
+      if (!/\b(?:HTTP|returned status) 404\b/iu.test(String(error?.stderr ?? ""))) {
+        throw error;
+      }
+      // The archive can be missing while the job runs. A 404 alone cannot distinguish this
+      // from a missing job or expired logs, so only offer a retry for a confirmed active job.
+      const job = await ghJson(options.repository, `actions/jobs/${jobId}`, {}, true);
+      if (
+        job.id !== jobId ||
+        !["queued", "waiting", "pending", "requested", "in_progress"].includes(job.status)
+      ) {
+        throw error;
+      }
+      throw new Error(
+        `Job ${jobId} ${JSON.stringify(job.name)} is ${job.status}. Retry the log request after the job completes.`,
+        { cause: error },
+      );
+    }
     const output = options.grep
       ? log
           .split("\n")
