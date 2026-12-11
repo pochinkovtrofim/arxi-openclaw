@@ -9,6 +9,7 @@ import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/
 import type { AgentMessage } from "../../types.js";
 import { createToolCallOccurrenceQueue } from "../session/tool-result-pairing.js";
 import { copyString } from "../utils/truncate.js";
+import { MAX_PINNED_INITIAL_BRIEF_CHARS, PINNED_INITIAL_BRIEF_HEADING } from "./compaction-details.js";
 import {
   ELISION_MARKER_RESERVE_CHARS,
   ENTRY_SEPARATOR,
@@ -307,6 +308,46 @@ export function removeGeneratedCompactionSection(
   return sectionIndex < 0
     ? summary
     : `${summary.slice(0, sectionIndex)}\n\n${summary.slice(sectionIndex + delimitedSection.length)}`;
+}
+
+const PINNED_BRIEF_TRUNCATED_MARKER = "\n[... initial brief truncated ...]\n";
+
+/** Bounds an initial task brief for verbatim retention across repeated compactions. */
+export function formatPinnedInitialBriefText(rawBrief: string): string {
+  const source = rawBrief.trim();
+  if (source.length <= MAX_PINNED_INITIAL_BRIEF_CHARS) {
+    return source;
+  }
+  const contentBudget = MAX_PINNED_INITIAL_BRIEF_CHARS - PINNED_BRIEF_TRUNCATED_MARKER.length;
+  const headBudget = Math.floor(contentBudget / 2);
+  const tailBudget = contentBudget - headBudget;
+  return `${truncateUtf16Safe(source, headBudget)}${PINNED_BRIEF_TRUNCATED_MARKER}${sliceUtf16Safe(source, -tailBudget)}`;
+}
+
+export function formatPinnedInitialBriefSection(brief: string): string {
+  return `${PINNED_INITIAL_BRIEF_HEADING}\n${JSON.stringify(brief)}`;
+}
+
+/** Strips any previously generated pinned initial-brief section without duplicating or leaving trailing blanks. */
+export function stripPinnedInitialBriefSection(
+  summary: string | undefined,
+  brief: string | undefined,
+): string | undefined {
+  if (!summary || !brief) {
+    return summary;
+  }
+  const block = formatPinnedInitialBriefSection(brief);
+  if (summary === block) {
+    return "";
+  }
+  if (summary.startsWith(`${block}\n\n`)) {
+    return summary.slice(block.length + 2);
+  }
+  const suffix = `\n\n${block}`;
+  if (summary.endsWith(suffix)) {
+    return summary.slice(0, -suffix.length);
+  }
+  return removeGeneratedCompactionSection(summary, block);
 }
 
 /** Authoritative request owners clear stale model-written asks without rewriting other sections. */

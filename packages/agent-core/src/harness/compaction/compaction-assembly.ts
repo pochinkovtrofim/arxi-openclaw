@@ -21,7 +21,9 @@ import {
   extractCompactionMessageText,
   formatCompactionUserLabel,
   formatFileOperations,
+  formatPinnedInitialBriefSection,
   removeGeneratedCompactionSection,
+  stripPinnedInitialBriefSection,
 } from "./utils.js";
 
 const TURN_CONTEXT_PREFIX = "\n\n---\n\n**Turn Context (split turn):**\n\n";
@@ -151,9 +153,14 @@ function previousSummaryWithoutFileOperations(
   const previousFileOperations = previousSummaryDetails
     ? formatFileOperations(previousSummaryDetails.readFiles, previousSummaryDetails.modifiedFiles)
     : "";
-  return previousFileOperations && reconciledSummary?.endsWith(previousFileOperations)
-    ? reconciledSummary.slice(0, -previousFileOperations.length)
-    : reconciledSummary;
+  const withoutFiles =
+    previousFileOperations && reconciledSummary?.endsWith(previousFileOperations)
+      ? reconciledSummary.slice(0, -previousFileOperations.length)
+      : reconciledSummary;
+  return stripPinnedInitialBriefSection(
+    withoutFiles,
+    previousSummaryDetails?.pinnedInitialBrief ?? preparation.pinnedInitialBrief,
+  );
 }
 
 function finalizeCompaction(
@@ -166,6 +173,10 @@ function finalizeCompaction(
   const fileOperations = formatFileOperations(readFiles, modifiedFiles);
   // Required prefix content survives fitting; only the history and split-turn context shrink.
   const requiredPrefix = `${requiredContext}${
+    preparation.pinnedInitialBrief
+      ? `${formatPinnedInitialBriefSection(preparation.pinnedInitialBrief)}\n\n`
+      : ""
+  }${
     preparation.latestUnresolvedUserRequest
       ? `## Latest unresolved user request\n${JSON.stringify(preparation.latestUnresolvedUserRequest)}\n\n`
       : ""
@@ -218,6 +229,9 @@ function finalizeCompaction(
       modifiedFiles,
       ...(preparation.latestUnresolvedUserRequest
         ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
+        : {}),
+      ...(preparation.pinnedInitialBrief
+        ? { pinnedInitialBrief: preparation.pinnedInitialBrief }
         : {}),
     },
   });

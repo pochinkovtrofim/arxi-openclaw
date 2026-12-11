@@ -579,7 +579,7 @@ it.each(["active", "empty-tools", "no-tools", "model-change"])(
       if (maxSummaryChars === 20000) {
         expect(native.plan.requestBudget?.fixedTokens).toBe(variant === "active" ? 7992 : 32);
       } else {
-        expect(native.plan.summaryReplayTokenBudget).toBe(variant === "active" ? 5784 : 12417);
+        expect(native.plan.summaryReplayTokenBudget).toBe(variant === "active" ? 5723 : 12356);
       }
     }
   },

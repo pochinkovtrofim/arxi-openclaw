@@ -226,7 +226,7 @@ function prepareAgentCompactionSource<
       options.settings,
       // Unrecorded queued input belongs to the prompt owner, not older history.
       pendingUserIdempotencyKey && pendingEntryIndex < 0 ? undefined : options.requestState,
-      requestBudget || requestBoundaryEntryId
+      requestBudget || requestBoundaryEntryId || options.pinFirstUserTurn
         ? {
             ...(requestBoundaryEntryId
               ? {
@@ -237,6 +237,7 @@ function prepareAgentCompactionSource<
                 }
               : {}),
             ...(retention ? { budget: retention } : {}),
+            ...(options.pinFirstUserTurn ? { pinFirstUserTurn: true } : {}),
           }
         : undefined,
       requestBudget,

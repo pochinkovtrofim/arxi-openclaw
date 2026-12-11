@@ -139,6 +139,8 @@ export interface CompactionPreparation {
   requestSelection?: { state: "unresolved"; request: string } | { state: "none" };
   /** Bounded unresolved request projected for existing extension consumers. */
   latestUnresolvedUserRequest?: string;
+  /** Original initial task brief preserved verbatim across repeated subagent compactions. */
+  pinnedInitialBrief?: string;
   tokensBefore: number;
   /** Previous compaction summary used for iterative updates. */
   previousSummary?: string;

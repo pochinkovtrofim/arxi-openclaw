@@ -139,7 +139,7 @@ export function registerNativeCompactionPolicyTests(params: {
         });
         expect.soft(plan).toMatchObject({
           status: "prepared",
-          plan: { preparation: { firstKeptEntryId: ids[6], summaryTokenBudget: 618 } },
+          plan: { preparation: { firstKeptEntryId: ids[6], summaryTokenBudget: 557 } },
         });
         expect(result, JSON.stringify(result)).toMatchObject({
           ok: true,

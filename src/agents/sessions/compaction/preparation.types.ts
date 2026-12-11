@@ -23,6 +23,8 @@ export type CompactionRequestConstraints = Readonly<{
   pendingUserEntryId?: string;
   /** The pending request cannot run until this compaction commits, such as a required preflight. */
   requestRequiresCompaction?: true;
+  /** Pin the first user turn's brief verbatim across repeated compactions (e.g. subagents). */
+  pinFirstUserTurn?: boolean;
 }>;
 
 // "deterministic" makes no model call: the host commits compactWithoutSummary after a failed summary.

@@ -17,6 +17,7 @@ import {
   extractCompactionMessageText,
   formatCompactionUserLabel,
   formatFileOperations,
+  stripPinnedInitialBriefSection,
 } from "../../../packages/agent-core/src/harness/compaction/utils.js";
 import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
 import {
@@ -300,7 +301,10 @@ export function prepareCompactionPlan(
     }
   }
   hasRealConversation ||= real(summarized(context(entries)));
-  const previousSummary = normalizeLegacySplitTurnSummary(preparation.previousSummary?.trim());
+  const previousSummary = stripPinnedInitialBriefSection(
+    normalizeLegacySplitTurnSummary(preparation.previousSummary?.trim()),
+    preparation.pinnedInitialBrief,
+  );
   const oracle = [...history, ...prefix];
   const readMessage = (fact: PreparedCompactionMessageFact) => {
     const message = readPreparedCompactionMessage(fact.source, source.readEntry);

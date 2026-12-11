@@ -28,6 +28,7 @@ import {
   sanitizeGoogleGeminiReplayHistoryAsync,
 } from "../../plugins/provider-replay-helpers.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { setCompactionSafeguardRuntime } from "../agent-hooks/compaction-safeguard-runtime.js";
 import { executeCompactionSafeguard } from "../agent-hooks/compaction-safeguard.js";
@@ -130,6 +131,7 @@ export async function prepareEmbeddedCompactionSession(
     requestFromEntryId: accounting?.requestFromEntryId,
     pendingUserEntryId: accounting?.pendingUserEntryId,
     requestRequiresCompaction: accounting?.requestRequiresCompaction,
+    ...(isSubagentSessionKey(params.sessionKey) ? { pinFirstUserTurn: true } : {}),
     contextWindow: manualPreparation ? runtime.contextTokenBudget : model.contextWindow,
     systemPrompt: systemPromptText.trim(),
     tools: runtime.effectiveTools.map(projectAgentToolDefinition),

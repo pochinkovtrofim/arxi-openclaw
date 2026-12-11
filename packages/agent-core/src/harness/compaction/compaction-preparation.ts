@@ -47,6 +47,7 @@ import {
   extractCompactionMessageText,
   extractFileOpsFromMessages,
   findLatestCompactionUserMessage,
+  formatPinnedInitialBriefText,
   mergeSummaryFileOperations,
 } from "./utils.js";
 
@@ -61,6 +62,14 @@ function extractLatestUserRequest(messages: AgentMessage[]): string | undefined 
   const contentBudget = MAX_LATEST_USER_REQUEST_CHARS - LATEST_USER_REQUEST_TRUNCATED_MARKER.length;
   const headBudget = Math.floor(contentBudget / 2);
   return `${truncateUtf16Safe(source, headBudget)}${LATEST_USER_REQUEST_TRUNCATED_MARKER}${sliceUtf16Safe(source, -(contentBudget - headBudget))}`;
+}
+
+function extractPinnedInitialBrief(message: AgentMessage | undefined): string | undefined {
+  if (message?.role !== "user") {
+    return undefined;
+  }
+  const text = extractCompactionMessageText(message).trim();
+  return text ? formatPinnedInitialBriefText(text) : undefined;
 }
 
 export function calculateContextTokens(usage: HistoryUsage): number {
@@ -181,7 +190,12 @@ export type CompactionMessageProjection = (entry: SessionTreeEntry, message: Age
 type PreparationEntry = Pick<SessionContextEntryFact, "id" | "type" | "firstKeptEntryId"> & {
   fromHook?: boolean;
 };
-export type PreparationConstraints = Parameters<typeof findCutPointFromFacts>[4];
+export type PreparationConstraints =
+  | (NonNullable<Parameters<typeof findCutPointFromFacts>[4]> & {
+      /** Pin the first user turn's brief verbatim across repeated compactions (e.g. subagents). */
+      pinFirstUserTurn?: boolean;
+    })
+  | undefined;
 type Preparation<M> = Omit<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages"> & {
   /** Position in the supplied path, including any reset prefix; not the source locator. */
   firstKeptEntryIndex: number;
@@ -203,6 +217,7 @@ type PreparationSource<T, M> = {
     keepTokens: number,
   ) => ReturnType<typeof findCutPoint>;
   files: (messages: M[], fileOps: FileOperations) => void;
+  initialBrief: (entry: T) => string | undefined;
   observe?: (entry: T, message: M) => void;
 };
 
@@ -231,6 +246,7 @@ export function prepareCompactionEntries(
     cut: (entries, start, end, keepTokens) =>
       findCutPoint(entries, start, end, keepTokens, constraints),
     files: extractFileOpsFromMessages,
+    initialBrief: (entry) => extractPinnedInitialBrief(getMessageFromEntryForCompaction(entry)),
     observe: onMessageProjection,
   });
   if (!result.ok || !result.value) {
@@ -246,6 +262,7 @@ type CompactionPreparationMessageFact = {
   tokens: number;
   usage: CompactionContextUsageFact;
   latestUserRequest?: string;
+  pinnedUserText?: string;
   fileOps: FileOperationMessageFact;
 };
 export type CompactionPreparationEntryFact = SessionContextEntryFact &
@@ -273,12 +290,14 @@ export function collectCompactionPreparationEntryFact(
   });
   const collect = (value: AgentMessage): CompactionPreparationMessageFact => {
     const request = extractLatestUserRequest([value]);
+    const pinnedUserText = extractPinnedInitialBrief(value);
     return {
       sourceIndex,
       role: value.role,
       tokens: estimateTokens(value),
       usage: collectCompactionContextUsageFact(value),
       latestUserRequest: request ? copyString(request) : undefined,
+      pinnedUserText: pinnedUserText ? copyString(pinnedUserText) : undefined,
       fileOps: collectFileOperationMessageFact(value),
     };
   };
@@ -347,6 +366,7 @@ export function prepareCompactionEntryFacts<T extends CompactionPreparationEntry
         messages.map((message) => message.fileOps),
         fileOps,
       ),
+    initialBrief: (entry) => entry.message?.pinnedUserText,
   });
   if (!result.ok) {
     return result;
@@ -389,6 +409,7 @@ function prepareCompactionSource<
   let previousSummary: string | undefined;
   let previousSummaryDetails: CompactionDetails | undefined;
   let previousLatestUnresolvedUserRequest: string | undefined;
+  let previousPinnedInitialBrief: string | undefined;
   let effectiveEntries = pathEntries;
   let resetPreludeMessages: M[] = [];
   let boundaryStart = 0;
@@ -399,6 +420,7 @@ function prepareCompactionSource<
       previousSummary = previous.summary;
       const details = previous.details;
       previousLatestUnresolvedUserRequest = details?.latestUnresolvedUserRequest;
+      previousPinnedInitialBrief = details?.pinnedInitialBrief;
       if (!prevBoundary.fromHook) {
         previousSummaryDetails = details;
       }
@@ -557,16 +579,35 @@ function prepareCompactionSource<
     [...messagesToSummarize, ...(cutPoint.isSplitTurn ? turnPrefixMessages : [])],
     fileOps,
   );
+  const globalFirstKeptIndex =
+    cutPoint.firstKeptEntryIndex + (effectiveEntries === pathEntries ? 0 : prevBoundaryIndex + 1);
+  let pinnedInitialBrief: string | undefined;
+  if (constraints?.pinFirstUserTurn) {
+    if (previousPinnedInitialBrief) {
+      pinnedInitialBrief = previousPinnedInitialBrief;
+    } else {
+      const lastResetIndex = pathEntries.findLastIndex((entry) => entry.type === "reset");
+      const scanStart = lastResetIndex >= 0 ? lastResetIndex + 1 : 0;
+      for (let i = scanStart; i < globalFirstKeptIndex; i++) {
+        const entry = pathEntries[i];
+        const brief = entry ? source.initialBrief(entry) : undefined;
+        if (brief) {
+          pinnedInitialBrief = brief;
+          break;
+        }
+      }
+    }
+  }
 
   return ok({
     firstKeptEntryId,
-    firstKeptEntryIndex:
-      cutPoint.firstKeptEntryIndex + (effectiveEntries === pathEntries ? 0 : prevBoundaryIndex + 1),
+    firstKeptEntryIndex: globalFirstKeptIndex,
     messagesToSummarize,
     turnPrefixMessages,
     isSplitTurn: cutPoint.isSplitTurn,
     ...(requestSelection ? { requestSelection } : {}),
     ...(selectedRequest ? { latestUnresolvedUserRequest: selectedRequest } : {}),
+    ...(pinnedInitialBrief ? { pinnedInitialBrief } : {}),
     tokensBefore,
     previousSummary,
     previousSummaryDetails,

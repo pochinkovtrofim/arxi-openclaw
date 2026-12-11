@@ -295,6 +295,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     requestFromEntryId?: string;
     pendingUserEntryId?: string;
     requestRequiresCompaction?: true;
+    pinFirstUserTurn?: boolean;
     onSummaryReady?: () => void;
     warmSummary?: WarmCompactionSummary;
   }): Promise<CompactionWorkOutcome> {

@@ -10,6 +10,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
 import {
   consumeCompactionSafeguardCancellation,
@@ -548,6 +549,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                     requestFromEntryId: accountingRecorder?.requestFromEntryId,
                     pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                     requestRequiresCompaction: accountingRecorder?.requestRequiresCompaction,
+                    ...(isSubagentSessionKey(params.sessionKey) ? { pinFirstUserTurn: true } : {}),
                     minimumTail: accountingRecorder?.manualPreparation,
                     onSummaryReady: () => {
                       summaryReady = true;

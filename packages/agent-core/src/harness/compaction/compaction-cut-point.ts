@@ -156,6 +156,8 @@ export interface CompactionRetentionConstraints {
     reserveTokens: number;
     estimateTokens: (message: AgentMessage) => number;
   };
+  /** Pin the first user turn's brief verbatim across repeated compactions (e.g. subagents). */
+  pinFirstUserTurn?: boolean;
 }
 
 /** Cut policy never needs the content/data of a persisted entry. */

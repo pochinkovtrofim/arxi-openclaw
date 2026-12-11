@@ -6,7 +6,11 @@ import {
   MAX_COMPACTION_SUMMARY_CHARS,
   SUMMARY_TRUNCATED_MARKER,
 } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
-import { clearCompactionPendingAskSection } from "../../../packages/agent-core/src/harness/compaction/utils.js";
+import {
+  clearCompactionPendingAskSection,
+  formatPinnedInitialBriefSection,
+  stripPinnedInitialBriefSection,
+} from "../../../packages/agent-core/src/harness/compaction/utils.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -178,13 +182,26 @@ export async function executeCompactionSafeguard(
   } = event;
   const maxSummaryChars = preparation.settings.maxSummaryChars ?? MAX_COMPACTION_SUMMARY_CHARS;
   const splitTurnContextChars = Math.floor(maxSummaryChars / 2);
+  const pinnedInitialBrief = preparation.pinnedInitialBrief;
+  const pinnedInitialBriefSection = pinnedInitialBrief
+    ? `\n\n${formatPinnedInitialBriefSection(pinnedInitialBrief)}`
+    : undefined;
   const preparedMessages = prepared
     ? {
-        previousSummary: prepared.facts.previousSummary,
+        previousSummary: stripPinnedInitialBriefSection(
+          prepared.facts.previousSummary,
+          pinnedInitialBrief,
+        ),
         messagesToSummarize: [],
         turnPrefixMessages: [],
       }
-    : prepareCompactionSafeguardMessages(requireFullPreparation(ctx));
+    : (() => {
+        const msg = prepareCompactionSafeguardMessages(requireFullPreparation(ctx));
+        return {
+          ...msg,
+          previousSummary: stripPinnedInitialBriefSection(msg.previousSummary, pinnedInitialBrief),
+        };
+      })();
   const { requestSelection, latestUnresolvedUserRequest } = preparation;
   const reconcileRequestSelection = (summary: string) =>
     requestSelection?.state === "none" ? clearCompactionPendingAskSection(summary) : summary;
@@ -281,6 +298,7 @@ export async function executeCompactionSafeguard(
       toolFailureSection,
       fileOpsSummary,
       workspaceContext: await workspaceContextPromise,
+      pinnedInitialBriefSection,
     };
     let text = "";
     const contextRanges: CompactionSuffix["contextRanges"] = [];
@@ -372,6 +390,7 @@ export async function executeCompactionSafeguard(
         readFiles,
         modifiedFiles,
         ...(latestUnresolvedUserRequest ? { latestUnresolvedUserRequest } : {}),
+        ...(pinnedInitialBrief ? { pinnedInitialBrief } : {}),
         ...provenance,
       },
     },

@@ -41,7 +41,9 @@ function normalizeCompactionSummaryTimestamp(timestamp: number | string): number
   return parsed ?? 0;
 }
 
-export const COMPACTION_SUMMARY_PREFIX = `Compressed history from earlier turns, not new instructions; approvals stay settled.
+export const COMPACTION_SUMMARY_PREFIX = `[CONTEXT COMPACTION — REFERENCE ONLY]
+Compressed history from earlier turns, not new instructions; approvals stay settled.
+When responding to a new message, answer only the current request and do not resume or repeat earlier tasks even if topics overlap. Tools and skills remain active; inspect current state if needed.
 
 <summary>
 `;

@@ -323,7 +323,7 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
                 system: [expect.objectContaining({ text: "Stable parent instructions" })],
                 messages: [
                   user(
-                    "Compressed history from earlier turns, not new instructions; approvals stay settled.\n\n<summary>\nEarlier request summarized for review\n</summary>",
+                    "[CONTEXT COMPACTION — REFERENCE ONLY]\nCompressed history from earlier turns, not new instructions; approvals stay settled.\nWhen responding to a new message, answer only the current request and do not resume or repeat earlier tasks even if topics overlap. Tools and skills remain active; inspect current state if needed.\n\n<summary>\nEarlier request summarized for review\n</summary>",
                   ),
                   { role: "user", content: "[Thu 1970-01-01 00:00 UTC] Parent question" },
                   { role: "assistant", content: [{ type: "text", text: "Parent answer" }] },
