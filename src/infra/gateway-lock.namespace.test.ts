@@ -14,13 +14,13 @@ import * as containerEnvironment from "./container-environment.js";
 import * as machineIdentity from "./current-machine-identity.js";
 import { mockLinuxNamespace } from "./gateway-lock-namespace.test-support.js";
 import {
-  classifyGatewayLockProcessNamespace,
   classifyGatewayOwnerProcessNamespace,
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
   parseGatewayLockPayload,
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
 import * as gatewayLockProcessModule from "./gateway-lock-process.js";
+import { classifyGatewayLockProcessNamespace } from "./gateway-lock-recovery-namespace.js";
 import { shippedLockPayloadSchema } from "./gateway-lock-rollback.test-support.js";
 import {
   acquireGatewayLock,
@@ -147,6 +147,16 @@ describe("gateway lock namespaces", () => {
       const own = { pid: process.pid, startTime, processNamespace: namespace };
       // Written before the rename, under the golden's host: still this process.
       expect(classifyGatewayLockProcessNamespace(own)).toBe("same");
+      vi.spyOn(gatewayLockProcessModule, "readGatewayLockProcessStartTime").mockReturnValue(
+        startTime,
+      );
+      await expect(
+        resolveGatewayOwnerStatus(
+          process.pid,
+          { ...own, createdAt: "2026-01-01T00:00:00.000Z", configPath: "/unused", port: 4200 },
+          "linux",
+        ),
+      ).resolves.toBe("alive");
       // Another process, or this PID with another start, keeps the host check.
       expect(classifyGatewayLockProcessNamespace({ ...own, pid: process.pid + 1 })).toBe("unknown");
       expect(classifyGatewayLockProcessNamespace({ ...own, startTime: startTime + 1 })).toBe(

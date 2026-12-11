@@ -12,6 +12,7 @@ import * as configIo from "../../config/io.js";
 import { loadGatewayConfigRevisionProjector } from "../../gateway/config-revision-token.js";
 import * as pluginMetadata from "../../plugins/plugin-metadata-snapshot.js";
 import { readBackupEngine } from "../../snapshot/database-backup.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "../../state/openclaw-state-db-maintenance.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -26,6 +27,7 @@ import { acquireGatewayLock } from "../gateway-lock.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../runtime-worker-url.js";
 import * as snapshots from "../sqlite-snapshot.js";
+import { agentPortProvider } from "./agent-port.js";
 import { resolveDatabaseEngineSelection } from "./config.js";
 import { withDatabaseEngineSelection } from "./context.js";
 import {
@@ -38,6 +40,7 @@ import {
   injected,
   manifest,
   payload,
+  seedPortSqlite,
 } from "./port-command.integration.test-support.js";
 import * as tasks from "./port-command.worker.js";
 import metadata from "./workboard-port.generated.json" with { type: "json" };
@@ -112,11 +115,49 @@ async function loseOneCommittedReply(original: string) {
   };
 }
 
+async function stateFixture(run: (input: PortFixture) => Promise<void>) {
+  await fixture(
+    async (f) => {
+      openOpenClawStateDatabase({ env: f.state.env });
+      await closeOpenClawStateDatabaseAsync();
+      await run(f);
+    },
+    false,
+    { store: "state" },
+  );
+}
+
+async function agentFixture(run: (input: PortFixture) => Promise<void>) {
+  await fixture(
+    async ({ state, client }) => {
+      const source = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+      fs.mkdirSync(path.dirname(source), { recursive: true });
+      const descriptor = await agentPortProvider.loadDescriptor();
+      seedPortSqlite(
+        source,
+        `${descriptor.sqlite};
+        PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
+        INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);
+        INSERT INTO session_key_contract (id, main_key, updated_at) VALUES (1, 'main', 0);`,
+      );
+      {
+        using db = openNodeSqliteDatabase(source);
+        db.prepare(
+          "INSERT INTO cache_entries VALUES ('retained', 'sentinel', ?, NULL, NULL, 1)",
+        ).run(JSON.stringify(payload));
+      }
+      await run({ state, source, client });
+    },
+    false,
+    { store: "state" },
+  );
+}
+
 describe("database port command custody and inspection", () => {
   it.each(["canonical", "symlinked ancestor"])(
-    "takes no persistent action for a dry run through a %s state path, including disabled workboard stores",
+    "takes no persistent action for a dry run through a %s state path",
     async (statePath) => {
-      await fixture(async ({ state, source }) => {
+      await agentFixture(async ({ state, source }) => {
         if (statePath === "symlinked ancestor") {
           const homeAlias = state.path("home-alias");
           await fsp.symlink(state.home, homeAlias, "junction");
@@ -136,7 +177,7 @@ describe("database port command custody and inspection", () => {
   );
 
   it("refuses an already hosted owner before touching config or stores", async () => {
-    await fixture(async (f) => {
+    await stateFixture(async (f) => {
       const owner = await acquireGatewayLock({
         env: f.state.env,
         role: "gateway",
@@ -158,7 +199,7 @@ describe("database port command custody and inspection", () => {
   });
 
   it("refuses foreign physical custody instead of dispatching or mutating", async () => {
-    await fixture(async (f) => {
+    await stateFixture(async (f) => {
       const url = new URL("./port-command-owner.test-support.ts", import.meta.url);
       const worker = new Worker(url, {
         execArgv: resolveRuntimeWorkerThreadExecArgv(url),
@@ -182,7 +223,7 @@ describe("database port command custody and inspection", () => {
   });
 
   it("refuses insufficient local capacity before capture", async () => {
-    await fixture(async (f) => {
+    await stateFixture(async (f) => {
       vi.spyOn(disk, "tryReadDiskSpace").mockImplementation((targetPath) => ({
         targetPath,
         checkedPath: targetPath,
@@ -194,7 +235,7 @@ describe("database port command custody and inspection", () => {
   });
 
   it("refuses aliased source paths without exposing database payloads", async () => {
-    await fixture(async (f) => {
+    await stateFixture(async (f) => {
       await fsp.link(f.source, f.state.statePath("alias.sqlite"));
       await expectPreflightRefusal(f, { to: "sqlite", dryRun: true });
     });
@@ -202,12 +243,10 @@ describe("database port command custody and inspection", () => {
 });
 
 it("captures prefixed destination names and preserves them when rolling back before staging", async () => {
-  await fixture(async ({ state, source }) => {
+  await stateFixture(async ({ state, source }) => {
     const config = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
     config.database.postgres.schemaPrefix = "rehearsal";
     await state.writeConfig(config);
-    openOpenClawStateDatabase({ env: state.env });
-    await closeOpenClawStateDatabaseAsync();
     const shared = state.statePath("state", "openclaw.sqlite");
     {
       using db = openNodeSqliteDatabase(shared);
@@ -231,10 +270,10 @@ it("captures prefixed destination names and preserves them when rolling back bef
     });
     await expect(doctorDatabasePort({ to: "postgres" })).rejects.toThrow("private migrate");
     const saved = manifest(state);
-    expect(saved.targets).toHaveLength(2);
+    expect(saved.targets).toHaveLength(1);
     for (const target of saved.targets) {
       assert(target.original.engine === "sqlite");
-      const family = target.original.path === shared ? "state" : "workboard";
+      const family = "state";
       expect(target.intended).toMatchObject({
         engine: "postgres",
         namespace: `rehearsal_${family}_${target.storeId.replaceAll("-", "").slice(0, 16)}`,
