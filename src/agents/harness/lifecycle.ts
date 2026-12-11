@@ -1,3 +1,4 @@
+import { readGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import { getReplySettleStages } from "../../auto-reply/reply/reply-settle-stages.js";
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import { getRuntimeConfigSnapshot } from "../../config/config.js";
@@ -21,6 +22,7 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import {
   normalizeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -391,12 +393,21 @@ export async function runAgentHarnessLifecycleAttempt(
   // attempt's hand-off (attachments, native session checks, host scope and harness setup).
   getReplySettleStages()?.runStarting([{ step: "harness_entry", at: Date.now() }], params.runId);
   const diagnostics = createAgentHarnessLifecycleDiagnostics(harness, params);
+  // Every harness attempt dispatches through here. Its declaration binds only this attempt:
+  // the first send latches it, and an attempt that never sent clears it when it ends.
+  const transcriptOwner =
+    params.userTurnTranscriptRecorder &&
+    getUserTurnTranscriptAdmissionOwner(params.userTurnTranscriptRecorder);
   try {
     assertAgentHarnessContextEngineSupport(harness, params);
+    transcriptOwner?.declarePromptProjection(harness.promptProjection ?? "external");
     diagnostics.startAgentRun();
     const runAndClassify = async () => {
       diagnostics.setPhase("send");
-      const rawResult = await execute(params);
+      const currentInboundContext = readGoalContinuationContext(params);
+      const rawResult = await execute(
+        currentInboundContext ? { ...params, currentInboundContext } : params,
+      );
       diagnostics.setPhase("resolve");
       // Classification happens inside the diagnostic phase so failures identify
       // whether they came from send or result resolution.
@@ -431,6 +442,7 @@ export async function runAgentHarnessLifecycleAttempt(
     throw error;
   } finally {
     diagnostics.unsubscribe();
+    transcriptOwner?.declarePromptProjection(undefined);
   }
 
   diagnostics.complete({

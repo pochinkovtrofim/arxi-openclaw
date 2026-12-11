@@ -6,6 +6,7 @@ import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
+import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
 import { canAccess } from "./path-existence.js";
 import {
@@ -25,6 +26,7 @@ import { readBuiltRuntimeCommit, readGitRuntimeArtifactStatus } from "./update-g
 import { detectGlobalInstallManagerForRoot } from "./update-global.js";
 import type { UpdateInstallKind } from "./update-install-kind.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
+import { describeUnavailableMacosSystemGit } from "./update-macos-git.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 import { createUpdatePreflightFailure } from "./update-preflight-details.js";
 import type { UpdateFetchFailure } from "./update-run-record.js";
@@ -183,7 +185,7 @@ export async function resolveExtendedStablePackage(params: {
     ...registryTarget,
   });
   params.signal?.throwIfAborted();
-  if (!selector.version) {
+  if (!selector.version || !isExactRegistryVersion(selector.version)) {
     return {
       status: "failed",
       reason: selector.error === "HTTP 404" ? "selector_missing" : "selector_query_failed",
@@ -263,12 +265,15 @@ async function resolveUpdateInstallOwnership(
       () => true,
       (error: unknown) => !isMissingPathError(error),
     ));
-  const result = probeGit
-    ? await runUpdateGitCommand(root, ["rev-parse", "--show-toplevel"], {
-        ...options,
-        timeoutMs: options.timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS,
-      })
-    : null;
+  const gitOptions = {
+    ...options,
+    cwd: root,
+    timeoutMs: options.timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS,
+  };
+  const result =
+    probeGit && !(await describeUnavailableMacosSystemGit(runCommandWithTimeout, gitOptions))
+      ? await runUpdateGitCommand(root, ["rev-parse", "--show-toplevel"], gitOptions)
+      : null;
   options.signal?.throwIfAborted();
   if (result?.termination === "timeout") {
     // An expired probe does not establish that this root is a package installation.

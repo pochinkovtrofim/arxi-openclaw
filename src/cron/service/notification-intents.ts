@@ -81,6 +81,7 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
 
 type CronFailureAlertNotification = {
   kind: "failure-alert";
+  plainOnly?: true;
   job: CronNotificationJob;
   payload: ReplyPayload;
   /** The product worded the whole alert; transports add no scheduler detail lines. */

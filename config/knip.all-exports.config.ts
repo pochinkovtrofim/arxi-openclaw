@@ -55,6 +55,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   "test/scripts/pr-review-artifacts.node.mjs!",
+  // The PR cache suite launches this standalone Node regression by path.
+  "test/scripts/pr-cache-deferral.node.mjs!",
   // Compiler tests launch these dependency-hook fixtures by exact path.
   "test/scripts/fixtures/vitest-worker-build-identity.cjs!",
   "test/scripts/fixtures/vitest-worker-scheduling.cjs!",
@@ -156,6 +158,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
+  // The channel video transcript test loads this plugin by directory.
+  "test/e2e/qa-lab/runtime/fixtures/channel-video-ingress/index.ts!",
   // The Voice Call QA scenario loads this fixture through a generated plugin directory.
   "test/e2e/qa-lab/runtime/fixtures/voice-call-runtime-plugin/index.js!",
   // The topology analyzer owns these as an intentionally self-contained graph.
@@ -293,6 +297,8 @@ const config = {
     "src/test-utils/**": ["exports", "nsExports"],
     // The memory-state compatibility facade must retain its pre-registry-bundle type export.
     "src/plugins/memory-state.ts": ["types"],
+    // Session and cron state type this slot through `import(...)` type queries.
+    "src/cron/service/timer-execution-timeout.ts": ["types"],
     "test/fixtures/ts-topology/basic/**": [
       "exports",
       "nsExports",

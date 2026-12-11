@@ -5,7 +5,6 @@ import {
   type ResolvedConversationCapabilityProfile,
 } from "../conversation-capability-profile.js";
 import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.js";
-import { isCoreCodingSurfaceToolName, listCoreToolFactoryDescriptors } from "../core-tool-facts.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
@@ -43,8 +42,10 @@ export async function resolveCliRuntimeToolPolicy(input: {
   let { params } = input;
   let runtimeToolsAllowPolicy: string[] | undefined;
   let managedNativeTools: string[] = [];
-  // A scheduled cap that names no shell or file tool lists the run's uncapped surface
-  // and is enforced when a tool is called, so Owner Automations share Ro's prompt prefix.
+  // A scheduled cap lists the run's uncapped surface and is enforced when a tool is
+  // called (refusing native coding/web/agent tools so shell and file work still runs
+  // only through OpenClaw's mediated MCP tools), so Owner Automations share Ro's
+  // cached prompt prefix and tool list.
   let executionToolsAllow: string[] | undefined;
   const applyExactToolsAllow = (toolsAllow: string[]) => {
     runtimeToolsAllowPolicy = [...toolsAllow];
@@ -72,8 +73,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
     } else if (
       params.scheduledToolPolicy !== undefined &&
       params.disableTools !== true &&
-      input.capabilityFreeNativeTools !== undefined &&
-      !capAllowsCodingSurface(params.toolsAllow)
+      input.capabilityFreeNativeTools !== undefined
     ) {
       executionToolsAllow = [...params.toolsAllow];
       params = { ...params, toolsAllow: undefined };
@@ -214,14 +214,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
   return { params, runtimeToolsAllowPolicy, managedNativeTools };
 }
 
-const CODING_SURFACE_TOOLS = listCoreToolFactoryDescriptors()
-  .map(({ name }) => ({ name }))
-  .filter(({ name }) => isCoreCodingSurfaceToolName(name));
-
-/** Shell and file tools run as OpenClaw's own implementations under a cap, never natively. */
-function capAllowsCodingSurface(toolsAllow: string[]): boolean {
-  return applyEmbeddedAttemptToolsAllow(CODING_SURFACE_TOOLS, toolsAllow).length > 0;
-}
 /**
  * Bootstrap routing needs the run's final file access: a native file-capable
  * selection, or Claude's mediated OpenClaw read plus write tools. Managed native

@@ -36,6 +36,7 @@ type RuntimeEntryParams = Omit<Parameters<CreateSessionMcpRuntime>[0], "configFi
    * not a use of the runtime, so it neither extends idle time nor settles retirement.
    */
   background?: boolean;
+  recordOwnedResource: () => void;
 };
 
 type RequesterRuntimeParams = RuntimeEntryParams & {
@@ -98,6 +99,7 @@ export function createSessionMcpRuntimeManagerInstall(
     }
     lifecycle.ensureIdleSweepTimer();
     if (slot && store.liveRuntimeSlots.has(slot)) {
+      params.recordOwnedResource();
       lifecycle.catalogs.observeCatalog(runtime, params.runtimeKey, {
         sessionId,
         sessionKey: params.sessionKey,
@@ -136,7 +138,17 @@ export function createSessionMcpRuntimeManagerInstall(
       params.requesterConnect,
     );
     const hasServers = Object.keys(config.loaded.mcpServers).length > 0;
-    const { runtimeKey, configReloadAtAdmission, background, ...runtimeParams } = params;
+    const {
+      runtimeKey,
+      configReloadAtAdmission,
+      background,
+      recordOwnedResource: _recordOwnedResource,
+      ...input
+    } = params;
+    const runtimeParams = {
+      ...input,
+      serverCatalogs: store.serverCatalogs,
+    };
     const catalogBinding = {
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
@@ -392,6 +404,7 @@ export function createSessionMcpRuntimeManagerInstall(
     return await measurePrepStage("mcp-requester-install", () =>
       installRequesterRuntime({
         runtimeKey: params.runtimeKey,
+        recordOwnedResource: params.recordOwnedResource,
         configReloadAtAdmission: params.configReloadAtAdmission,
         background: params.background,
         sessionId: params.sessionId,

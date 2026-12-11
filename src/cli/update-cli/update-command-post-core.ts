@@ -72,7 +72,6 @@ import { withUpdateCommandExecutorChild } from "./update-command-executor.js";
 import type { UpdatePostCoreInput } from "./update-command-migrated-types.js";
 import type { PostCorePluginUpdateResult } from "./update-command-plugins.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
-import { releaseLegacySourceLock } from "./update-command-runtime.js";
 import { isPackageManagerUpdateMode } from "./update-command-service-command.js";
 import {
   disableUpdatedPackageCompileCacheEnv,
@@ -398,7 +397,7 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
     await writePostCoreSourceConfigFile(sourceConfigPath, params.preUpdateConfig);
     await writeJson(path.join(resultDir, "handoff.json"), handoff, { dirMode: 0o700 });
     const jsonMode = params.opts.json === true;
-    // Windows descendants must not retain console handles after the updater exits (#78445).
+    // Windows descendants must not retain console handles after the updater exits.
     const childStdio = process.platform === "win32" || jsonMode ? "pipe" : "inherit";
     const handoffEnv = mergeProcessEnv([
       baseEnv,
@@ -424,7 +423,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
       handoffEnv[CONTROL_PLANE_UPDATE_SENTINEL_META_ENV] = sentinelPath;
     }
     authority.assertCurrent();
-    await releaseLegacySourceLock(params.root, params.opts.run?.sourceArtifactLock);
     const childEnv = {
       ...handoffEnv,
       OPENCLAW_UPDATE_IN_PROGRESS: "1",

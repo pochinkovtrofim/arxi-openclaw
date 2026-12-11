@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs/promises";
 import net from "node:net";
@@ -81,7 +82,11 @@ function sendJson(socket: Pick<WebSocket, "send">, value: unknown) {
 }
 
 function attachTestExtension(handle: ExtensionRelayHandle): void {
-  const handlers = handle.bridge.attachExtensionSocket({ send: () => {}, close: () => {} });
+  const handlers = handle.bridge.attachExtensionSocket({
+    bufferedAmount: 0,
+    send: () => {},
+    close: () => {},
+  });
   handlers.onMessage(JSON.stringify(hello()));
 }
 
@@ -283,6 +288,33 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     await fs.rm(stateDir, { recursive: true, force: true });
   });
 
+  it("does not keep a one-shot process alive while it listens", async () => {
+    const script = `
+      const { startExtensionRelayServer } = await import(${JSON.stringify(new URL("./relay-server.ts", import.meta.url).href)});
+      const handle = await startExtensionRelayServer({ port: 0, token: ${JSON.stringify(KEY)}, allowLegacyAuth: false });
+      process.stdout.write(String(handle.port));
+    `;
+    const child = spawn(
+      process.execPath,
+      ["--import", path.resolve("scripts/tsx.mjs"), "--input-type=module", "-e", script],
+      {
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    );
+    onTestFinished(() => {
+      child.kill("SIGKILL");
+    });
+    let port = "";
+    child.stdout.on("data", (chunk: Buffer) => (port += chunk.toString()));
+    const exited = once(child, "exit").then(([code]) => code);
+    const timedOut = new Promise((resolve) => {
+      setTimeout(() => resolve("still running"), 20_000).unref();
+    });
+    expect(await Promise.race([exited, timedOut])).toBe(0);
+    expect(Number(port)).toBeGreaterThan(0);
+  }, 30_000);
+
   it("keeps the same-socket CDP upgrade active and rotation-bound", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     attachTestExtension(handle);
@@ -405,11 +437,15 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
         }),
       );
       expect(attachCommand.type).toBe("attach");
-      sendJson(extension, {
-        type: "result",
-        seq: attachCommand.seq,
-        result: { targetId: "target-1" },
-      });
+      const focusCommand = await messageAfter(extension, () =>
+        sendJson(extension, {
+          type: "result",
+          seq: attachCommand.seq,
+          result: { targetId: "target-1" },
+        }),
+      );
+      expect(focusCommand.method).toBe("Emulation.setFocusEmulationEnabled");
+      sendJson(extension, { type: "result", seq: focusCommand.seq, result: {} });
       await vi.waitFor(() =>
         expect(clientFrames.some((frame) => frame.method === "Target.attachedToTarget")).toBe(true),
       );

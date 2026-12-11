@@ -71,8 +71,9 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
       res,
       ctx,
       targetId: normalizeOptionalString(body.targetId),
+      preserveWarmup: true,
       enforceCurrentUrlAllowed: true,
-      run: async ({ profileCtx, tab, cdpUrl, signal, resolveTabUrl }) => {
+      run: async ({ profileCtx, tab, cdpUrl, cdpPolicy, signal, resolveTabUrl }) => {
         if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
           res.status(501).json({
             error: "Browser screencast is not available for existing-session profiles.",
@@ -120,9 +121,11 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
         try {
           const { token, expiresAtMs } = mintBrowserScreencastToken({
             profileName,
+            observePasskeys:
+              runtime.running?.headless === false && profileCtx.profile.engine === "chromium",
             targetId: tab.targetId,
             cdpUrl,
-            ssrfPolicy: state.resolved.ssrfPolicy,
+            cdpPolicy,
             maxWidth: clampScreencastOption(body.maxWidth, 320, 2000, 1280),
             maxHeight: clampScreencastOption(body.maxHeight, 320, 2000, 1280),
             quality: clampScreencastOption(body.quality, 30, 90, 70),
@@ -163,8 +166,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
 
   register("get", "/console", "console messages", (input) => {
     const level = normalizeOptionalString(typeof input.level === "string" ? input.level : "");
-    return async (pw, { cdpUrl, targetId }) => ({
-      messages: await pw.getConsoleMessagesViaPlaywright({ cdpUrl, targetId, level }),
+    return async (pw, { cdpUrl, cdpPolicy, targetId }) => ({
+      messages: await pw.getConsoleMessagesViaPlaywright({ cdpUrl, cdpPolicy, targetId, level }),
     });
   });
 
@@ -174,8 +177,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
     "page errors",
     (input) => {
       const clear = toBoolean(input.clear) ?? false;
-      return (pw, { cdpUrl, targetId }) =>
-        pw.getPageErrorsViaPlaywright({ cdpUrl, targetId, clear });
+      return (pw, { cdpUrl, cdpPolicy, targetId }) =>
+        pw.getPageErrorsViaPlaywright({ cdpUrl, cdpPolicy, targetId, clear });
     },
     EXISTING_SESSION_LIMITS.errors,
   );
@@ -187,8 +190,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
     (input) => {
       const filter = normalizeOptionalString(typeof input.filter === "string" ? input.filter : "");
       const clear = toBoolean(input.clear) ?? false;
-      return (pw, { cdpUrl, targetId }) =>
-        pw.getNetworkRequestsViaPlaywright({ cdpUrl, targetId, filter, clear });
+      return (pw, { cdpUrl, cdpPolicy, targetId }) =>
+        pw.getNetworkRequestsViaPlaywright({ cdpUrl, cdpPolicy, targetId, filter, clear });
     },
     EXISTING_SESSION_LIMITS.requests,
   );
@@ -198,8 +201,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
     "/flows/capture",
     "flow capture",
     () =>
-      (pw, { cdpUrl, targetId }) =>
-        pw.getFlowCaptureViaPlaywright({ cdpUrl, targetId }),
+      (pw, { cdpUrl, cdpPolicy, targetId }) =>
+        pw.getFlowCaptureViaPlaywright({ cdpUrl, cdpPolicy, targetId }),
     EXISTING_SESSION_LIMITS.flows,
   );
 
@@ -224,9 +227,10 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
       const body = typeof input.body === "string" ? input.body : undefined;
       const write = input.write === true;
       const timeoutMs = readRoutePositiveInteger(input.timeoutMs, "timeoutMs");
-      return (pw, { cdpUrl, targetId }) =>
+      return (pw, { cdpUrl, cdpPolicy, targetId }) =>
         pw.flowPageFetchViaPlaywright({
           cdpUrl,
+          cdpPolicy,
           targetId,
           url,
           method,
@@ -260,15 +264,22 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
     const screenshots = toBoolean(input.screenshots);
     const snapshots = toBoolean(input.snapshots);
     const sources = toBoolean(input.sources);
-    return async (pw, { cdpUrl, targetId }) => {
-      await pw.traceStartViaPlaywright({ cdpUrl, targetId, screenshots, snapshots, sources });
+    return async (pw, { cdpUrl, cdpPolicy, targetId }) => {
+      await pw.traceStartViaPlaywright({
+        cdpUrl,
+        cdpPolicy,
+        targetId,
+        screenshots,
+        snapshots,
+        sources,
+      });
       return {};
     };
   });
 
   register("post", "/trace/stop", "trace stop", (input, _params, res) => {
     const requestedPath = readNonBlankString(input.path) ?? "";
-    return async (pw, { cdpUrl, targetId }) => {
+    return async (pw, { cdpUrl, cdpPolicy, targetId }) => {
       const tracePath = await resolveWritableOutputPathOrRespond({
         res,
         rootDir: DEFAULT_TRACE_DIR,
@@ -280,7 +291,9 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
       if (!tracePath) {
         return null;
       }
-      return { path: await pw.traceStopViaPlaywright({ cdpUrl, targetId, path: tracePath }) };
+      return {
+        path: await pw.traceStopViaPlaywright({ cdpUrl, cdpPolicy, targetId, path: tracePath }),
+      };
     };
   });
   registerBrowserAgentStorageRoutes(app, ctx);

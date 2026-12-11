@@ -30,7 +30,7 @@ vi.mock("./run-attempt-lifecycle.js", () => ({
 vi.mock("./run-attempt-state.js", () => ({
   isCodexActiveCompactTurnError: () => recovery.kind === "compact",
   clearCodexBindingAfterInvalidImagePayload: recovery.forbidden,
-  shouldUseFreshCodexThreadAfterContextEngineOverflow: () => recovery.kind === "overflow",
+  shouldUseFreshCodexThreadAfterContextOverflow: () => recovery.kind === "overflow",
 }));
 // mock-isolation: Binding replacement is forbidden unless a fixture opts into an overflow retry.
 vi.mock("./session-binding.js", () => ({

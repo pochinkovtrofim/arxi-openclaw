@@ -14,7 +14,10 @@ import {
 import { compareAscii, sortJsonValueKeys } from "./lib/canonical-json.mjs";
 import { hasRequiredCrossOsSuites } from "./lib/cross-os-release-checks/suite-filter.mjs";
 import { candidateArtifactJsonFromBinding } from "./lib/full-release-candidate-reuse.mjs";
-import { releaseChildReuseSha256 } from "./lib/full-release-child-request.mjs";
+import {
+  releaseChildDispatchInputs,
+  releaseChildReuseSha256,
+} from "./lib/full-release-child-request.mjs";
 import {
   FULL_RELEASE_CHILD_EVIDENCE_JOB,
   MAX_RELEASE_ARTIFACT_BYTES,
@@ -24,12 +27,14 @@ import {
   buildReleaseValidationManifest,
   releaseManifestChildEvidence,
 } from "./lib/full-release-manifest.mjs";
+import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
 import {
   BETA_FINAL_EVIDENCE_REUSE_POLICY,
   classifyBetaPromotionComparison,
   isBetaPromotionPath,
 } from "./lib/release-beta-promotion.mjs";
 import { changelogEntryPath, isReleaseChangelogPath } from "./lib/release-changelog.mjs";
+import { resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import { retainedPublicationArtifactSource } from "./lib/release-evidence-identity.mjs";
 import { validateQualificationBaselines } from "./lib/release-upgrade-baseline.mjs";
 import {
@@ -52,7 +57,7 @@ export {
 
 function validateReleaseAdvisoryJobs(value, expected = []) {
   const recorded = value === undefined ? [] : value;
-  if (!Array.isArray(recorded) || jsonSha256(recorded) !== jsonSha256(expected)) {
+  if (!isDeepStrictEqual(recorded, expected)) {
     throw new Error("Release advisory jobs differ from the release policy evidence");
   }
   return expected;
@@ -202,13 +207,20 @@ export function classifyReleaseEvidenceComparison(
       targetCoveragePolicy,
     });
   }
-  const files = Array.isArray(comparison?.files) ? comparison.files : [];
+  if (comparison?.status !== "ahead" || comparison?.merge_base_commit?.sha !== baseSha) {
+    throw new Error("changelog-only release evidence reuse failed commit comparison");
+  }
+  return classifyReleaseNotesDelta(
+    Array.isArray(comparison.files) ? comparison.files : [],
+    version,
+  );
+}
+
+export function classifyReleaseNotesDelta(files, version) {
   const changedPaths = files.map((file) => file.filename);
   const legacy = changedPaths.length === 1 && changedPaths[0] === "CHANGELOG.md";
   const split = isSplitChangelogEvidenceDelta(changedPaths, version);
   if (
-    comparison?.status !== "ahead" ||
-    comparison?.merge_base_commit?.sha !== baseSha ||
     (!legacy && !split) ||
     new Set(changedPaths).size !== changedPaths.length ||
     files.some(
@@ -285,6 +297,15 @@ const CHILD_SPECS = Object.freeze([
     rerunGroups: ["all", "ci"],
     suffix: "-ci",
     workflow: "ci.yml",
+  },
+  {
+    dispatchName: "Dispatch stable client compatibility",
+    displayName: "Stable Release Source Compatibility",
+    key: "stableClientCompatibility",
+    parentJobName: "Run stable client compatibility",
+    rerunGroups: ["all", "ci"],
+    suffix: "-stable-client",
+    workflow: "stable-release-source-compatibility.yml",
   },
   {
     dispatchName: "Dispatch plugin prerelease independent phase",
@@ -558,6 +579,54 @@ function positiveInteger(value) {
 
 function booleanValue(value) {
   return value === true || value === "true";
+}
+
+// Qualification and receipt recovery must derive the same scope from the
+// original version/context, not confuse a validation profile with a track.
+export function resolveReleaseQualificationScope(input) {
+  const version = parseReleaseVersion(input.targetVersion);
+  if (!version) {
+    throw new Error("Invalid release package version.");
+  }
+  const train = classifyReleaseTrain(version);
+  if (train === "unsupported-extended-stable-correction") {
+    throw new Error("Extended-stable releases do not allow correction suffixes.");
+  }
+  if (train === "alpha") {
+    throw new Error("Alpha releases are retired; use a beta prerelease.");
+  }
+  const context = resolveReleaseContextIdentity(input.targetContextRef || "", version.version);
+  const releaseContext = ["release branch", "release tag"].includes(context?.kind);
+  const beta =
+    input.releaseProfile === "beta" &&
+    !booleanValue(input.runReleaseSoak) &&
+    input.rerunGroup === "all";
+  const stable =
+    input.releaseProfile === "stable" &&
+    booleanValue(input.runReleaseSoak) &&
+    input.rerunGroup === "all";
+  const coveragePolicy = normalizeReleaseCoveragePolicy({
+    ...input,
+    coveragePolicy:
+      releaseContext && beta && train === "beta"
+        ? "npm-beta-v1"
+        : releaseContext && stable && train === "stable"
+          ? "npm-stable-v1"
+          : undefined,
+  });
+  return {
+    coveragePolicy,
+    ciReleaseScope:
+      coveragePolicy === "npm-beta-v1"
+        ? "npm-beta"
+        : coveragePolicy === "npm-stable-v1"
+          ? "npm-stable"
+          : "full",
+    skipPackageTelegramE2e: beta || booleanValue(input.skipPackageTelegramE2e),
+    npmDistTag: train === "stable" ? "beta" : train,
+    releaseCandidateBranch:
+      train === "extended-stable" ? `extended-stable/${version.year}.${version.month}.33` : "",
+  };
 }
 
 // Omission retains the historical full inventory. Reduced coverage is an
@@ -1010,6 +1079,10 @@ export function buildReleaseExecutionPlan(input) {
     throw new Error("release execution plan identity is invalid");
   }
   const reused = booleanValue(input.evidenceReuse);
+  const buildOnly = rerunGroup === "build-only";
+  if (buildOnly && (reused || !input.qualificationCoverage)) {
+    throw new Error("Build-only requires direct admitted qualification, not reused evidence");
+  }
   const childInputs =
     input.children && typeof input.children === "object" && !Array.isArray(input.children)
       ? input.children
@@ -1032,9 +1105,9 @@ export function buildReleaseExecutionPlan(input) {
       : UNPHASED_CHILD_SPECS;
   const children = childSpecs.map((spec) => {
     const raw = childInputs[spec.key] ?? {};
-    const required = frozenCoverage
-      ? true
-      : releaseExecutionChildRequired(spec, input, npmTelegramForAll);
+    const required =
+      !buildOnly &&
+      (frozenCoverage ? true : releaseExecutionChildRequired(spec, input, npmTelegramForAll));
     const dispatchId = `full-release-validation-${parentRunId}-${parentRunAttempt}${spec.suffix}`;
     return {
       dispatchName: spec.dispatchName,
@@ -1060,30 +1133,34 @@ export function buildReleaseExecutionPlan(input) {
       result: stringValue(input.resolveTargetResult, "missing"),
     },
     {
-      name: "Prepare release npm artifacts",
-      required: rerunGroup === "all" || (!reused && booleanValue(input.candidateRequired)),
+      name: npmPreparationJobName(input.qualificationInputs),
+      required:
+        buildOnly || rerunGroup === "all" || (!reused && booleanValue(input.candidateRequired)),
       result: stringValue(input.npmPreparationResult, "skipped"),
     },
     {
       name: "Qualify release npm artifacts",
-      required: rerunGroup === "all",
+      required: buildOnly || rerunGroup === "all",
       result: stringValue(input.npmQualificationResult, "skipped"),
     },
     {
       name: "Prepare exact plugin npm artifacts",
-      required: rerunGroup === "all" && booleanValue(input.pluginNpmPreflightRequired),
+      required:
+        (buildOnly || rerunGroup === "all") && booleanValue(input.pluginNpmPreflightRequired),
       result: stringValue(input.pluginNpmPreparationResult, "skipped"),
     },
     {
       name: "Prepare release Docker artifacts",
-      required: rerunGroup === "all",
+      required: buildOnly || rerunGroup === "all",
       result: stringValue(input.dockerPreparationResult, "skipped"),
     },
     {
       name: phasedChildren ? "Acquire full release candidate" : "Prepare shared release candidate",
-      required: phasedChildren
-        ? !reused && booleanValue(input.candidateRequired)
-        : candidatePreparationRequired(input),
+      required:
+        buildOnly ||
+        (phasedChildren
+          ? !reused && booleanValue(input.candidateRequired)
+          : candidatePreparationRequired(input)),
       result: stringValue(
         phasedChildren ? input.candidateAcquisitionResult : input.candidateBindingResult,
         "skipped",
@@ -1414,7 +1491,11 @@ export function buildReleaseExecutionPlanArtifact({
   const artifactSpecs = frozenCoverage
     ? []
     : normalizedAttemptEvidenceVersion === 3
-      ? CHILD_SPECS
+      ? CHILD_SPECS.filter(
+          (spec) =>
+            spec.key !== "stableClientCompatibility" ||
+            normalizedChildren.some((child) => child.key === spec.key),
+        )
       : UNPHASED_CHILD_SPECS;
   for (const spec of artifactSpecs) {
     if (
@@ -1736,6 +1817,15 @@ function terminalChildPass(child, policy) {
     policy.waivedWorkDidNotPass;
   return (
     permittedConclusion &&
+    (child.key !== "stableClientCompatibility" ||
+      (child.jobs.filter((job) => job.name === "Verify stable client compatibility").length === 1 &&
+        child.jobs.some(
+          (job) =>
+            job.name === "Verify stable client compatibility" &&
+            job.status === "completed" &&
+            (job.conclusion === "success" ||
+              (job.conclusion === "failure" && policy.waivedJobNames.has(job.name))),
+        ))) &&
     child.jobs.every((job) => job.status === "completed" || policy.waivedJobNames.has(job.name)) &&
     policy.advisoryFailureAllowed &&
     policy.blockingJobs.length === 0 &&
@@ -2114,6 +2204,15 @@ function validatePlan(value, options = {}) {
 }
 
 function validateExecutionPlanChildBindings(children, payload, expectedCoverage) {
+  const buildOnly = payload.rerunGroup === "build-only";
+  if (
+    buildOnly &&
+    (!payload.qualificationCoverage ||
+      payload.evidenceReuse?.requested ||
+      payload.coveragePolicy !== undefined)
+  ) {
+    throw new Error("Build-only requires direct admitted qualification, not reused evidence");
+  }
   if (payload.qualificationCoverage !== undefined) {
     const coverage = validateQualificationCoverage(payload.qualificationCoverage);
     if (
@@ -2125,7 +2224,7 @@ function validateExecutionPlanChildBindings(children, payload, expectedCoverage)
     if (
       payload.attemptEvidenceVersion !== 3 ||
       payload.releaseProfile !== coverage.profile ||
-      payload.rerunGroup !== "all" ||
+      !["all", "build-only"].includes(payload.rerunGroup) ||
       !payload.sourceAdmission?.qualificationAdmission ||
       !payload.qualificationInputs ||
       typeof payload.qualificationInputs !== "object" ||
@@ -2158,8 +2257,15 @@ function validateExecutionPlanChildBindings(children, payload, expectedCoverage)
           ? (payload.childReuse?.[spec.key] ?? reusedProducer ?? payload)
           : payload;
       if (
-        !child.required ||
-        !child.selected ||
+        (buildOnly
+          ? child.required ||
+            child.selected ||
+            child.runId ||
+            child.runAttempt ||
+            child.url ||
+            child.result !== "skipped" ||
+            child.source !== "fresh"
+          : !child.required || !child.selected) ||
         child.dispatchName !== spec.dispatchName ||
         child.workflow !== spec.workflow ||
         child.workflowSha !== (producer.sha ?? producer.workflowSha) ||
@@ -2184,6 +2290,12 @@ function validateExecutionPlanChildBindings(children, payload, expectedCoverage)
     throw new Error("Execution plan omitted admitted frozen qualification coverage");
   }
   const expectedKeys = (payload.attemptEvidenceVersion === 3 ? CHILD_SPECS : UNPHASED_CHILD_SPECS)
+    // Older phase-three receipts predate this additive child inventory.
+    .filter(
+      (spec) =>
+        spec.key !== "stableClientCompatibility" ||
+        children.some((child) => child.key === spec.key),
+    )
     .map((spec) => spec.key)
     .toSorted();
   if (
@@ -2268,11 +2380,13 @@ function validateChildReuseBindings(plan) {
       throw new Error(`release child reuse differs from its immutable plan: ${role}`);
     }
     const targetKey =
-      role === "npmTelegram"
-        ? "harness_ref"
-        : role.startsWith("releaseChecks")
-          ? "ref"
-          : "target_ref";
+      role === "stableClientCompatibility"
+        ? "target_sha"
+        : role === "npmTelegram"
+          ? "harness_ref"
+          : role.startsWith("releaseChecks")
+            ? "ref"
+            : "target_ref";
     if (
       selection.inputs[targetKey] !== plan.targetSha ||
       (role.endsWith("Candidate") && selection.inputs.phase !== "candidate") ||
@@ -2931,10 +3045,17 @@ function releaseStateDetailLines(payload, maxItems = MAX_SUMMARY_ISSUES) {
   return lines;
 }
 
-export function formatReleaseStateOutcome(payload) {
-  const lines = [`Full Release Validation state: ${payload.state}`];
+export function formatReleaseStateOutcome(payload, { observedDrainStatus } = {}) {
+  const label =
+    observedDrainStatus === undefined
+      ? "Full Release Validation state"
+      : "Release Decision snapshot";
+  const lines = [`${label}: ${payload.state}`];
   lines.push(...releaseStateDetailLines(payload));
-  if (payload.state === "blocked_diagnostics_running") {
+  if (
+    payload.state === "blocked_diagnostics_running" &&
+    (observedDrainStatus === undefined || observedDrainStatus === "in_progress")
+  ) {
     lines.push(
       "Diagnostic Drain is still collecting terminal evidence; diagnose now, retry later.",
     );
@@ -2959,4 +3080,148 @@ export function affectedActiveRunIds(children, blockers, cancelledRunIds = new S
         !cancelledRunIds.has(String(child.runId)),
     )
     .map((child) => String(child.runId));
+}
+
+export function resolveAdmittedQualificationScope(admission) {
+  const input = admission.request.inputs;
+  const releaseProfile = input.release_profile;
+  const runReleaseSoak =
+    input.run_release_soak === "true" || ["stable", "full"].includes(releaseProfile);
+  return {
+    releaseProfile,
+    runReleaseSoak,
+    ...resolveReleaseQualificationScope({
+      releaseProfile,
+      runReleaseSoak,
+      rerunGroup: input.rerun_group,
+      targetVersion: admission.baselinePolicy.candidateVersion,
+      targetContextRef: input.target_context_ref || input.ref,
+      crossOsSuiteFilter: input.cross_os_suite_filter,
+      skipPackageTelegramE2e: input.skip_package_telegram_e2e,
+    }),
+  };
+}
+
+function normalCiAndroidOverride(parentWorkflowSource, ciReleaseScope) {
+  const blocks = [...(parentWorkflowSource ?? "").matchAll(/^ +ci\)\r?\n([\s\S]*?)^ +;; *$/gmu)];
+  const lines = blocks[0]?.[1]
+    .trim()
+    .split(/\r?\n/u)
+    .map((line) => line.trim());
+  const dispatch = 'dispatch_child ci.yml "$dispatch_run_name" "${args[@]}"';
+  const argsPrefix = 'args=(-f target_ref="$TARGET_SHA" -f release_scope="$ci_release_scope"';
+  const argsSuffix = ' -f dispatch_id="$dispatch_id")';
+  const args = lines?.filter((line) => line.startsWith("args=("));
+  if (blocks.length !== 1 || lines?.at(-1) !== dispatch || args?.length !== 1) {
+    throw new Error("Unrecognized frozen Normal CI dispatch");
+  }
+  const androidLines = lines.filter((line) => line.includes("include_android"));
+  if (args[0] === argsPrefix + argsSuffix && androidLines.length === 0) {
+    return undefined; // Gateway FRV omitted this input; use frozen ci.yml's default.
+  }
+  const legacyArgs = argsPrefix + ' -f include_android="$include_android"' + argsSuffix;
+  if (
+    args[0] === legacyArgs &&
+    isDeepStrictEqual(androidLines, [
+      "include_android=true",
+      'if [[ "$ci_release_scope" == "npm-beta" || "$ci_release_scope" == "npm-stable" ]]; then include_android=false; fi',
+      legacyArgs,
+    ])
+  ) {
+    return ciReleaseScope !== "npm-beta" && ciReleaseScope !== "npm-stable";
+  }
+  throw new Error("Unrecognized frozen Normal CI Android dispatch");
+}
+
+// Derive operands from the independently admitted request, not caller-supplied
+// receipt.inputs. The immutable Q workflow supplies all unsupplied defaults.
+export function qualificationChildDispatchInputs(
+  role,
+  admission,
+  binding,
+  workflowSource,
+  parentWorkflowSource,
+) {
+  const input = admission.request.inputs;
+  const lane = JSON.parse(input.trusted_workflow_json).laneInputs ?? {};
+  const target = admission.request.candidateSha;
+  const context = input.target_context_ref || "";
+  const scope = resolveAdmittedQualificationScope(admission);
+  const args = [];
+  const add = (key, value) => args.push("-f", key + "=" + String(value));
+  const optional = (key, value) => {
+    if (value) {
+      add(key, value);
+    }
+  };
+  if (role === "normalCi") {
+    add("target_ref", target);
+    add("release_scope", scope.ciReleaseScope);
+    const android = normalCiAndroidOverride(parentWorkflowSource, scope.ciReleaseScope);
+    if (android !== undefined) {
+      add("include_android", android);
+    }
+    const ref = (context || input.ref).replace(/^refs\/(?:heads|tags)\//u, "");
+    if (/^v[0-9]{4}\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+|-[1-9][0-9]*)?$/u.test(ref)) {
+      add("historical_target_tag", ref);
+    } else if (
+      /^(?:release\/[0-9]{4}\.[0-9]+\.[0-9]+(?:-[1-9][0-9]*)?|extended-stable\/[0-9]{4}\.[0-9]+\.33)$/u.test(
+        ref,
+      )
+    ) {
+      add("target_context_ref", ref);
+    }
+  } else if (role === "stableClientCompatibility") {
+    add("target_sha", target);
+    return releaseChildDispatchInputs(workflowSource, args);
+  } else if (role === "productPerformance") {
+    add("target_ref", target);
+    add("profile", "release");
+    add("repeat", 3);
+    add("deep_profile", false);
+    add("live_openai_candidate", false);
+    add("fail_on_regression", scope.releaseProfile !== "beta");
+    add("publish_reports", false);
+    return releaseChildDispatchInputs(workflowSource, args);
+  } else {
+    const phase = role.endsWith("Independent") ? "independent" : "candidate";
+    if (role.startsWith("pluginPrerelease")) {
+      add("target_ref", target);
+      add("expected_sha", target);
+      add("full_release_validation", true);
+      add("phase", phase);
+      add("node_test_exclude_patterns_json", input.plugin_prerelease_node_exclude_patterns_json);
+      add(
+        "extension_test_exclude_patterns_json",
+        lane.extension_test_exclude_patterns_json ?? "[]",
+      );
+    } else {
+      add("ref", target);
+      add("expected_sha", target);
+      add("provider", input.provider);
+      add("mode", input.mode);
+      add("release_profile", scope.releaseProfile);
+      add("run_release_soak", scope.runReleaseSoak);
+      add("fail_fast", input.fail_fast);
+      add("phase", phase);
+      add("allow_unreleased_changelog", input.allow_unreleased_changelog);
+      add("skip_package_telegram_e2e", scope.skipPackageTelegramE2e);
+      add("rerun_group", "all");
+      for (const key of [
+        "live_suite_filter",
+        "cross_os_suite_filter",
+        "release_package_spec",
+        "package_acceptance_package_spec",
+        "codex_plugin_spec",
+      ]) {
+        optional(key, input[key]);
+      }
+    }
+    optional("target_context_ref", context);
+    if (phase === "candidate") {
+      add("candidate_artifact_json", candidateArtifactJsonFromBinding(binding));
+    }
+  }
+  optional("qualification_baselines_json", lane.qualification_baselines_json);
+  return releaseChildDispatchInputs(workflowSource, args);
 }

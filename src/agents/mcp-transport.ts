@@ -4,7 +4,11 @@
  * This module turns normalized MCP server config into stdio, SSE, or
  * streamable-HTTP SDK transports with OpenClaw auth, redirect, and logging rules.
  */
-import type { SSEClientTransportOptions, FetchLike } from "@modelcontextprotocol/client";
+import type {
+  ClientCapabilities,
+  SSEClientTransportOptions,
+  FetchLike,
+} from "@modelcontextprotocol/client";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logDebug } from "../logger.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
@@ -91,6 +95,7 @@ export function resolveMcpTransport(
     refreshHeaders?: () => Promise<Record<string, string>>;
     /** Protocol-owned headers for a single stateless request, not credential overrides. */
     requestHeaders?: Record<string, string>;
+    modernClientCapabilities?: ClientCapabilities;
     /** Recheck the owning operation after asynchronous auth and before HTTP effects. */
     beforeRequest?: () => void;
   },
@@ -210,10 +215,11 @@ export function resolveMcpTransport(
       requestInit = { headers: requestHeaders };
     }
     return {
-      transport: new OpenClawStreamableHTTPClientTransport(new URL(resolved.url), {
-        requestInit,
-        fetch: liveHttpFetch,
-      }),
+      transport: new OpenClawStreamableHTTPClientTransport(
+        new URL(resolved.url),
+        { requestInit, fetch: liveHttpFetch },
+        options?.modernClientCapabilities,
+      ),
       transportType: "streamable-http",
       ...metadata,
     };

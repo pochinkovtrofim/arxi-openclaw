@@ -46,6 +46,7 @@ const SKILL_WORKSHOP_TOOL_DISPLAY_SUMMARY =
   "Save, improve, archive, and restore your learned skills.";
 
 const SKILL_WORKSHOP_DESCRIPTION = `Your learned skills: reusable procedures saved as <name>/SKILL.md that load in future sessions. Changes apply immediately, are versioned, and are listed for the user with undo.
+User-owned skills (repository/workspace skills/, .agents/skills/, configured skill dirs) are ordinary files: edit them directly when asked, never through skill_workshop. Codebase knowledge belongs in that repository's docs or AGENTS.md.
 Actions: list | view name [file_path] [version] | create name content | patch name old_text new_text [file_path] | write_file name file_path content | remove_file name file_path | archive name (absorbed_into or reason) | restore name [version] | draft name content | view draft [file_path] | discard draft.
 - create: content is the full SKILL.md: frontmatter name (= name) and description (in the user's language, aim for ≤160 characters, triggers first), then the procedure.
 - patch: replaces one exact, unique old_text; view first and copy the text exactly. Prefer patch over rewrites.

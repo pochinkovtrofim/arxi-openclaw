@@ -53,7 +53,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { shellEscapeBackslash as shellEscapeSingleArg } from "../../shared/shell-quote.js";
-import { resolveAgentConfig } from "../agent-scope-config.js";
+import { readAgentConfigEntry } from "../agent-scope-config.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { auditSandboxToolPolicyBlock, escapeControlCharsVisible } from "../tool-policy-audit.js";
 import { resolveSandboxRuntimeSettings } from "./config.js";
@@ -82,6 +82,12 @@ type SandboxRuntimeIsolation =
       workspaceAccess: SandboxWorkspaceAccess;
     };
 
+/**
+ * A run's sandbox requirement, fixed from its own admitted session row. A peer or
+ * synthetic classification key without a row cannot drop it.
+ */
+export type SandboxExecutionGrant = Extract<SandboxRuntimeIsolation, { sandboxRequired: true }>;
+
 export type SandboxRuntimeStatusParams = {
   cfg?: OpenClawConfig;
   sessionKey?: string;
@@ -91,6 +97,8 @@ export type SandboxRuntimeStatusParams = {
   classificationAgentId?: string;
   /** Trusted canonical candidate for the classification identity; null means no stored entry. */
   preparedSessionEntry?: Pick<SessionEntry, "sandbox" | "sandboxMode" | "createdActor"> | null;
+  /** The run session's required sandbox, prepared from that session's own row. */
+  grant?: SandboxExecutionGrant;
 };
 
 type SandboxSessionEntry = NonNullable<SandboxRuntimeStatusParams["preparedSessionEntry"]>;
@@ -118,20 +126,48 @@ export function resolvePreparedSandboxRuntimeStatus(
   return resolveSandboxRuntimeStatusForClassification(params);
 }
 
-/** Projection topology already owns this physical row, including unqualified legacy keys. */
-export function resolveOwnedSessionSandboxRuntimeStatus(params: {
+function sandboxGrantOf(status: SandboxRuntimeIsolation): SandboxExecutionGrant | undefined {
+  return status.sandboxRequired
+    ? {
+        sandboxRequired: true,
+        isolationSubject: status.isolationSubject,
+        createdActor: status.createdActor,
+        workspaceAccess: status.workspaceAccess,
+      }
+    : undefined;
+}
+
+/** Build the grant from the run session's own admitted row; undefined when it requires no sandbox. */
+export function resolveSessionSandboxGrant(params: {
+  cfg?: OpenClawConfig;
+  agentId?: string;
+  sessionKey: string;
+  entry: SandboxSessionEntry | undefined;
+}): SandboxExecutionGrant | undefined {
+  return sandboxGrantOf(
+    resolveSandboxRuntimeStatusForClassification({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      preparedSessionEntry: params.entry ?? null,
+    }),
+  );
+}
+
+/** Projection owns this row; workspace classification does not need a tool policy. */
+export function isOwnedSessionSandboxed(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
   preparedSessionEntry: SandboxSessionEntry;
 }) {
-  return resolveSandboxRuntimeStatusForClassification(
-    params,
+  return isSandboxed(
     resolveOwnedSandboxClassification({
       ...params,
       classificationAgentId: params.agentId,
       classificationSessionKey: params.sessionKey,
     }),
+    params.preparedSessionEntry,
   );
 }
 
@@ -148,7 +184,7 @@ export function resolveSandboxRuntimeStatusAsync(params: SandboxRuntimeStatusPar
 
 /** Keep the classification read's captured owner alive through one asynchronous policy preparation. */
 export async function withSandboxRuntimeStatusInWorker<T>(
-  params: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
+  request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
   source: {
     env: NodeJS.ProcessEnv;
     cwd: string;
@@ -162,6 +198,19 @@ export async function withSandboxRuntimeStatusInWorker<T>(
   consume: (runtime: ReturnType<typeof resolveSandboxRuntimeStatus>) => Promise<T>,
 ): Promise<T> {
   source.assertCurrent();
+  const ownSessionKey = request.sessionKey?.trim();
+  const classificationSessionKey = request.classificationSessionKey?.trim();
+  // A peer or synthetic classification key keeps the run session's own required sandbox.
+  const grant =
+    request.grant ??
+    (ownSessionKey && classificationSessionKey && classificationSessionKey !== ownSessionKey
+      ? await withSandboxRuntimeStatusInWorker(
+          { cfg: request.cfg, agentId: request.agentId, sessionKey: ownSessionKey },
+          { env: source.env, cwd: source.cwd, assertCurrent: source.assertCurrent },
+          async (own) => sandboxGrantOf(own),
+        )
+      : undefined);
+  const params = grant ? { ...request, grant } : request;
   const classification = resolveSandboxClassification(params);
   const prepare = (entry: SessionEntry | undefined) => {
     source.assertCurrent();
@@ -508,7 +557,7 @@ function resolveOwnedSandboxClassification(params: {
   const { cfg, sessionKey, agentId, classificationSessionKey, classificationAgentId } = params;
   const sandboxCfg = resolveSandboxRuntimeSettings(
     cfg?.agents?.defaults?.sandbox,
-    cfg ? resolveAgentConfig(cfg, classificationAgentId)?.sandbox : undefined,
+    cfg ? readAgentConfigEntry(cfg, classificationAgentId)?.sandbox : undefined,
   );
   const mainSessionKey =
     cfg?.session?.scope === "global"
@@ -598,22 +647,18 @@ function resolveSandboxRuntimeStatusForClassification(
         : undefined;
   const sandboxRequired = session?.existing?.sandbox === "required";
   const profileId = sessionIsolationProfileId(session?.existing?.createdActor)?.trim();
-  const isolation: SandboxRuntimeIsolation = sandboxRequired
-    ? {
-        sandboxRequired: true,
-        createdActor: session.existing?.createdActor,
-        isolationSubject: profileId
-          ? { kind: "profile", profileId }
-          : { kind: "session", sessionKey: session.normalizedKey },
-        workspaceAccess: sandboxCfg.workspaceAccess === "rw" ? "ro" : sandboxCfg.workspaceAccess,
-      }
-    : { sandboxRequired: false };
-  const sandboxed =
-    Boolean(classificationSessionKey) &&
-    (sandboxRequired ||
-      (session?.existing?.sandboxMode !== "off" &&
-        sandboxCfg.mode !== "off" &&
-        (sandboxCfg.mode === "all" || comparableSessionKey.trim() !== mainSessionKey.trim())));
+  const isolation: SandboxRuntimeIsolation = params.grant
+    ? params.grant
+    : sandboxRequired
+      ? {
+          sandboxRequired: true,
+          createdActor: session.existing?.createdActor,
+          isolationSubject: profileId
+            ? { kind: "profile", profileId }
+            : { kind: "session", sessionKey: session.normalizedKey },
+          workspaceAccess: sandboxCfg.workspaceAccess === "rw" ? "ro" : sandboxCfg.workspaceAccess,
+        }
+      : { sandboxRequired: false };
   return {
     agentId,
     sessionKey,
@@ -622,9 +667,27 @@ function resolveSandboxRuntimeStatusForClassification(
     mainSessionKey,
     mode: sandboxCfg.mode,
     ...isolation,
-    sandboxed,
+    sandboxed: params.grant !== undefined || isSandboxed(classification, session?.existing),
     toolPolicy: resolveSandboxToolPolicyForAgent(cfg, classificationAgentId),
   };
+}
+
+function isSandboxed(
+  {
+    classificationSessionKey,
+    comparableSessionKey,
+    mainSessionKey,
+    sandboxCfg,
+  }: ReturnType<typeof resolveSandboxClassification>,
+  entry: SandboxSessionEntry | undefined,
+): boolean {
+  return (
+    Boolean(classificationSessionKey) &&
+    (entry?.sandbox === "required" ||
+      (entry?.sandboxMode !== "off" &&
+        sandboxCfg.mode !== "off" &&
+        (sandboxCfg.mode === "all" || comparableSessionKey.trim() !== mainSessionKey.trim())))
+  );
 }
 
 function redactSessionKey(value: string): string {

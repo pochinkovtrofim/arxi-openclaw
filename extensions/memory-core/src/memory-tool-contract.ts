@@ -48,7 +48,11 @@ const MemoryGetSchema = {
   additionalProperties: false,
 } as const satisfies TSchema;
 
-type MemorySourceContract = Readonly<{ files: string; search: string }>;
+type MemorySourceContract = Readonly<{
+  files: string;
+  search: string;
+  citationsMode?: NonNullable<OpenClawConfig["memory"]>["citations"];
+}>;
 
 function resolveMemorySourceContract(
   settings: NonNullable<ReturnType<typeof resolveMemorySearchIndexConfig>>,
@@ -80,12 +84,24 @@ export function resolveMemoryToolContext(options: MemoryToolOptions) {
   // Tool schemas and guidance need source policy; provider validation belongs to execution.
   const settings = resolveMemorySearchIndexConfig(cfg, agentId);
   return settings
-    ? { cfg, agentId, settings, sources: resolveMemorySourceContract(settings) }
+    ? {
+        cfg,
+        agentId,
+        settings,
+        sources: { ...resolveMemorySourceContract(settings), citationsMode: cfg.memory?.citations },
+      }
     : null;
 }
 
 const SEARCH_CORPUS_OUTCOME_GUIDANCE =
   "Corpus outcomes cover each requested corpus; only a top-level corpus warning means results are partial. An optional corpus outcome of not-registered in a multi-corpus result is informational. Never treat partial or unavailable recall as complete. A successful durable write is distinct from searchable recall: confirm the saved outcome without incidental index diagnostics. If incomplete recall materially affects the answer, say plainly what is still unknown. Keep technical errors, file names, provider details and repair commands in internal diagnostics unless technical diagnostics are explicitly requested. Do not ask the user to perform operator recovery or save runtime diagnostics as personal memory.";
+const SESSION_RECALL_GUIDANCE =
+  "For session hits, if available use sessions_search with distinctive snippet text (sessionKey = transcript ID when known), then sessions_history with the returned sessionKey, messageId, and sessionId. With only history available, use a known session key or transcript ID, a small limit, and paginate. Without history, hits are snippets only. Search line numbers are not history offsets; never read raw transcript files.";
+function describeMemoryCitations(mode: MemorySourceContract["citationsMode"]): string {
+  return mode === "off"
+    ? "Citations are disabled: do not mention file paths or line numbers in replies unless the user explicitly asks."
+    : "Citations: include Source: <path#line> when it helps the user verify memory snippets.";
+}
 const GET_READ_OUTCOME_GUIDANCE =
   "status=ok means the requested excerpt was read; status=not_found means every requested available corpus missed; status=error means the requested read failed, not that memory is disabled.";
 
@@ -113,16 +129,16 @@ export const MEMORY_SEARCH_TOOL_CONTRACT = {
     }
     return normalized;
   },
-  describe: ({ search }: MemorySourceContract) =>
-    `Semantically search ${search} when an answer depends on prior work, decisions, dates, people, preferences, or todos not already present in the current turn. Do not repeat memory retrieval when supplied context fully answers the question. Omit \`corpus\` to search those configured sources. Top memory-file hits include bounded current sourceReads: use status=ok excerpts directly when sufficient; no separate read is required. Indexed snippets do not override a newer source read or a current correction. Failed or missing source reads are not verified facts. Session results are transcript search references, not readable memory-file paths. Optional \`corpus=wiki\` or \`corpus=all\` also searches registered compiled-wiki supplements; use \`corpus=all\` only when compiled wiki supplements are needed. \`corpus=memory\` restricts hits to indexed memory files (excludes session transcript chunks from ranking). \`corpus=sessions\` searches indexed session transcripts under the same visibility rules as session history tools and returns unavailable when semantic session indexing is disabled. ${SEARCH_CORPUS_OUTCOME_GUIDANCE} If response has disabled=true or stale=true, retain the warning/action guidance for diagnosis and qualify your reasoning.`,
+  describe: ({ search, citationsMode }: MemorySourceContract) =>
+    `Semantically search ${search} when an answer depends on prior work, decisions, dates, people, preferences, or todos not already present in the current turn. Do not repeat memory retrieval when supplied context fully answers the question. Omit \`corpus\` to search those configured sources. Top memory-file hits include bounded current sourceReads: use status=ok excerpts directly when sufficient; no separate read is required. Indexed snippets do not override a newer source read or a current correction. Failed or missing source reads are not verified facts. Session results are transcript search references, not readable memory-file paths. ${SESSION_RECALL_GUIDANCE} Optional \`corpus=wiki\` or \`corpus=all\` also searches registered compiled-wiki supplements; use \`corpus=all\` only when compiled wiki supplements are needed. \`corpus=memory\` restricts hits to indexed memory files (excludes session transcript chunks from ranking). \`corpus=sessions\` searches indexed session transcripts under the same visibility rules as session history tools and returns unavailable when semantic session indexing is disabled. ${SEARCH_CORPUS_OUTCOME_GUIDANCE} If response has disabled=true or stale=true, retain the warning/action guidance for diagnosis and qualify your reasoning. ${describeMemoryCitations(citationsMode)}`,
 } as const;
 
 export const MEMORY_GET_TOOL_CONTRACT = {
   label: "Memory Get",
   name: "memory_get",
   parameters: MemoryGetSchema,
-  describe: ({ files }: MemorySourceContract) =>
-    `Safe exact excerpt read from ${files}. Session transcript paths are unsupported; use the available session-history workflow for session hits. Defaults to a bounded excerpt when lines are omitted and includes truncation/continuation info when more content exists. \`corpus=wiki\` reads registered compiled-wiki supplements. ${GET_READ_OUTCOME_GUIDANCE} ${SEARCH_CORPUS_OUTCOME_GUIDANCE}`,
+  describe: ({ files, citationsMode }: MemorySourceContract) =>
+    `Safe exact excerpt read from ${files}; read only the needed lines. Session transcript paths are unsupported. ${SESSION_RECALL_GUIDANCE} Defaults to a bounded excerpt when lines are omitted and includes truncation/continuation info when more content exists. \`corpus=wiki\` reads registered compiled-wiki supplements. ${GET_READ_OUTCOME_GUIDANCE} ${SEARCH_CORPUS_OUTCOME_GUIDANCE} ${describeMemoryCitations(citationsMode)}`,
 } as const;
 
 export type MemoryToolContract = (
@@ -140,7 +156,8 @@ export function buildMemoryPromptSection({
     return [];
   }
 
-  // Code mode may defer tool descriptions; recall and disclosure policy must stay here.
+  // Recall triggers and disclosure limits stay eager: Code Mode may defer tool descriptions.
+  // Retrieval recipes live in those descriptions.
   const guidance = hasMemorySearch
     ? `Use relevant evidence already present in the current conversation or current source excerpts directly. When an answer depends on prior work, decisions, dates, people, preferences, or todos not already present in the current turn, run memory_search without corpus to search the configured sources. Its status=ok sourceReads are current excerpts; answer from them when sufficient${
         hasMemoryGet

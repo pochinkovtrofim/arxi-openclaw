@@ -1,22 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import * as oauthLocks from "../agents/auth-profiles/oauth-profile-lock.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import type { AgentHarness } from "../agents/harness/types.js";
 import * as runtimePluginInstall from "../commands/runtime-plugin-install.js";
 import { clearConfigCache } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { whenAdmittedWizardSessionSettled } from "../gateway/server-methods/setup-admission.js";
-import * as setupExecution from "../gateway/server-methods/system-agent-execution.js";
-import * as providerChoices from "../plugins/provider-auth-choices.js";
-import * as providerRuntime from "../plugins/providers.runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -26,7 +17,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   fixture,
   modelRef,
-  setupLoginSession,
   setupMuseProvider,
   tempDirs,
 } from "./setup-inference-activate.test-support.js";

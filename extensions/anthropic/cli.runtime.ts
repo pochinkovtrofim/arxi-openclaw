@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import type {
   CliBackendExecuteContext,
+  CliBackendInputImage,
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionCloseReason,
   CliBackendLiveSessionEndCause,
@@ -13,7 +14,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { hasClaudeRawToolInvocation } from "./cli-output.js";
+import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
 import * as promptHooks from "./cli-runtime-prompt-context.js";
@@ -24,13 +25,8 @@ import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 
-/**
- * Host-internal, like the forwarded auth credential and not part of the plugin SDK: a host
- * whose history owner can change while the run lasts (a native login) passes a check for
- * where saved turn context leaves after startup, the prompt send and the prompt hook answer.
- */
+/** Host-internal, like the forwarded auth credential and not part of the plugin SDK. */
 export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
-  assertPrivateInputCurrent?: () => void;
   prepareCredentialUse?: () => Promise<void>;
 };
 type ClaudeCliTurn = {
@@ -76,6 +72,7 @@ type ClaudeCliSession = {
   currentTurn?: ClaudeCliTurn;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasInputLifecycle: boolean;
+  nativeSessionId?: string;
   closed: boolean;
   /** Why the next close happens, when more specific than its lifecycle reason. */
   endCause?: CliBackendLiveSessionEndCause;
@@ -108,24 +105,6 @@ function activeTurn(session: ClaudeCliSession): ClaudeCliTurn | undefined {
   } catch {
     return undefined;
   }
-}
-
-function privateInputHolds(turn: ClaudeCliTurn): boolean {
-  try {
-    turn.context.assertPrivateInputCurrent?.();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function carriesTurnContext(request: Record<string, unknown>, response: unknown): boolean {
-  return (
-    promptHooks.promptContextHookSlot(request.callback_id) >= 0 &&
-    isRecord(response) &&
-    isRecord(response.hookSpecificOutput) &&
-    response.hookSpecificOutput.additionalContext !== undefined
-  );
 }
 
 async function authorizeTool(
@@ -252,10 +231,24 @@ function createUserInput(
   text: string,
   uuid: string,
   hostGenerated = false,
+  images: readonly CliBackendInputImage[] = [],
 ) {
   return {
     type: "user",
-    message: { role: "user", content: text },
+    // Same-turn images go to the model as native content blocks; the first prompt uses @paths.
+    message: {
+      role: "user",
+      content: images.length
+        ? [
+            // Anthropic rejects empty text blocks; an image-only input sends just the images.
+            ...(text ? [{ type: "text", text }] : []),
+            ...images.map(({ data, mimeType }) => ({
+              type: "image",
+              source: { type: "base64", media_type: mimeType, data },
+            })),
+          ]
+        : text,
+    },
     parent_tool_use_id: null,
     uuid,
     // Claude saves synthetic input as a meta row: the model reads it, history never shows it.
@@ -281,8 +274,9 @@ async function injectInput(
   withCurrent: (submit: () => void) => Promise<void>,
   options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
     onSubmitted?: () => void;
+    images?: readonly CliBackendInputImage[];
   },
-): Promise<void> {
+) {
   const uuid = randomUUID();
   const started = createDeferred<void>();
   // Closing can reject the receipt while the write is still pending.
@@ -296,7 +290,7 @@ async function injectInput(
     turn.injectedInputs.set(uuid, { text, started, promptContext: options?.promptContext });
     turn.submittedInputUuids.add(uuid);
     written = session.transport.send(
-      createUserInput(turn.context, text, uuid, options?.promptOrigin === "host"),
+      createUserInput(turn.context, text, uuid, options?.promptOrigin === "host", options?.images),
     );
     // Host admission cleanup may await after the synchronous write.
     void written.catch(() => {});
@@ -317,6 +311,8 @@ async function injectInput(
     // An observer cannot undo input the process already holds.
   }
   await started.promise;
+  const { nativeSessionId: cliSessionId } = session;
+  return cliSessionId ? { cliSessionId, externalId: uuid } : undefined;
 }
 
 function endCauseOf(reason: CliBackendLiveSessionCloseReason): CliBackendLiveSessionEndCause {
@@ -345,7 +341,7 @@ function closeSession(
   session.transport?.close();
 }
 
-function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
+function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
   // Nested Agent and Workflow descendants can outlive their foreground parent without a
   // parent-lane receipt. A warm process would lend them the next turn's tool and MCP authority.
   const holdsBackgroundTasks =
@@ -359,12 +355,14 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
   );
   turn.controller.abort();
   turn.events.end();
-  if (!session.capability || holdsBackgroundTasks || orphanedInput) {
+  if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     // A failed parent does not stop native background continuations. Never lend them a new turn.
     // Input written into a turn that ended unanswered is the same kind of debt.
     if (holdsBackgroundTasks || orphanedInput) {
       session.endCause = holdsBackgroundTasks ? "background-tasks" : "orphaned-input";
     }
+    // A turn that ended in an error result (for example a usage limit) gains nothing from a
+    // warm process; keeping it would pile up idle processes through repeated failures.
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
     session.idleTimer = setTimeout(
@@ -405,6 +403,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       );
       return;
     }
+    // Input may name a fork's parent; only native output identifies the transcript.
+    session.nativeSessionId =
+      typeof message.session_id === "string" ? message.session_id : undefined;
     session.hasInputLifecycle =
       Array.isArray(message.capabilities) && message.capabilities.includes("msg_lifecycle_v1");
   }
@@ -526,11 +527,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let failed = false;
   if (message.type === "result") {
-    const failed =
-      message.is_error === true ||
-      (typeof message.subtype === "string" && message.subtype.startsWith("error")) ||
-      (typeof message.result === "string" && hasClaudeRawToolInvocation(message.result));
+    failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
     const runTaskId =
@@ -590,7 +589,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
   if (completesTurn) {
-    completeTurn(session, turn);
+    completeTurn(session, turn, failed);
   }
 }
 
@@ -709,10 +708,7 @@ export async function* executeClaudeCli(
             // The transport invokes this synchronously at its final write, after all awaits.
             return () => {
               if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
-                // Saved turn context leaves here, so it takes the private-input check too.
-                return carriesTurnContext(request, response) && !privateInputHolds(admittedTurn)
-                  ? {}
-                  : response;
+                return response;
               }
               const message = "The OpenClaw run is no longer active.";
               if (request.subtype === "can_use_tool") {
@@ -748,7 +744,6 @@ export async function* executeClaudeCli(
       }
       await context.prepareCredentialUse?.();
       context.assertCurrent?.();
-      context.assertPrivateInputCurrent?.();
       if (session.closed || session.currentTurn !== turn) {
         throw turn.error ?? new Error("Claude CLI closed before its prompt was accepted.");
       }
@@ -787,6 +782,7 @@ export async function* executeClaudeCli(
       context.onRequestSent?.();
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
+        acceptsImages: true,
         queueMessage: (text, withCurrent, options) =>
           injectInput(session, turn, text, withCurrent, options),
       });

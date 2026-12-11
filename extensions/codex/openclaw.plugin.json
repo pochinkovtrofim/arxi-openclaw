@@ -6,6 +6,46 @@
   "providerCatalogEntry": "./provider-discovery.ts",
   "backupResources": [
     {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/state_5.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/goals_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/memories_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/memories_v2_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/queue_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/thread_history_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/agent_message_board_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/message_board_guardian_1.sqlite"
+    },
+    {
       "disposition": "regenerable",
       "scope": "agent",
       "relativePath": "codex-home/tmp/arg0"
@@ -19,6 +59,11 @@
       "disposition": "regenerable",
       "scope": "agent",
       "relativePath": "codex-home/.tmp/bundled-marketplaces"
+    },
+    {
+      "disposition": "regenerable",
+      "scope": "agent",
+      "relativePath": "codex-home/.sqlite-maintenance.lock"
     },
     {
       "disposition": "regenerable",
@@ -412,6 +457,7 @@
           },
           "url": { "type": "string" },
           "authToken": { "type": ["string", "object"] },
+          "tlsPeerCertificate": { "type": "string", "minLength": 1, "maxLength": 16384 },
           "headers": {
             "type": "object",
             "additionalProperties": { "type": ["string", "object"] }

@@ -5,5 +5,6 @@
 ## Verification
 
 - [ ] `pnpm tsgo:core` / `pnpm tsgo:extensions`
-- [ ] Focused tests / Ro fork suites (`fork`, `fork-changed`, `fork-ops`)
-- [ ] No secrets, owner data, or private logs included
+- [ ] `pnpm build`
+- [ ] Focused Vitest tests (`pnpm test -- <affected test files>`)
+- [ ] No secrets, personal data, or private logs included

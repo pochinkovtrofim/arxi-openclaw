@@ -88,11 +88,12 @@ export async function runSummarizationCompletion(
   });
 }
 
-/** @internal The host owns requests; a worker may render each budget from its captured source. */
-export async function runSummarizationCompletionFromSource(
-  params: Omit<SummarizationCompletionParams, "messages">,
-  serialize: (maxChars: number) => BoundedConversation | Promise<BoundedConversation>,
-): Promise<Result<string, CompactionError>> {
+/** Instructions that follow the conversation; a warm request sends them after its own history. */
+export function formatSummaryInstructions(params: {
+  prompt: string;
+  customInstructions?: string;
+  previousSummary?: string;
+}): string {
   let instructions = "";
   if (params.previousSummary) {
     instructions += `<previous-summary>\n${params.previousSummary}\n</previous-summary>\n\n`;
@@ -102,6 +103,15 @@ export async function runSummarizationCompletionFromSource(
   if (params.customInstructions) {
     instructions += `\n\nAdditional focus: ${params.customInstructions}`;
   }
+  return instructions;
+}
+
+/** @internal The host owns requests; a worker may render each budget from its captured source. */
+export async function runSummarizationCompletionFromSource(
+  params: Omit<SummarizationCompletionParams, "messages">,
+  serialize: (maxChars: number) => BoundedConversation | Promise<BoundedConversation>,
+): Promise<Result<string, CompactionError>> {
+  const instructions = formatSummaryInstructions(params);
   const { model, thinkingLevel, maxTokens, signal, apiKey, headers } = params;
   // The serialized conversation is sent once and never read again; caching it
   // would only pay the cache-write premium over plain input.
@@ -131,7 +141,7 @@ export async function runSummarizationCompletionFromSource(
   } else {
     const windowChars =
       ((contextWindow - completionTokens - SUMMARY_FRAMING_TOKENS) * CHARS_PER_TOKEN_ESTIMATE) /
-      SUMMARY_WINDOW_SAFETY_MARGIN;
+      (SUMMARY_WINDOW_SAFETY_MARGIN * (params.runtime?.internalSummaryInputTokenScale ?? 1));
     const available = Math.floor(
       windowChars -
         estimateStringChars(SUMMARIZATION_SYSTEM_PROMPT) -
@@ -168,8 +178,13 @@ export async function runSummarizationCompletionFromSource(
     }
     const omissionNote =
       conversation.omittedEntries > 0 ? `${OMITTED_ENTRIES_INSTRUCTION}\n\n` : "";
+    const prefix = "<conversation>\n";
     const context = createSummarizationContext(
-      `<conversation>\n${conversation.text}\n</conversation>\n\n${omissionNote}${instructions}`,
+      `${prefix}${conversation.text}\n</conversation>\n\n${omissionNote}${instructions}`,
+      conversation.dataRanges?.map(({ start, end }) => ({
+        start: prefix.length + start,
+        end: prefix.length + end,
+      })),
     );
     response = params.streamFn
       ? await consumeAgentCoreStream(

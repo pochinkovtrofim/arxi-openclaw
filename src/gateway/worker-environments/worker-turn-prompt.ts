@@ -138,6 +138,7 @@ export async function prepareWorkerTurnPrompt(params: {
     setup,
     bootstrap,
     remoteWorkspace: true,
+    workerPlacement: true,
     referencePaths: { docsPath: null, sourcePath: null },
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
@@ -257,7 +258,6 @@ export async function prepareWorkerTurnPrompt(params: {
       model: model.id,
       api: model.api,
       baseUrl: model.baseUrl,
-      inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates === true,
       personalProfile: turn.sessionUserProfileId,
       harness: "openclaw",
       surface: params.surface.presentation.codeMode.enabled ? "code-mode" : "direct",
@@ -312,7 +312,6 @@ export async function prepareWorkerTurnPrompt(params: {
     };
   }
   const context = await prepareEmbeddedAttemptPromptContext({
-    ...transcriptPolicy,
     attempt,
     messages: params.history,
     prompt: assembly,
@@ -349,7 +348,5 @@ export async function prepareWorkerTurnPrompt(params: {
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
     runtimeContext: isRawModelRun ? undefined : context.runtimeContextFragments,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
-    includeEmptySnapshots: transcriptPolicy.appendOnlyRuntimeContext === true,
   };
 }

@@ -24,11 +24,6 @@ const distDir = path.join(rootDir, "dist");
 const outputPath = path.join(distDir, "cli-startup-metadata.json");
 const extensionsDir = path.join(rootDir, "extensions");
 const ROOT_HELP_RENDER_TIMEOUT_MS = 120_000;
-const ROOT_HELP_RENDER_PHASES = [
-  "root-help: importing",
-  "root-help: rendering",
-  "root-help: rendered",
-];
 const COMMAND_HELP_RENDER_TIMEOUT_MS = 120_000;
 const COMMAND_HELP_RENDER_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const COMMAND_HELP_RENDER_KILL_GRACE_MS = 5_000;
@@ -457,7 +452,6 @@ async function spawnText(
     onTerminalFailure?: (error: Error) => void;
     signal?: AbortSignal;
     spawnProcess?: typeof spawn;
-    stderrPhases?: readonly string[];
     timeoutMs: number;
   },
 ): Promise<string> {
@@ -492,6 +486,7 @@ async function spawnText(
     let forceKillInFlight = false;
     let childClosedResult: { code: number | null; signal: NodeJS.Signals | null } | null = null;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const processGroupWait = new AbortController();
     const signalChild = (signal: NodeJS.Signals) => {
       terminateManagedChild(child, signal, {
         onProcessGroupSignalError: (error) => {
@@ -520,6 +515,7 @@ async function spawnText(
         useProcessGroup,
         clampPollToDeadline: true,
         pollIntervalMs: 25,
+        signal: processGroupWait.signal,
       });
     const recordTerminalFailure = (error: Error) => {
       if (terminalFailure) {
@@ -533,17 +529,14 @@ async function spawnText(
       kind: Parameters<typeof createSpawnTextFailure>[0]["kind"],
       detail: string,
       cause?: unknown,
-    ) => {
-      // Report only a caller-owned fixed phase, never arbitrary stderr on a timeout.
-      const phase = options.stderrPhases?.findLast((marker) => stderr.includes(marker));
-      return createSpawnTextFailure({
+    ) =>
+      createSpawnTextFailure({
         cause,
-        detail: phase ? `${detail} (last phase: ${phase})` : detail,
+        detail,
         failureMessage: options.failureMessage,
         kind,
         startedAt,
       });
-    };
     const fail = (
       kind: Parameters<typeof createSpawnTextFailure>[0]["kind"],
       detail: string,
@@ -562,6 +555,7 @@ async function spawnText(
         return;
       }
       settled = true;
+      processGroupWait.abort();
       clearTimeout(timeout);
       if (killTimer) {
         clearTimeout(killTimer);
@@ -602,6 +596,9 @@ async function spawnText(
             ? waitForProcessGroupExit(Date.now() + killGraceMs)
             : Promise.resolve(true);
           void forceDrain.then((drained) => {
+            if (settled) {
+              return;
+            }
             forceKillInFlight = false;
             if (!drained) {
               processTreeCleanupFailure = Object.assign(
@@ -746,14 +743,11 @@ async function renderBundledRootHelpText(
     env: renderContext.env,
   } satisfies RootHelpRenderOptions;
   const inlineModule = [
-    `process.stderr.write(${JSON.stringify(ROOT_HELP_RENDER_PHASES[0] + "\n")});`,
     `const mod = await import(${JSON.stringify(moduleUrl)});`,
     "if (typeof mod.outputRootHelp !== 'function') {",
     `  throw new Error(${JSON.stringify(`Bundle ${bundleIdentity.bundleName} does not export outputRootHelp.`)});`,
     "}",
-    `process.stderr.write(${JSON.stringify(ROOT_HELP_RENDER_PHASES[1] + "\n")});`,
     `await mod.outputRootHelp(${JSON.stringify(renderOptions)});`,
-    `process.stderr.write(${JSON.stringify(ROOT_HELP_RENDER_PHASES[2] + "\n")});`,
     "process.exit(0);",
   ].join("\n");
   return await spawnText(["--input-type=module", "--eval", inlineModule], {
@@ -763,7 +757,6 @@ async function renderBundledRootHelpText(
     failureMessage: `Failed to render bundled root help from ${bundleIdentity.bundleName}`,
     onTerminalFailure: taskContext?.reportFailure,
     signal: taskContext?.signal,
-    stderrPhases: ROOT_HELP_RENDER_PHASES,
     timeoutMs: ROOT_HELP_RENDER_TIMEOUT_MS,
   });
 }
@@ -784,14 +777,11 @@ async function renderSourceRootHelpText(
     env: renderContext.env,
   } satisfies RootHelpRenderOptions;
   const inlineModule = [
-    `process.stderr.write(${JSON.stringify(ROOT_HELP_RENDER_PHASES[0] + "\n")});`,
     `const mod = await import(${JSON.stringify(moduleUrl)});`,
     "if (typeof mod.outputRootHelp !== 'function') {",
     `  throw new Error(${JSON.stringify("Source root-help module does not export outputRootHelp.")});`,
     "}",
-    `process.stderr.write(${JSON.stringify(ROOT_HELP_RENDER_PHASES[1] + "\n")});`,
     `await mod.outputRootHelp(${JSON.stringify(renderOptions)});`,
-    `process.stderr.write(${JSON.stringify(ROOT_HELP_RENDER_PHASES[2] + "\n")});`,
     "process.exit(0);",
   ].join("\n");
   return await spawnText(["--import", "tsx", "--input-type=module", "--eval", inlineModule], {
@@ -800,7 +790,6 @@ async function renderSourceRootHelpText(
     failureMessage: "Failed to render source root help",
     onTerminalFailure: taskContext?.reportFailure,
     signal: taskContext?.signal,
-    stderrPhases: ROOT_HELP_RENDER_PHASES,
     timeoutMs: ROOT_HELP_RENDER_TIMEOUT_MS,
   });
 }

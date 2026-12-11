@@ -13,6 +13,7 @@ import type { CliBackendConfig, CliBackendPromptContext } from "../../plugins/cl
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { settleCurrentReadPreparations } from "../../shared/current-read-authority.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { buildCliSessionDriftNote } from "../cli-session-drift.js";
 import { buildTemporalContextText } from "../date-time.js";
 import type { ResolvedPromptBuildHookResult } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
@@ -21,14 +22,18 @@ import {
   buildCurrentInboundPrompt,
   buildRuntimeContextCustomMessage,
 } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { remapSkillReferencePaths } from "../embedded-agent-runner/sandbox-skills.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
-import { appendModelIdentitySystemPrompt, buildModelIdentityPromptLine } from "../system-prompt.js";
+import { sessionProjectGuidanceSource } from "../session-project-guidance.js";
+import {
+  appendModelIdentitySystemPrompt,
+  buildModelIdentityPromptLine,
+} from "../system-prompt-model-identity.js";
 import { buildProactiveSubagentOrchestrationSection } from "../ultra-orchestration.js";
-import { createCliRunCurrentAssertion } from "./execution-target.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliSkillsPrompt } from "./skills-prompt.js";
 import type { CliReusableSession, RunCliAgentParams } from "./types.js";
@@ -198,13 +203,21 @@ export function composeCliPromptContext(prompt: string, context?: CliBackendProm
   return context?.appendContext ? `${prepended}\n\n${context.appendContext}` : prepended;
 }
 
-export async function prepareCliSystemPrompt(
-  params: Omit<
-    Parameters<typeof import("./helpers.js").buildCliAgentSystemPrompt>[0],
-    "preparedModelRuntime" | "preparedGitCoauthorPrompt" | "preparedRepoRoot"
-  >,
-): Promise<string> {
+export async function prepareCliSystemPrompt({
+  requester,
+  ...params
+}: Omit<
+  Parameters<typeof import("./helpers.js").buildCliAgentSystemPrompt>[0],
+  | "preparedModelRuntime"
+  | "preparedGitCoauthorPrompt"
+  | "preparedRepoRoot"
+  | "requesterProfileId"
+  | "prepareSessionProjectGuidance"
+> & {
+  requester?: { operatorAuthority?: AdmittedRunOperatorAuthority; senderIsOwner?: boolean };
+}): Promise<string> {
   const { buildCliAgentSystemPrompt } = await import("./helpers.js");
+  const requesterProfileId = requester?.operatorAuthority?.profileId;
   let preparedModelRuntime:
     | import("../prepared-model-runtime.types.js").PreparedModelRuntimeSnapshot
     | undefined;
@@ -213,10 +226,13 @@ export async function prepareCliSystemPrompt(
       await import("../prepared-model-runtime-generation-scope.js");
     const generation = getPreparedModelRuntimePluginGeneration();
     const borrowed = generation ? getPreparedModelRuntimeBorrowedSnapshot(generation) : undefined;
+    const { preparedModelRuntimeConfigsMatch } = await import("../prepared-model-runtime.js");
     if (
-      borrowed?.config === params.config &&
+      borrowed &&
       borrowed.agentId === params.agentId &&
-      borrowed.workspaceDir === params.workspaceDir
+      borrowed.workspaceDir === params.workspaceDir &&
+      // Channel turns run on an equivalent config clone; match by fingerprint like lease borrowing.
+      preparedModelRuntimeConfigsMatch(borrowed.config, params.config)
     ) {
       preparedModelRuntime = borrowed;
     } else {
@@ -230,7 +246,7 @@ export async function prepareCliSystemPrompt(
   }
   const [, preparedGitCoauthorPrompt, preparedTtsPreferences] = await settleCurrentReadPreparations(
     [
-      prepareActiveNodeContext(params.requesterProfileId),
+      prepareActiveNodeContext(requesterProfileId),
       resolveSessionGitCoauthorPrompt({
         config: params.config,
         agentId: params.agentId,
@@ -243,6 +259,15 @@ export async function prepareCliSystemPrompt(
   const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
   return buildCliAgentSystemPrompt({
     ...params,
+    requesterProfileId,
+    prepareSessionProjectGuidance: sessionProjectGuidanceSource({
+      workspaceDir: runtimeCwd,
+      config: params.config,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      entry: params.preparedSessionEntry,
+      ...requester,
+    }),
     preparedRepoRoot: await prepareAgentPromptRepoRoot({
       sessionId: params.sessionId,
       config: params.config,
@@ -309,6 +334,22 @@ export function buildCliCurrentPrompt(
   };
 }
 
+export function prepareCliToolResolvedPrompt(
+  run: RunCliAgentParams,
+  messageToolAvailable: boolean,
+  skills: Awaited<ReturnType<typeof resolveCliSkillsPrompt>>,
+): string {
+  if (run.controlOperation !== undefined) {
+    return run.prompt;
+  }
+  const prompt =
+    run.finalizePromptForResolvedTools?.({ prompt: run.prompt, messageToolAvailable }) ??
+    run.prompt;
+  return run.skillsSnapshot?.librarySelections?.length
+    ? remapSkillReferencePaths(prompt, skills.usagePaths)
+    : prompt;
+}
+
 export async function prepareCliPromptSources(params: {
   run: RunCliAgentParams;
   workspaceDir: string;
@@ -324,13 +365,6 @@ export async function prepareCliPromptSources(params: {
   preparedSkills: Awaited<ReturnType<typeof resolveCliSkillsPrompt>>;
 }> {
   const { run, workspaceDir, cwd, agentId } = params;
-  const assertCurrent = run.admittedRunContext
-    ? createCliRunCurrentAssertion({ ...run, admittedRunContext: run.admittedRunContext })
-    : () => {
-        run.assertCurrent?.();
-        run.abortSignal?.throwIfAborted();
-        run.preparedRunAdmission?.assertSourceCurrent();
-      };
   const [openClawReferences, preparedSkills] = await settleCurrentReadPreparations([
     params.skipTurnPreparation
       ? { docsPath: null, sourcePath: null }
@@ -345,7 +379,6 @@ export async function prepareCliPromptSources(params: {
     params.skipTurnPreparation || params.skipSkills
       ? { prompt: "" }
       : resolveCliSkillsPrompt({
-          assertCurrent,
           run,
           workspaceDir,
           executionWorkspaceDir: cwd,
@@ -354,6 +387,5 @@ export async function prepareCliPromptSources(params: {
           sessionKey: run.sessionKey?.trim() || run.sessionId,
         }),
   ] as const);
-  assertCurrent();
   return { openClawReferences, preparedSkills };
 }

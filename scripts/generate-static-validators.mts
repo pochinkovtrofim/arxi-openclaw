@@ -3,10 +3,10 @@ import { fileURLToPath } from "node:url";
 import { format } from "oxfmt";
 import type { XSchema } from "typebox/schema";
 import {
-  EvaluateInput,
-  question,
-  VendorResult,
-} from "../extensions/typesafe/src/schema-definition.js";
+  AutomationLastMeaningfulResultSchema,
+  AutomationResultSchema,
+} from "../packages/gateway-protocol/src/schema/cron-automation-result.js";
+import { CyberAccessProgramSchema } from "../packages/gateway-protocol/src/schema/sessions-row.js";
 import { ThemeJsonSchema } from "../src/agents/modes/interactive/theme/theme-schema.js";
 import { ModelRegistryConfigSchema } from "../src/agents/sessions/model-registry-schema-definition.js";
 import { PresenceLocationResultSchema } from "../src/gateway/server-methods/presence-location-schema.js";
@@ -32,6 +32,26 @@ const targets: Array<{
   additionalLintRules?: readonly string[];
   entries: Array<{ name: string; schema: XSchema; type: string }>;
 }> = [
+  {
+    outputBase: "src/cron/persisted-validators.generated",
+    entries: [
+      {
+        name: "isAutomationResult",
+        schema: AutomationResultSchema,
+        type: 'import("../../packages/gateway-protocol/src/schema/cron-automation-result.js").AutomationResult',
+      },
+      {
+        name: "isAutomationLastMeaningfulResult",
+        schema: AutomationLastMeaningfulResultSchema,
+        type: 'NonNullable<import("./types.js").CronJobState["lastMeaningfulResult"]>',
+      },
+      {
+        name: "isCronCyberAccessProgram",
+        schema: CyberAccessProgramSchema,
+        type: 'import("../../packages/gateway-protocol/src/schema/sessions-row.js").CyberAccessProgram',
+      },
+    ],
+  },
   {
     outputBase: "src/agents/sessions/model-registry-validator.generated",
     entries: [
@@ -115,26 +135,6 @@ const targets: Array<{
         name: "validatePresenceLocationResult",
         schema: PresenceLocationResultSchema,
         type: "PresenceLocationResult",
-      },
-    ],
-  },
-  {
-    outputBase: "extensions/typesafe/src/schema-validator.generated",
-    entries: [
-      {
-        name: "isEvaluationInput",
-        schema: EvaluateInput,
-        type: 'import("./schema-definition.js").EvaluationInput',
-      },
-      {
-        name: "isEvaluation",
-        schema: VendorResult,
-        type: 'import("./schema-definition.js").Evaluation',
-      },
-      {
-        name: "isEvaluationQuestion",
-        schema: question,
-        type: 'import("./schema-definition.js").EvaluationInput["questions"][string]',
       },
     ],
   },

@@ -26,6 +26,7 @@ import { createLeaseHeartbeatState } from "../state/openclaw-state-lease-heartbe
 import * as leaseHeartbeat from "../state/openclaw-state-lease-heartbeat.js";
 import { renewOpenClawStateLeaseInTransaction } from "../state/openclaw-state-lease-store.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as containerEnvironment from "./container-environment.js";
 import * as machineIdentity from "./current-machine-identity.js";
 import { mockLinuxNamespace } from "./gateway-lock-namespace.test-support.js";
 import {
@@ -294,7 +295,7 @@ describe("Gateway owner lease", () => {
       },
     });
     if (!reclaim) {
-      expect(() => owner.acquire()).toThrow("openclaw gateway recover-lock");
+      expect(() => owner.acquire()).toThrow("cannot verify Gateway ownership from this process");
       expect(readGatewayOwnerLease({ env: owner.env })?.owner).toBe("previous-generation");
       return;
     }
@@ -383,46 +384,43 @@ describe("Gateway owner lease", () => {
     },
   );
 
+  const stale = GATEWAY_OWNER_HEARTBEAT_STALE_MS + 1;
   it.each([
-    { kind: "crashed legacy", age: GATEWAY_OWNER_HEARTBEAT_STALE_MS + 1 },
-    { kind: "crashed qualified", age: GATEWAY_OWNER_HEARTBEAT_STALE_MS + 1 },
-    { kind: "foreign namespace", age: 0, pid: process.pid },
-    { kind: "foreign namespace", age: 0 },
-    { kind: "foreign namespace", age: GATEWAY_OWNER_HEARTBEAT_STALE_MS },
-    { kind: "foreign namespace", age: GATEWAY_OWNER_HEARTBEAT_STALE_MS + 1 },
-    { kind: "unavailable namespace", age: 0 },
-    { kind: "invalid namespace", age: 0 },
-  ] as const)("preserves $kind with a $age ms heartbeat (PID $pid)", async (row) => {
+    { kind: "crashed legacy", age: stale, namespace: null },
+    { kind: "crashed qualified", age: stale, namespace: "foreign", reclaim: true },
+    { kind: "foreign namespace", age: 0, namespace: "foreign", pid: process.pid },
+    { kind: "foreign namespace", age: 0, namespace: "foreign" },
+    { kind: "foreign namespace", age: GATEWAY_OWNER_HEARTBEAT_STALE_MS, namespace: "foreign" },
+    { kind: "foreign namespace", age: stale, namespace: "foreign", reclaim: true },
+    { kind: "namespace proof required", age: stale, namespace: "foreign", requireProof: true },
+    { kind: "unavailable namespace", age: 0, namespace: null },
+    { kind: "invalid namespace", age: 0, namespace: { platform: "unknown" } },
+  ])("handles $kind with a $age ms heartbeat", async ({ kind, namespace, age, ...scenario }) => {
+    vi.stubEnv("OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF", scenario.requireProof ? "1" : undefined);
+    vi.spyOn(containerEnvironment, "isContainerEnvironment").mockReturnValue(false);
     await using owner = fixture();
-    const { kind, age } = row;
-    const unqualified = kind === "unavailable namespace" || kind === "invalid namespace";
-    const namespace = unqualified ? null : mockLinuxNamespace(owner.env.OPENCLAW_STATE_DIR);
-    if (kind === "foreign namespace") {
-      vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    }
+    const local = mockLinuxNamespace(owner.env.OPENCLAW_STATE_DIR);
+    const host = kind === "foreign namespace" ? local.host : "previous-container";
+    const foreign = { ...local, host, pidNsInode: String(BigInt(local.pidNsInode) + 1n) };
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
     seedOwner(owner.env, {
-      pid: "pid" in row ? row.pid : 2_147_483_647,
-      ...(kind.startsWith("crashed") || unqualified ? { host: "previous-container" } : {}),
+      pid: scenario.pid ?? 2_147_483_647,
+      host,
       ...(kind.startsWith("crashed") ? { expiresAt: null } : {}),
-      processNamespace:
-        kind === "crashed legacy" || kind === "unavailable namespace"
-          ? null
-          : kind === "invalid namespace"
-            ? { platform: "unknown" }
-            : {
-                ...namespace,
-                ...(kind === "crashed qualified" ? { host: "previous-container" } : {}),
-                pidNsInode: "foreign",
-              },
+      processNamespace: namespace === "foreign" ? foreign : namespace,
       heartbeatAt: Date.now() - age,
     });
-    expect(() => owner.acquire()).toThrow(
-      unqualified ? "heartbeat age does not prove" : "openclaw gateway recover-lock",
-    );
-    expect(readGatewayOwnerLease({ env: owner.env })).toMatchObject({
-      owner: "previous-generation",
-      state: "unknown",
-    });
+    if (scenario.reclaim) {
+      const lease = owner.acquire();
+      await lease.ready;
+      expect(lease.previousOwner).toMatchObject({ owner: "previous-generation", state: "dead" });
+      expect(readGatewayOwnerLease({ env: owner.env })?.owner).toBe(lease.owner);
+    } else {
+      expect(() => owner.acquire()).toThrow("cannot verify Gateway ownership");
+      const current = readGatewayOwnerLease({ env: owner.env });
+      expect(current).toMatchObject({ owner: "previous-generation", state: "unknown" });
+      expect(current?.heartbeatAt).toBe(Date.now() - age);
+    }
   });
 
   it.each(["local identity unavailable", "different host boot"] as const)(
@@ -462,7 +460,7 @@ describe("Gateway owner lease", () => {
         platform.mockRestore();
       }
       try {
-        expect(() => owner.acquire()).toThrow("heartbeat age does not prove");
+        expect(() => owner.acquire()).toThrow("cannot verify Gateway ownership from this process");
         expect(readGatewayOwnerLease({ env: owner.env })?.owner).toBe("previous-generation");
         if (condition === "local identity unavailable") {
           expect(failedProbe).toHaveBeenCalled();
@@ -493,7 +491,7 @@ describe("Gateway owner lease", () => {
       const run = vi.fn();
       await expect(
         withDoctorSqliteMaintenanceLock({ env, operation: "state repair", run }),
-      ).rejects.toThrow("openclaw gateway recover-lock");
+      ).rejects.toThrow("cannot verify Gateway ownership from this process");
       expect(run).not.toHaveBeenCalled();
       expectBytesEqual(fs.readFileSync(databasePath), before, databasePath);
       if (condition === "quarantined") {
@@ -560,7 +558,9 @@ describe("Gateway owner lease", () => {
       await expect(
         withDoctorSqliteMaintenanceLock({ env, operation: "state repair", run }),
       ).rejects.toThrow(
-        ambiguous ? "ambiguous during maintenance" : "openclaw gateway recover-lock",
+        ambiguous
+          ? "ambiguous during maintenance"
+          : "cannot verify Gateway ownership from this process",
       );
       expect(run).not.toHaveBeenCalled();
       expectBytesEqual(fs.readFileSync(databasePath), before, databasePath);
@@ -592,48 +592,14 @@ describe("Gateway owner lease", () => {
         await expect(inspection).resolves.toBe("inspected");
         expect(run).toHaveBeenCalledOnce();
       } else {
-        await expect(inspection).rejects.toThrow("openclaw gateway recover-lock");
+        await expect(inspection).rejects.toThrow(
+          "cannot verify Gateway ownership from this process",
+        );
         expect(run).not.toHaveBeenCalled();
       }
       expectBytesEqual(fs.readFileSync(databasePath), before, databasePath);
       expect(readQuarantine()).toContain(reason);
       expect(() => readGatewayOwnerLease({ env, current: true })).toThrow(reason);
-    },
-  );
-
-  it.each([false, true])(
-    "startup waits at most 95 seconds for an unverifiable lease (renewing=%s)",
-    async (renewing) => {
-      let env: NodeJS.ProcessEnv;
-      let now = Date.now();
-      const began = now;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      {
-        await using owner = fixture();
-        env = owner.env;
-        seedOwner(env, { host: "previous-container" });
-      }
-      const startup = acquireLock(env, {
-        now: () => now,
-        sleep: async (ms) => {
-          expect(ms).toBe(5_000);
-          // Resume at the deadline without repeatedly booting physical heartbeat workers.
-          now = began + 95_000;
-          if (renewing) {
-            withOpenClawStateStartupMigrationCheckpointDatabase(
-              (db) => {
-                db.prepare(
-                  "UPDATE state_leases SET heartbeat_at = ? WHERE scope = 'gateway-owner'",
-                ).run(now);
-              },
-              { env },
-            );
-          }
-        },
-      });
-      await expect(startup).rejects.toThrow("openclaw gateway recover-lock");
-      expect(readGatewayOwnerLease({ env })?.owner).toBe("previous-generation");
-      expect(now - began).toBe(95_000);
     },
   );
 
@@ -671,18 +637,6 @@ describe("Gateway owner lease", () => {
     },
   );
 
-  it("retries a transient own-process identity lookup before publishing", async () => {
-    await using owner = fixture();
-    const { env } = owner;
-    const readStartTime = pidAlive.getFileLockProcessStartTime;
-    vi.spyOn(pidAlive, "getFileLockProcessStartTime")
-      .mockReturnValueOnce(null)
-      .mockImplementation(readStartTime);
-    const lease = owner.acquire();
-    await lease.ready;
-    expect(readGatewayOwnerLease({ env })?.state).toBe("live");
-  });
-
   it("publishes its state file provenance after Gateway startup admission and listening", async () => {
     const state = await createOpenClawTestState({ label: "gateway-owner-provenance" });
     try {
@@ -700,12 +654,21 @@ describe("Gateway owner lease", () => {
           "fixture:state-file",
         );
 
+        expect(readGatewayOwnerLease({ env: state.env })?.externalRestartReceipt).toBeUndefined();
+        await lock?.publishExternalRestartReceipt?.();
+        const first = readGatewayOwnerLease({ env: state.env })?.externalRestartReceipt;
+        expect(first).toEqual(expect.any(String));
         lock?.markListening?.();
-
-        expect(readGatewayOwnerLease({ env: state.env, current: true })).toMatchObject({
+        const listening = readGatewayOwnerLease({ env: state.env, current: true });
+        expect(listening).toMatchObject({
+          externalRestartReceipt: first,
           listeningAt: expect.any(Number),
           stateDatabaseProvenance: "fixture:state-file",
         });
+        await lock?.publishExternalRestartReceipt?.();
+        const next = await readGatewayOwnerLeaseAsync({ env: state.env });
+        expect(next?.externalRestartReceipt).not.toBe(first);
+        expect(next).toEqual({ ...listening, externalRestartReceipt: expect.any(String) });
       } finally {
         await lock?.release();
       }
@@ -719,7 +682,7 @@ describe("Gateway owner lease", () => {
     const { env } = owner;
     const startHeartbeat = leaseHeartbeat.startOpenClawStateLeaseHeartbeat;
     vi.spyOn(leaseHeartbeat, "startOpenClawStateLeaseHeartbeat").mockImplementation((params) => {
-      expect(params.heartbeatMs).toBe(100_000);
+      expect(params.heartbeatMs).toBe(15_000);
       return startHeartbeat({ ...params, heartbeatMs: 100 });
     });
     const lookup = vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockReturnValue(null);
@@ -1002,7 +965,7 @@ describe("Gateway owner lease", () => {
     });
     expect(() => owner.acquire()).toThrow(
       previous.label === "foreign host"
-        ? "heartbeat age does not prove"
+        ? "cannot verify Gateway ownership from this process"
         : "Another Gateway owner lease is still active",
     );
     expect(readGatewayOwnerLease({ env })?.owner).toBe("previous-generation");
@@ -1031,6 +994,8 @@ describe("Gateway owner lease", () => {
     );
     expect(() => lease.markListening()).toThrow("owner changed before listening publication");
     expect(readGatewayOwnerLease({ env })?.listeningAt).toBeUndefined();
+    await expect(lease.publishExternalRestartReceipt()).rejects.toThrow();
+    expect(readGatewayOwnerLease({ env })?.externalRestartReceipt).toBeUndefined();
     await lease.release();
     expect(readGatewayOwnerLease({ env })?.owner).toBe("replacement");
   });

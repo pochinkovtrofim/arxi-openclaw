@@ -145,4 +145,18 @@ describe("agent defaults schema", () => {
     expect(AgentDefaultsSchema.safeParse({ heartbeat }).success).toBe(false);
     expect(AgentEntrySchema.safeParse({ id: "ops", heartbeat }).success).toBe(false);
   });
+
+  it("accepts boolean and duration-string promptCacheKeepWarm settings", () => {
+    for (const promptCacheKeepWarm of [true, false, "12h"]) {
+      expect(AgentDefaultsSchema.parse({ promptCacheKeepWarm })?.promptCacheKeepWarm).toBe(
+        promptCacheKeepWarm,
+      );
+    }
+    for (const promptCacheKeepWarm of [12, null, { enabled: true }]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ promptCacheKeepWarm }),
+        "promptCacheKeepWarm",
+      );
+    }
+  });
 });

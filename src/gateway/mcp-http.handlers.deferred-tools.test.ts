@@ -32,10 +32,10 @@ describe("Gateway MCP loopback deferred tools", () => {
     expect(listed.some((entry) => entry._meta)).toBe(false);
   });
 
-  it("marks exact names and prefixes for Claude Code's tool search and keeps the rest loaded", async () => {
+  it("marks deferred tools false and non-deferred tools alwaysLoad true for Claude Code's tool search", async () => {
     const listed = await list(["sessions_spawn", "google_workspace__google_artifact_*"]);
     expect(listed.map((entry) => [entry.name, entry._meta])).toEqual([
-      ["browser", undefined],
+      ["browser", { "anthropic/alwaysLoad": true }],
       ["sessions_spawn", { "anthropic/alwaysLoad": false }],
       ["google_workspace__google_artifact_get", { "anthropic/alwaysLoad": false }],
     ]);
