@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { registerAcpRuntimeBackend, unregisterAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -10,8 +10,7 @@ import {
 import { buildScheduledExecutionContext } from "../cron/execution-context.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
-import { createTestRegistry } from "../test-utils/channel-plugins.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { createOperationalRunInstanceRef } from "./operational-run-instance.js";
 import * as inProcessGateway from "./tools/in-process-gateway.js";
@@ -212,14 +211,13 @@ afterEach(() => {
 });
 
 describe("openclaw session lookup context", () => {
-  let matrixPlugin: ChannelPlugin;
-
-  beforeAll(async () => {
-    ({ matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
-      pluginId: "matrix",
-      artifactBasename: "channel-plugin-api.js",
-    }));
-  });
+  const matrixPlugin: ChannelPlugin = {
+    ...createChannelTestPluginBase({ id: "matrix", label: "Matrix" }),
+    conversationBindings: {
+      defaultTopLevelPlacement: "child",
+      supportsCurrentConversationBinding: true,
+    },
+  };
 
   it.each([
     ["runtime", true],

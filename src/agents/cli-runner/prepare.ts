@@ -92,6 +92,7 @@ import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
+import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { assertNativeCronCreatorCapabilities } from "../tools/cron-tool-creator-cap.js";
 import {
   redactRunIdentifier,
@@ -724,14 +725,6 @@ async function prepareCliRunContextWithinReadFence(
           runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
           modelProvider,
           modelId,
-          // Only a run that keeps the CLI's own ToolSearch can load a deferred
-          // tool; every other run lists all of them loaded.
-          deferredTools: params.cliToolAvailability?.native.includes("ToolSearch")
-            ? backendResolved.resolveDeferredMcpTools?.({
-                config: runConfig,
-                agentId: sessionAgentId,
-              })
-            : undefined,
         })
       : undefined;
   markStage("mcp-grant-context");
@@ -933,8 +926,24 @@ async function prepareCliRunContextWithinReadFence(
     params,
     promptBuildToolsAllow,
   );
+  const toolSearchToolName = backendResolved.nativeToolSearch ?? "ToolSearch";
+  const hasCliToolSearch = Boolean(
+    params.cliToolAvailability?.discovery?.length ||
+      (params.cliToolAvailability?.native.includes(toolSearchToolName) &&
+        resolveToolSearchConfig(runConfig).enabled),
+  );
+  const deferredTools = hasCliToolSearch
+    ? backendResolved.resolveDeferredMcpTools?.({
+        config: runConfig,
+        agentId: sessionAgentId,
+      })
+    : undefined;
+  const mcpGrantContext =
+    mcpContextBase && deferredTools?.length
+      ? { ...mcpContextBase, deferredTools: [...deferredTools] }
+      : mcpContextBase;
   const { mcpGrant, projectNativeToolAuthority, exclusiveTools } = mcp.prepareCliMcpGrant(params, {
-    context: mcpContextBase,
+    context: mcpGrantContext,
     tools: projectedTools,
     promptBuildRestrictsTools,
     hostOwnedTools,
@@ -1077,7 +1086,9 @@ async function prepareCliRunContextWithinReadFence(
         : undefined;
     const rawLoopbackServerConfig = mcpLoopbackRuntime
       ? createMcpLoopbackServerConfig(mcpLoopbackRuntime.port, {
-          deferTools: Boolean(params.cliToolAvailability?.discovery?.length),
+          deferTools: Boolean(
+            params.cliToolAvailability?.discovery?.length && deferredTools?.length,
+          ),
         })
       : undefined;
     const loopbackServerConfig =

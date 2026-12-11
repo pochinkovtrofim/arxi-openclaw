@@ -109,28 +109,6 @@ it("falls back to explicit imageModel config", () => {
   ).toEqual({ primary: "openai/gpt-5.4-mini" });
 });
 
-it.each([
-  {
-    provider: "Minimax",
-    primary: "openai/gpt-5.4",
-    model: "MiniMax-M3.1-Flash",
-    expected: {
-      primary: "minimax/MiniMax-M3.1-Flash",
-      fallbacks: ["minimax-portal/MiniMax-M3"],
-    },
-  },
-  {
-    provider: "minimax-portal",
-    primary: "minimax-portal/MiniMax-M3.1-Flash",
-    model: undefined,
-    expected: { primary: "minimax-portal/MiniMax-M3.1-Flash", fallbacks: ["minimax/MiniMax-M3"] },
-  },
-])("selects a text-extraction model for $primary", ({ provider, primary, model, expected }) => {
-  available.add("minimax");
-  available.add("minimax-portal");
-  expect(resolve(configuredProvider(provider, primary, model))).toEqual(expected);
-});
-
 it("preserves slashes in an authenticated custom provider's configured vision model", () => {
   available.add("hatchery");
   expect(

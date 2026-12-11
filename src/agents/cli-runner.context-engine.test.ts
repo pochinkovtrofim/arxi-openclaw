@@ -544,4 +544,95 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     expectNoCalls(afterTurn, ingestBatch, dispose);
     expect(maintain).toHaveBeenCalledTimes(1);
   });
+
+  it("emits after_compaction for native turn and manual /compact runs without turn hooks", async () => {
+    const runAfterCompaction = vi.fn(async () => undefined);
+    const runAgentEnd = vi.fn(async () => undefined);
+    hookRunnerMock.mockReturnValue({
+      hasHooks: vi.fn((hookName: string) => hookName === "after_compaction" || hookName === "agent_end"),
+      runAfterCompaction,
+      runAgentEnd,
+    } as never);
+    executeMock.mockResolvedValueOnce({
+      text: " final answer ",
+      rawText: " final answer ",
+      sessionId: "external-cli-session-1",
+      nativeCompaction: {
+        compactionCount: 1,
+        compactionTokensBefore: 120_000,
+        compactionTokensAfter: 18_000,
+      },
+    });
+
+    await runPreparedCliAgent(buildPreparedContext(createContextEngine()));
+
+    expect(runAfterCompaction).toHaveBeenCalledExactlyOnceWith(
+      {
+        messageCount: -1,
+        compactedCount: 1,
+        tokenCount: 18_000,
+        sessionFile: "session.jsonl",
+      },
+      expect.objectContaining({
+        agentId: "main",
+        sessionKey: sessionTarget.sessionKey,
+      }),
+    );
+    expect(runAgentEnd).toHaveBeenCalledTimes(1);
+
+    runAfterCompaction.mockClear();
+    runAgentEnd.mockClear();
+    const controlContext = buildPreparedContext(createContextEngine());
+    controlContext.params.controlOperation = "compact";
+    executeMock.mockResolvedValueOnce({
+      text: " compacted ",
+      rawText: " compacted ",
+      sessionId: "external-cli-session-1",
+      nativeCompaction: { compactionCount: 1, compactionTokensAfter: 9_000 },
+    });
+
+    await runPreparedCliAgent(controlContext);
+
+    expect(runAfterCompaction).toHaveBeenCalledExactlyOnceWith(
+      {
+        messageCount: -1,
+        compactedCount: 1,
+        tokenCount: 9_000,
+        sessionFile: "session.jsonl",
+      },
+      expect.objectContaining({
+        agentId: "main",
+        sessionKey: sessionTarget.sessionKey,
+      }),
+    );
+    expect(runAgentEnd).not.toHaveBeenCalled();
+  });
+
+  it("skips after_compaction on zero-compaction and isolated completion turns", async () => {
+    const runAfterCompaction = vi.fn(async () => undefined);
+    hookRunnerMock.mockReturnValue({
+      hasHooks: vi.fn((hookName: string) => hookName === "after_compaction"),
+      runAfterCompaction,
+    } as never);
+
+    executeMock.mockResolvedValueOnce({
+      text: " final answer ",
+      rawText: " final answer ",
+      sessionId: "external-cli-session-1",
+      nativeCompaction: { compactionCount: 0 },
+    });
+    await runPreparedCliAgent(buildPreparedContext(createContextEngine()));
+
+    const isolatedContext = buildPreparedContext(createContextEngine());
+    isolatedContext.params.isolatedCompletion = true;
+    executeMock.mockResolvedValueOnce({
+      text: " isolated ",
+      rawText: " isolated ",
+      sessionId: "external-cli-session-1",
+      nativeCompaction: { compactionCount: 1, compactionTokensAfter: 4_000 },
+    });
+    await runPreparedCliAgent(isolatedContext);
+
+    expect(runAfterCompaction).not.toHaveBeenCalled();
+  });
 });

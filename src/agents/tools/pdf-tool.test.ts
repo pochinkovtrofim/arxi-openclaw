@@ -496,13 +496,12 @@ it.each(["before", "during"])(
 
 it("uses the committed runtime generation for native PDF model selection", async () => {
   await stubPdfToolInfra({
-    provider: "google",
-    api: "google-generative-ai",
+    provider: "anthropic",
     input: ["text", "document"],
   });
   const modelRegistry = createPdfModelRegistry(() => ({
-    provider: "google",
-    api: "google-generative-ai",
+    provider: "anthropic",
+    api: "anthropic-messages",
     maxTokens: 8192,
     input: ["text", "document"],
   }));
@@ -511,21 +510,24 @@ it("uses the committed runtime generation for native PDF model selection", async
     snapshot: withPreparedRuntimeFacts({
       agentDir: "/tmp/committed-pdf-agent",
       workspaceDir: path.join(agentDir, "committed-workspace"),
-      config: pdfConfig("google/gemini-2.5-pro"),
+      config: pdfConfig(ANTHROPIC),
       createStores: () => ({ authStorage: { setRuntimeApiKey: vi.fn() }, modelRegistry }),
     }),
     run: <T>(run: () => T): T => run(),
     [Symbol.asyncDispose]: release,
   } as never);
   const analyze = vi
-    .spyOn(pdfNative, "geminiAnalyzePdf")
+    .spyOn(pdfNative, "anthropicAnalyzePdf")
     .mockResolvedValue("committed native summary");
-  const pdf = tool({ workspaceDir: path.join(agentDir, "requested-workspace") });
+  const pdf = tool({
+    config: pdfConfig(FALLBACK),
+    workspaceDir: path.join(agentDir, "requested-workspace"),
+  });
   const result = await withWork(() =>
     pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "summarize" }),
   );
-  expect(analyze).toHaveBeenCalledWith(expect.objectContaining({ modelId: "gemini-2.5-pro" }));
-  expect(result.details).toMatchObject({ model: "google/gemini-2.5-pro", native: true });
+  expect(analyze).toHaveBeenCalledWith(expect.objectContaining({ modelId: "claude-opus-4-6" }));
+  expect(result.details).toMatchObject({ model: ANTHROPIC, native: true });
   expect(release).toHaveBeenCalledOnce();
 });
 

@@ -81,8 +81,8 @@ describe("agents_list tool", () => {
     },
     {
       selection: "an explicit provider with a colliding alias",
-      primary: "clawrouter/openai/gpt-5.6",
-      model: "clawrouter/openai/gpt-5.6",
+      primary: "anthropic/claude-opus-4-6",
+      model: "anthropic/claude-opus-4-6",
       agentRuntime: { id: "auto", source: "implicit" },
     },
   ])(

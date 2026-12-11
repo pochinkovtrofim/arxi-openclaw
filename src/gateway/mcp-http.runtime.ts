@@ -441,11 +441,12 @@ async function constructMcpLoopbackTools(
   const permissionTools = scoped.permissionTools ?? scoped.tools;
   const grantedTools = applyAllow(permissionTools);
   const grantedSchema = buildMcpToolSchema(grantedTools);
-  scoped.captureFinalCronCreatorTools?.(new Set(grantedSchema.map((tool) => tool.name)));
+  const grantedNames = new Set(grantedSchema.map((tool) => tool.name));
+  scoped.captureFinalCronCreatorTools?.(grantedNames);
   const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
   const tools = grantedTools.filter((tool) => presentedNames.has(tool.name));
   const toolSchema = grantedSchema.filter((tool) => presentedNames.has(tool.name));
-  scoped.captureFinalCallableTools?.(new Set(toolSchema.map((tool) => tool.name)));
+  scoped.captureFinalCallableTools?.(grantedNames);
   const catalog: CachedScopedTools = {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,

@@ -6,6 +6,8 @@ import { readToolOutputSchemaVariants } from "./schema/tool-output-schema.js";
 import { MAX_TOOL_SCHEMA_DECLARATION_CHARS, toolSchemaDeclaration } from "./tool-schema-hints.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 
+const MAX_VARIANT_DECLARATION_CHARS = MAX_TOOL_SCHEMA_DECLARATION_CHARS * 2;
+
 /** Generate only on API.read, from the same effective schemas as describe(). */
 export async function createCodeModeToolApiFile(
   callableName: string,
@@ -144,7 +146,7 @@ function createVariantDeclarations(params: {
   let outputChars = 0;
   const append = (declaration: string, inputChars = 0): boolean => {
     outputChars += declaration.length + 1 - inputChars;
-    if (outputChars > MAX_TOOL_SCHEMA_DECLARATION_CHARS) {
+    if (outputChars > MAX_VARIANT_DECLARATION_CHARS) {
       return false;
     }
     declarations.push(declaration);

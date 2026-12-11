@@ -25,6 +25,7 @@ import {
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveModelAsync } from "../embedded-agent-runner/model.js";
 import { abortable } from "../embedded-agent-runner/run/abortable.js";
+import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { requireApiKey } from "../model-auth.js";
 import {
   resolveAllowedImageFallbackCandidates,
@@ -42,6 +43,7 @@ import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { optionalFiniteNumberSchema } from "../schema/typebox.js";
 import { completeWithPreparedSimpleCompletionModel } from "../simple-completion-execution.js";
 import { prepareSimpleCompletionModel } from "../simple-completion-runtime.js";
+import { sanitizeContentBlocksImages } from "../tool-images.js";
 import type { ToolFsPolicy } from "../tool-fs-policy.js";
 import { textResult, ToolInputError, type AnyAgentTool } from "./common.js";
 import { coerceImageModelConfig } from "./image-tool.helpers.js";
@@ -77,6 +79,76 @@ const DEFAULT_MAX_PAGES = 20;
 
 const PDF_MIN_TEXT_CHARS = 200;
 const PDF_MAX_PIXELS = 4_000_000;
+const PDF_AUTH_ERROR_PATTERN =
+  /no api key (?:found|resolved) for provider|native authentication for provider .* cannot authorize|missing-api-key|missing-provider-auth|authentication_error|invalid x-api-key|\b401\b|\b403\b/i;
+
+function filterPdfExtractionsForModel(
+  extractions: PdfExtractedContent[],
+  supportsImages: boolean,
+  modelLabel: string,
+): PdfExtractedContent[] {
+  const hasImages = extractions.some((e) => e.images.length > 0);
+  if (!hasImages || supportsImages) {
+    return extractions;
+  }
+  const hasText = extractions.some((e) => e.text.trim().length > 0);
+  if (!hasText) {
+    throw new Error(`Model ${modelLabel} does not support images and PDF has no extractable text.`);
+  }
+  return extractions.map((extraction) =>
+    extraction.images.length > 0
+      ? {
+          text: extraction.text,
+          images: [],
+          metadata: {
+            ...extraction.metadata,
+            textTruncated: extraction.metadata?.textTruncated ?? false,
+            imagesTruncated: true,
+          },
+        }
+      : extraction,
+  );
+}
+
+function readPdfFallbackAttempts(
+  err: unknown,
+): Array<{ provider: string; model: string; error: string }> {
+  if (typeof err !== "object" || err === null || !("attempts" in err)) {
+    return [];
+  }
+  const raw = (err as { attempts?: unknown }).attempts;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw
+    .filter(
+      (item): item is { provider: string; model: string; error?: string } =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof (item as { provider?: unknown }).provider === "string" &&
+        typeof (item as { model?: unknown }).model === "string",
+    )
+    .map((item) => ({
+      provider: item.provider,
+      model: item.model,
+      error: typeof item.error === "string" ? item.error : "",
+    }));
+}
+
+function isPdfAuthFallbackError(err: unknown): boolean {
+  const record = typeof err === "object" && err !== null ? (err as Record<string, unknown>) : null;
+  if (record?.reason === "auth") {
+    return true;
+  }
+  if (record?.code === "missing-api-key" || record?.code === "missing-provider-auth") {
+    return true;
+  }
+  const attempts = readPdfFallbackAttempts(err);
+  if (attempts.length > 0) {
+    return attempts.every((attempt) => PDF_AUTH_ERROR_PATTERN.test(attempt.error));
+  }
+  return err instanceof Error && PDF_AUTH_ERROR_PATTERN.test(err.message);
+}
 
 const PdfToolSchema = Type.Object({
   prompt: Type.Optional(Type.String()),
@@ -176,6 +248,15 @@ export function createPdfTool(options?: {
     const pageNumbers = pageSelection?.pages;
     const password = typeof record.password === "string" ? record.password : undefined;
 
+    const activeFallbackModel =
+      options?.activeModel?.provider.trim() && options?.activeModel?.model.trim()
+        ? {
+            provider: options.activeModel.provider.trim(),
+            model: options.activeModel.model.trim(),
+            supportsImages: options.activeModel.supportsImages,
+          }
+        : undefined;
+
     let pdfModelConfig = registrationPdfModelConfig;
     if (!pdfModelConfig) {
       const authStore = await prepareToolAuthProfileStore(options);
@@ -183,15 +264,17 @@ export function createPdfTool(options?: {
       assertResourcesOpen?.();
       pdfModelConfig = resolveInitialModelConfig(authStore);
     }
-    if (!pdfModelConfig) {
+    if (!pdfModelConfig && (!activeFallbackModel?.supportsImages || modelOverride)) {
       throw new ToolInputError("No PDF model configured.");
     }
-    resolveAllowedImageFallbackCandidates({
-      cfg: applyAgentDefaultModelConfig(options?.config, "imageModel", pdfModelConfig),
-      modelOverride,
-      manifestPlugins: options?.preparedModelRuntime?.metadataSnapshot,
-      operatorAuthority,
-    });
+    if (pdfModelConfig) {
+      resolveAllowedImageFallbackCandidates({
+        cfg: applyAgentDefaultModelConfig(options?.config, "imageModel", pdfModelConfig),
+        modelOverride,
+        manifestPlugins: options?.preparedModelRuntime?.metadataSnapshot,
+        operatorAuthority,
+      });
+    }
 
     const sandboxConfig = resolveMediaToolSandboxConfig(
       options?.sandbox,
@@ -307,11 +390,9 @@ export function createPdfTool(options?: {
     const explicitSelectionLimit = pageSelection?.truncated
       ? pageSelection.pages.length
       : undefined;
-    const requestedCfg = applyAgentDefaultModelConfig(
-      requestedConfig,
-      "imageModel",
-      pdfModelConfig,
-    );
+    const requestedCfg = pdfModelConfig
+      ? applyAgentDefaultModelConfig(requestedConfig, "imageModel", pdfModelConfig)
+      : requestedConfig;
 
     let acquiredRuntime = preparedModelRuntime;
     let runtimeLease: PreparedModelRuntimeLease | undefined;
@@ -345,6 +426,68 @@ export function createPdfTool(options?: {
           });
       signal?.throwIfAborted();
       assertResourcesOpen?.();
+      const deliverPdfToActiveModel = async (
+        cfgForSanitization: OpenClawConfig | undefined,
+        attempts: Array<{ provider: string; model: string; error: string }>,
+      ) => {
+        if (!activeFallbackModel) {
+          throw new Error("No active model available for PDF fallback.");
+        }
+        assertResourcesOpen?.();
+        const extractions = await getExtractions();
+        const effectiveExtractions = filterPdfExtractionsForModel(
+          extractions,
+          activeFallbackModel.supportsImages,
+          `${activeFallbackModel.provider}/${activeFallbackModel.model}`,
+        );
+        const { context, truncationNotices } = buildPdfExtractionContext(
+          promptRaw,
+          effectiveExtractions,
+          explicitSelectionLimit,
+          undefined,
+          loadedRemotePdf,
+        );
+        const extractedBlocks = (context.messages?.[0]?.content ?? []).slice(0, -1) as Array<
+          { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+        >;
+        const sanitizedBlocks = extractedBlocks.some((block) => block.type === "image")
+          ? await sanitizeContentBlocksImages(extractedBlocks, "pdf:native", {
+              ...resolveImageSanitizationLimits(cfgForSanitization),
+              verifyDecodability: true,
+            })
+          : extractedBlocks;
+        const hasTextBlock = sanitizedBlocks.some((block) => block.type === "text");
+        const content = hasTextBlock
+          ? sanitizedBlocks
+          : [
+              {
+                type: "text" as const,
+                text: [
+                  ...truncationNotices,
+                  "Extracted PDF content into private model context for inspection; not displayed, attached, or sent to the user.",
+                ].join("\n"),
+              },
+              ...sanitizedBlocks,
+            ];
+        const pdfDetails = buildMediaReferenceDetails(loadedPdfs, "pdf");
+        const toolResult = {
+          content,
+          details: {
+            transport: "native" as const,
+            native: false,
+            provider: activeFallbackModel.provider,
+            model: activeFallbackModel.model,
+            ...(attempts.length > 0 ? { attempts } : {}),
+            ...pdfDetails,
+            media: { outbound: false },
+          },
+        };
+        signal?.throwIfAborted();
+        return loadedRemotePdf
+          ? attachInternalToolResultContentSource(toolResult, "network")
+          : toolResult;
+      };
+
       const committedPdfModelConfig = resolvePdfModelConfigForTool({
         cfg: preparedRuntime.config,
         ...(runtimeWorkspaceDir ? { workspaceDir: runtimeWorkspaceDir } : {}),
@@ -352,7 +495,10 @@ export function createPdfTool(options?: {
         activeModel,
       });
       if (!committedPdfModelConfig) {
-        throw new ToolInputError("No PDF model configured in the active runtime generation.");
+        if (!activeFallbackModel?.supportsImages || modelOverride) {
+          throw new ToolInputError("No PDF model configured in the active runtime generation.");
+        }
+        return await deliverPdfToActiveModel(preparedRuntime.config, []);
       }
       const effectiveCfg = applyAgentDefaultModelConfig(
         preparedRuntime.config,
@@ -361,189 +507,185 @@ export function createPdfTool(options?: {
       );
       let nativePdfs: Array<{ base64: string }> | undefined;
 
-      const fallbackResult = await runWithImageModelFallback({
-        cfg: effectiveCfg,
-        manifestPlugins: preparedRuntime.metadataSnapshot,
-        modelOverride,
-        operatorAuthority,
-        abortSignal: signal,
-        run: async (provider, modelId, configuredDefault) => {
-          let modelForAuthorization: (ModelRef & { configuredDefault: boolean }) | undefined;
-          let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
-          let modelSignal = signal;
-          const assertModelCurrent = () => {
-            modelSignal?.throwIfAborted();
-            assertResourcesOpen?.();
-            modelExecution?.assertCurrent();
-            if (modelForAuthorization) {
-              assertOperatorModelAllowed(operatorAuthority, modelForAuthorization);
-            }
-          };
-          const resolveAuthorizedModel: typeof resolveModelAsync = async (...args) => {
-            const resolved = await resolveModelAsync(...args);
-            if (resolved.model) {
-              const logicalRef = resolved.logicalRef;
-              if (
-                !modelForAuthorization ||
-                modelForAuthorization.provider !== logicalRef?.provider ||
-                modelForAuthorization.model !== logicalRef?.model
-              ) {
-                modelExecution?.release();
-                modelForAuthorization = logicalRef && { ...logicalRef, configuredDefault };
-                const execution = bindOperatorModelExecution(
-                  operatorAuthority,
-                  modelForAuthorization,
-                );
-                modelExecution = execution;
-                if (execution) {
-                  onAcquired({
-                    async [Symbol.asyncDispose]() {
-                      execution.release();
-                    },
-                  });
-                }
-                modelSignal = execution
-                  ? signal
-                    ? AbortSignal.any([signal, execution.signal])
-                    : execution.signal
-                  : signal;
+      let fallbackResult;
+      try {
+        fallbackResult = await runWithImageModelFallback({
+          cfg: effectiveCfg,
+          manifestPlugins: preparedRuntime.metadataSnapshot,
+          modelOverride,
+          operatorAuthority,
+          abortSignal: signal,
+          run: async (provider, modelId, configuredDefault) => {
+            let modelForAuthorization: (ModelRef & { configuredDefault: boolean }) | undefined;
+            let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
+            let modelSignal = signal;
+            const assertModelCurrent = () => {
+              modelSignal?.throwIfAborted();
+              assertResourcesOpen?.();
+              modelExecution?.assertCurrent();
+              if (modelForAuthorization) {
+                assertOperatorModelAllowed(operatorAuthority, modelForAuthorization);
               }
-              assertModelCurrent();
-            }
-            return resolved;
-          };
-          const prepared = await prepareSimpleCompletionModel(
-            {
-              cfg: effectiveCfg,
-              agentId,
-              provider,
-              modelId,
-              modelIdSource: "selected",
-              allowBundledStaticCatalogFallback: true,
-              skipAgentDiscovery: true,
-              allowMissingApiKeyModes: ["aws-sdk"],
-              preparedModelRuntime: preparedRuntime,
-              workspaceDir: runtimeWorkspaceDir,
-              modelResolver: resolveAuthorizedModel,
-              signal,
-            },
-            assertModelCurrent,
-          );
-          assertModelCurrent();
-          if (!("model" in prepared)) {
-            throw new Error(prepared.error);
-          }
-          const { model, auth } = prepared;
-          const apiKey =
-            auth.mode === "aws-sdk" && model.api === "bedrock-converse-stream"
-              ? (auth.apiKey ?? "")
-              : requireApiKey(auth, model.provider);
-
-          if (providerSupportsNativePdfDocument({ providerId: provider })) {
-            if (password) {
-              throw new Error(
-                `password is not supported with native PDF providers (${provider}/${modelId}). Remove password, or use a non-native model for encrypted PDFs.`,
-              );
-            }
-            if (pageNumbers && pageNumbers.length > 0) {
-              throw new Error(
-                `pages is not supported with native PDF providers (${provider}/${modelId}). Remove pages, or use a non-native model for page filtering.`,
-              );
-            }
-
-            // Encode only native requests, once across retries, after checking cancellation.
-            assertModelCurrent();
-            const pdfs = (nativePdfs ??= loadedPdfs.map(({ buffer }) => ({
-              base64: buffer.toString("base64"),
-            })));
-
-            const analyzePdf =
-              provider === "anthropic"
-                ? anthropicAnalyzePdf
-                : provider === "google"
-                  ? geminiAnalyzePdf
-                  : undefined;
-            if (analyzePdf) {
-              const text = await analyzePdf({
-                model,
-                apiKey,
-                modelId,
-                prompt: promptRaw,
-                pdfs,
-                ...(provider === "anthropic"
-                  ? { maxTokens: resolvePdfToolMaxTokens(model.maxTokens) }
-                  : {}),
-                baseUrl: model.baseUrl,
-                requestConfig: {
-                  headers: omitNullRequestHeaders(model.headers),
-                  request: getModelProviderRequestTransport(model),
-                },
-                signal: modelSignal,
-              });
-              assertModelCurrent();
-              return { text, provider, model: modelId, native: true, truncationNotices: [] };
-            }
-          }
-
-          const extractions = await getExtractions();
-          let effectiveExtractions = extractions;
-          const hasImages = extractions.some((e) => e.images.length > 0);
-          if (hasImages && !model.input?.includes("image")) {
-            const hasText = extractions.some((e) => e.text.trim().length > 0);
-            if (!hasText) {
-              throw new Error(
-                `Model ${provider}/${modelId} does not support images and PDF has no extractable text.`,
-              );
-            }
-            effectiveExtractions = extractions.map((extraction) =>
-              extraction.images.length > 0
-                ? {
-                    text: extraction.text,
-                    images: [],
-                    metadata: {
-                      ...extraction.metadata,
-                      textTruncated: extraction.metadata?.textTruncated ?? false,
-                      imagesTruncated: true,
-                    },
+            };
+            const resolveAuthorizedModel: typeof resolveModelAsync = async (...args) => {
+              const resolved = await resolveModelAsync(...args);
+              if (resolved.model) {
+                const logicalRef = resolved.logicalRef;
+                if (
+                  !modelForAuthorization ||
+                  modelForAuthorization.provider !== logicalRef?.provider ||
+                  modelForAuthorization.model !== logicalRef?.model
+                ) {
+                  modelExecution?.release();
+                  modelForAuthorization = logicalRef && { ...logicalRef, configuredDefault };
+                  const execution = bindOperatorModelExecution(
+                    operatorAuthority,
+                    modelForAuthorization,
+                  );
+                  modelExecution = execution;
+                  if (execution) {
+                    onAcquired({
+                      async [Symbol.asyncDispose]() {
+                        execution.release();
+                      },
+                    });
                   }
-                : extraction,
-            );
-          }
-
-          const { context, truncationNotices } = buildPdfExtractionContext(
-            promptRaw,
-            effectiveExtractions,
-            explicitSelectionLimit,
-            model,
-            loadedRemotePdf,
-          );
-          // A run cancelled mid-dispatch must not buy another provider call.
-          assertModelCurrent();
-          const completion = trackAsyncWork(() =>
-            completeWithPreparedSimpleCompletionModel({
-              model,
-              auth,
-              context,
-              cfg: effectiveCfg,
-              options: {
-                maxTokens: resolvePdfToolMaxTokens(model.maxTokens),
-                signal: modelSignal,
+                  modelSignal = execution
+                    ? signal
+                      ? AbortSignal.any([signal, execution.signal])
+                      : execution.signal
+                    : signal;
+                }
+                assertModelCurrent();
+              }
+              return resolved;
+            };
+            const prepared = await prepareSimpleCompletionModel(
+              {
+                cfg: effectiveCfg,
+                agentId,
+                provider,
+                modelId,
+                modelIdSource: "selected",
+                allowBundledStaticCatalogFallback: true,
+                skipAgentDiscovery: true,
+                allowMissingApiKeyModes: ["aws-sdk"],
+                preparedModelRuntime: preparedRuntime,
+                workspaceDir: runtimeWorkspaceDir,
+                modelResolver: resolveAuthorizedModel,
+                signal,
               },
-              assertCurrent: assertModelCurrent,
-            }),
-          );
-          const message = modelSignal ? await abortable(modelSignal, completion) : await completion;
-          assertModelCurrent();
-          const text = coercePdfAssistantText({ message, provider, model: modelId });
-          return {
-            text,
-            provider,
-            model: modelId,
-            native: false,
-            truncationNotices,
-          };
-        },
-      });
+              assertModelCurrent,
+            );
+            assertModelCurrent();
+            if (!("model" in prepared)) {
+              throw new Error(prepared.error);
+            }
+            const { model, auth } = prepared;
+            const apiKey =
+              auth.mode === "aws-sdk" && model.api === "bedrock-converse-stream"
+                ? (auth.apiKey ?? "")
+                : requireApiKey(auth, model.provider);
+
+            if (providerSupportsNativePdfDocument({ providerId: provider })) {
+              if (password) {
+                throw new Error(
+                  `password is not supported with native PDF providers (${provider}/${modelId}). Remove password, or use a non-native model for encrypted PDFs.`,
+                );
+              }
+              if (pageNumbers && pageNumbers.length > 0) {
+                throw new Error(
+                  `pages is not supported with native PDF providers (${provider}/${modelId}). Remove pages, or use a non-native model for page filtering.`,
+                );
+              }
+
+              // Encode only native requests, once across retries, after checking cancellation.
+              assertModelCurrent();
+              const pdfs = (nativePdfs ??= loadedPdfs.map(({ buffer }) => ({
+                base64: buffer.toString("base64"),
+              })));
+
+              const analyzePdf =
+                provider === "anthropic"
+                  ? anthropicAnalyzePdf
+                  : provider === "google"
+                    ? geminiAnalyzePdf
+                    : undefined;
+              if (analyzePdf) {
+                const text = await analyzePdf({
+                  model,
+                  apiKey,
+                  modelId,
+                  prompt: promptRaw,
+                  pdfs,
+                  ...(provider === "anthropic"
+                    ? { maxTokens: resolvePdfToolMaxTokens(model.maxTokens) }
+                    : {}),
+                  baseUrl: model.baseUrl,
+                  requestConfig: {
+                    headers: omitNullRequestHeaders(model.headers),
+                    request: getModelProviderRequestTransport(model),
+                  },
+                  signal: modelSignal,
+                });
+                assertModelCurrent();
+                return { text, provider, model: modelId, native: true, truncationNotices: [] };
+              }
+            }
+
+            const extractions = await getExtractions();
+            const effectiveExtractions = filterPdfExtractionsForModel(
+              extractions,
+              Boolean(model.input?.includes("image")),
+              `${provider}/${modelId}`,
+            );
+
+            const { context, truncationNotices } = buildPdfExtractionContext(
+              promptRaw,
+              effectiveExtractions,
+              explicitSelectionLimit,
+              model,
+              loadedRemotePdf,
+            );
+            // A run cancelled mid-dispatch must not buy another provider call.
+            assertModelCurrent();
+            const completion = trackAsyncWork(() =>
+              completeWithPreparedSimpleCompletionModel({
+                model,
+                auth,
+                context,
+                cfg: effectiveCfg,
+                options: {
+                  maxTokens: resolvePdfToolMaxTokens(model.maxTokens),
+                  signal: modelSignal,
+                },
+                assertCurrent: assertModelCurrent,
+              }),
+            );
+            const message = modelSignal ? await abortable(modelSignal, completion) : await completion;
+            assertModelCurrent();
+            const text = coercePdfAssistantText({ message, provider, model: modelId });
+            return {
+              text,
+              provider,
+              model: modelId,
+              native: false,
+              truncationNotices,
+            };
+          },
+        });
+      } catch (err) {
+        if (
+          activeFallbackModel &&
+          !modelOverride &&
+          !signal?.aborted &&
+          isPdfAuthFallbackError(err)
+        ) {
+          const attempts = readPdfFallbackAttempts(err);
+          return await deliverPdfToActiveModel(effectiveCfg, attempts);
+        }
+        throw err;
+      }
 
       const { truncationNotices, ...completionResult } = fallbackResult.result;
       const result = {

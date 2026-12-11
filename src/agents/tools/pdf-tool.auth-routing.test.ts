@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as llmStream from "../../llm/stream.js";
 import * as pdfExtract from "../../media/pdf-extract.js";
@@ -14,7 +15,9 @@ import { createEmptyPreparedModelRuntimeFixture } from "../embedded-agent-runner
 import { AuthStorage } from "../sessions/auth-storage.js";
 import { ModelRegistry } from "../sessions/model-registry.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import * as pdfNative from "./pdf-native-providers.js";
 import { createPdfTool } from "./pdf-tool.js";
+import type { PdfToolActiveModel } from "./pdf-tool.model-config.js";
 import {
   FAKE_PDF_MEDIA,
   resetPdfToolAuthEnv,
@@ -31,6 +34,7 @@ async function preparePdfTool(
   config: OpenClawConfig,
   pluginId: "openai" | "anthropic",
   authMode: "api_key" | "token" = "api_key",
+  extra: { activeModel?: PdfToolActiveModel } = {},
 ) {
   const artifact = { pluginId, artifactBasename: "api.js" };
   const provider =
@@ -67,7 +71,8 @@ async function preparePdfTool(
   };
   vi.spyOn(webMedia, "loadWebMediaRaw").mockResolvedValue(FAKE_PDF_MEDIA);
   return (
-    createPdfTool({ config, agentDir, preparedModelRuntime }) ?? expect.fail("Missing PDF tool")
+    createPdfTool({ config, agentDir, preparedModelRuntime, ...extra }) ??
+    expect.fail("Missing PDF tool")
   );
 }
 
@@ -220,3 +225,140 @@ it.each(["setup token", "provider-default setup token", "API key"] as const)(
     });
   },
 );
+
+const ONE_BY_ONE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+
+it("falls back to local PDF extraction for the active model when Anthropic has no HTTP API key", async () => {
+  resetPdfToolAuthEnv();
+  await withTempPdfAgentDir(async (agentDir) => {
+    const model = { primary: "anthropic/claude-opus-4-6" };
+    const config: OpenClawConfig = {
+      plugins: { entries: { anthropic: { enabled: true } } },
+      models: {
+        providers: {
+          anthropic: {
+            baseUrl: "https://api.anthropic.com",
+            models: [
+              {
+                id: "claude-opus-4-6",
+                name: "claude-opus-4-6",
+                input: ["text", "image"],
+                reasoning: true,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 200_000,
+                maxTokens: 8192,
+              },
+            ],
+          },
+        },
+      },
+      agents: { defaults: { model, pdfModel: model } },
+    };
+    const activeModel: PdfToolActiveModel = {
+      provider: "claude-cli",
+      model: "opus",
+      supportsImages: true,
+    };
+    const extractSpy = vi.spyOn(pdfExtract, "extractPdfContent").mockResolvedValue({
+      text: "Extracted OAuth fallback PDF text",
+      images: [{ type: "image", data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" }],
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const localTool = await preparePdfTool(agentDir, config, "anthropic", "api_key", {
+      activeModel,
+    });
+    const localResult = await localTool.execute("pdf-oauth-local", {
+      pdf: "/tmp/doc.pdf",
+      prompt: "Inspect this PDF.",
+    });
+
+    expect(extractSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(localResult.details).toMatchObject({
+      transport: "native",
+      native: false,
+      provider: "claude-cli",
+      model: "opus",
+      media: { outbound: false },
+    });
+    expect(localResult.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("Extracted OAuth fallback PDF text"),
+    });
+    expect(localResult.content[1]).toMatchObject({
+      type: "image",
+      mimeType: "image/png",
+    });
+    expect(getInternalToolResultContentSource(localResult)).toBeUndefined();
+
+    const remoteResult = await localTool.execute("pdf-oauth-remote", {
+      pdf: "https://example.com/report.pdf",
+      prompt: "Inspect remote PDF.",
+    });
+    expect(getInternalToolResultContentSource(remoteResult)).toBe("network");
+    expect(remoteResult.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
+    });
+
+    const unbackedTool = await preparePdfTool(agentDir, config, "anthropic", "api_key");
+    await expect(
+      unbackedTool.execute("pdf-no-active-model", { pdf: "/tmp/doc.pdf" }),
+    ).rejects.toThrow(/no api key/i);
+  });
+});
+
+it("falls back to local extraction when native Anthropic PDF call rejects 401 with an active model", async () => {
+  resetPdfToolAuthEnv();
+  await withTempPdfAgentDir(async (agentDir) => {
+    const profileId = "anthropic:stale-key";
+    await persistAuthProfileBatch({
+      agentDir,
+      profiles: [{ profileId, credential: { type: "api_key", provider: "anthropic", key: "bad-key" } }],
+    });
+    const model = { primary: "anthropic/claude-opus-4-6" };
+    const config: OpenClawConfig = {
+      plugins: { entries: { anthropic: { enabled: true } } },
+      auth: {
+        profiles: { [profileId]: { provider: "anthropic", mode: "api_key" } },
+        order: { anthropic: [profileId] },
+      },
+      models: {
+        providers: {
+          anthropic: {
+            baseUrl: "https://api.anthropic.com",
+            models: [
+              {
+                id: "claude-opus-4-6",
+                name: "claude-opus-4-6",
+                input: ["text"],
+                reasoning: true,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 200_000,
+                maxTokens: 8192,
+              },
+            ],
+          },
+        },
+      },
+      agents: { defaults: { model, pdfModel: model } },
+    };
+    const analyzeSpy = vi
+      .spyOn(pdfNative, "anthropicAnalyzePdf")
+      .mockRejectedValue(new Error("Anthropic PDF request failed (401): authentication_error"));
+    vi.spyOn(pdfExtract, "extractPdfContent").mockResolvedValue({
+      text: "Recovered text after 401",
+      images: [],
+    });
+
+    const tool = await preparePdfTool(agentDir, config, "anthropic", "api_key", {
+      activeModel: { provider: "claude-cli", model: "opus", supportsImages: false },
+    });
+    const result = await tool.execute("pdf-401-fallback", { pdf: "/tmp/doc.pdf" });
+    expect(analyzeSpy).toHaveBeenCalledTimes(1);
+    expect(result.content).toEqual([{ type: "text", text: "[PDF text]\nRecovered text after 401" }]);
+    expect(result.details).toMatchObject({ transport: "native", native: false });
+  });
+});

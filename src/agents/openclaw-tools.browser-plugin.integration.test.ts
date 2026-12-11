@@ -190,12 +190,12 @@ describe("createOpenClawTools browser plugin integration", () => {
     const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-plugin-delivery-"));
     const mediaUrl = path.join(workspaceDir, "photo.png");
     const outsideMediaUrl = `${workspaceDir}-outside.png`;
-    await fs.copyFile(
-      new URL(
-        "../../apps/ios/WatchApp/Assets.xcassets/OpenClawIcon.imageset/openclaw-icon.png",
-        import.meta.url,
-      ),
+    await fs.writeFile(
       mediaUrl,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+        "base64",
+      ),
     );
     await fs.copyFile(mediaUrl, outsideMediaUrl);
     const platformSendMedia = vi.fn(async () => ({ channel: "telegram", messageId: "sent-1" }));

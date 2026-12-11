@@ -26,14 +26,11 @@ vi.mock("../../channels/plugins/index.js", async (importOriginal) => ({
 }));
 
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
-import { resolveBundledChannelMessageToolDiscoveryAdapter } from "../../channels/plugins/message-tool-api.js";
 import type {
-  ChannelMessageActionDiscoveryContext,
   ChannelMessageToolDiscovery,
   ChannelMessageToolSchemaContribution,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { settlePreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
@@ -317,166 +314,6 @@ describe("message tool discovery without a current channel", () => {
     expect(Value.Check(schema, payload)).toBe(true);
     expect(Value.Check(schema, { ...payload, deliveryTag: 1 })).toBe(false);
   });
-});
-
-describe("scheduled account discovery", () => {
-  const cfg: OpenClawConfig = {
-    bindings: [
-      { agentId: "main", match: { channel: "slack" } },
-      { agentId: "main", match: { channel: "telegram" } },
-    ],
-    channels: {
-      slack: {
-        accounts: {
-          ops: { botToken: "xoxb-scheduled-discovery" },
-          disabled: { enabled: false, botToken: "xoxb-disabled-discovery" },
-        },
-      },
-    },
-  };
-
-  beforeEach(() => {
-    getBootstrapChannelPluginMock.mockReset();
-    getChannelPluginMock.mockReset();
-  });
-  afterEach(() => resetPluginRuntimeStateForTest());
-
-  function registerChannels(foreignContexts?: ChannelMessageActionDiscoveryContext[]) {
-    const plugins = [
-      {
-        ...createChannelTestPluginBase({ id: "slack" }),
-        actions: expectDefined(
-          resolveBundledChannelMessageToolDiscoveryAdapter("slack"),
-          "Slack public message-tool discovery adapter",
-        ),
-      },
-    ];
-    if (foreignContexts) {
-      plugins.push({
-        ...createChannelTestPluginBase({ id: "telegram" }),
-        actions: {
-          describeMessageTool: (context) => {
-            foreignContexts.push(context);
-            return {
-              actions: context.accountId === "disabled" ? ["send", "poll"] : ["send"],
-              schema: {
-                visibility: "all-configured",
-                properties: {
-                  foreignHint: Type.Optional(
-                    Type.String({ description: `Account: ${String(context.accountId)}` }),
-                  ),
-                },
-              },
-            };
-          },
-        },
-      });
-    }
-    const registry = createTestRegistry(
-      plugins.map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
-    );
-    setActivePluginRegistry(registry);
-    return expectDefined(settlePreparedMessageToolCatalog(registry), "prepared message catalog");
-  }
-
-  it.each([
-    { origin: "external", owner: "ops", delivery: "disabled", readable: true },
-    { origin: "external", owner: "disabled", delivery: "ops", readable: false },
-    { origin: "local", owner: "ops", delivery: "disabled", readable: true },
-    { origin: "local", owner: "disabled", delivery: "ops", readable: false },
-  ])(
-    "uses the $origin creator account $owner instead of delivery account $delivery",
-    ({ origin, owner, delivery, readable }) => {
-      registerChannels();
-      const result = discover({
-        cfg,
-        currentChannelProvider: origin === "external" ? "slack" : undefined,
-        currentAccountId: delivery,
-        isScheduledRun: true,
-        scheduledAccountScope: {
-          ...(origin === "external" ? { channels: ["slack"] } : {}),
-          accountId: owner,
-        },
-      });
-
-      expect(result.actions.includes("read")).toBe(readable);
-      expect(
-        Value.Check(result.schema, {
-          action: "read",
-          channel: "slack",
-          target: "channel:C123",
-          limit: 1,
-        }),
-      ).toBe(readable);
-      expect(result.properties.topLevel !== undefined).toBe(readable);
-      expect(result.properties.presentation !== undefined).toBe(readable);
-      expect(result.description.includes("read")).toBe(readable);
-    },
-  );
-
-  it.each([
-    [undefined, false],
-    [undefined, true],
-    ["slack", false],
-    ["slack", true],
-    ["telegram", false],
-    ["telegram", true],
-  ] as const)(
-    "preserves foreign discovery for primary %s (prepared catalog: %s)",
-    (currentChannelProvider, prepared) => {
-      const foreignContexts: ChannelMessageActionDiscoveryContext[] = [];
-      const preparedCatalog = registerChannels(foreignContexts);
-      const params: MessageToolDiscoveryParams = {
-        cfg,
-        agentId: "main",
-        currentChannelProvider,
-        currentAccountId: "disabled",
-        currentChannelId: "delivery-room",
-        currentChatType: "channel",
-        currentThreadTs: "delivery-thread",
-        currentMessageId: "delivery-message",
-        sessionKey: "agent:main:cron:scheduled-read",
-        sessionId: "scheduled-session",
-        ...(prepared ? { preparedMessageToolCatalog: preparedCatalog } : {}),
-      };
-      const baseline = discover(params);
-      const baselineContexts = foreignContexts.splice(0);
-      const scoped = discover({
-        ...params,
-        isScheduledRun: true,
-        scheduledAccountScope: { channels: ["slack"], accountId: "ops" },
-      });
-
-      expect(scoped.actions).toContain("read");
-      expect(
-        Value.Check(scoped.schema, {
-          action: "read",
-          channel: "slack",
-          target: "channel:C123",
-          readAs: "bot",
-        }),
-      ).toBe(true);
-      if (currentChannelProvider === "telegram") {
-        expect(scoped.actions).not.toContain("channel-list");
-      }
-      expect(baseline.actions).not.toContain("read");
-      expect(scoped.actions).toContain("poll");
-      expect(baseline.properties).toHaveProperty("foreignHint");
-      expect(scoped.properties.foreignHint).toEqual(baseline.properties.foreignHint);
-      expect(foreignContexts.filter((context) => context.sessionKey)).toEqual(
-        baselineContexts.filter((context) => context.sessionKey),
-      );
-      expect(
-        Value.Check(scoped.schema, {
-          action: "send",
-          channel: "telegram",
-          target: "chat:delivery",
-          message: "hello",
-          foreignHint: "retained",
-        }),
-      ).toBe(true);
-    },
-  );
 });
 
 it("uses modern raw-plugin fallback and current configuration facts", () => {

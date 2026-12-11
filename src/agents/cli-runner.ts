@@ -332,6 +332,31 @@ async function runPreparedCliAgentOwned(
   const finishFailedAgentEndHook = (error: unknown) =>
     finishAgentEndHook(buildAgentEndMessages(), formatErrorMessage(error));
 
+  const emitAfterCompactionHook = async (
+    output: CliOutput,
+    runner: ReturnType<typeof getGlobalHookRunner> | undefined,
+  ) => {
+    const compactionCount = output.nativeCompaction?.compactionCount ?? 0;
+    if (compactionCount <= 0 || !runner?.hasHooks("after_compaction")) {
+      return;
+    }
+    try {
+      await runner.runAfterCompaction?.(
+        {
+          messageCount: -1,
+          compactedCount: compactionCount,
+          ...(output.nativeCompaction?.compactionTokensAfter !== undefined
+            ? { tokenCount: output.nativeCompaction.compactionTokensAfter }
+            : {}),
+          sessionFile: params.sessionFile,
+        },
+        buildAgentHookContext(hookContext),
+      );
+    } catch (hookErr) {
+      log.warn(`after_compaction hook failed: ${formatErrorMessage(hookErr)}`);
+    }
+  };
+
   const finishBlockedRun = async (message: string, pluginId: string, heldReason?: string) => {
     await persistCliRunBlock(params, { message, pluginId });
     await finishAgentEndHook(
@@ -565,6 +590,13 @@ async function runPreparedCliAgentOwned(
       }
       const { output, preparedReply, usedHistoryPrompt } =
         await executeCliAttempt(reusableCliSessionId);
+      if (
+        !isolatedCompletion &&
+        params.controlOperation === "compact" &&
+        (output.nativeCompaction?.compactionCount ?? 0) > 0
+      ) {
+        await emitAfterCompactionHook(output, getGlobalHookRunner());
+      }
       return buildCliRunResult({
         ...resultContext,
         output,
@@ -653,6 +685,7 @@ async function runPreparedCliAgentOwned(
           terminalAnchor: assistantTranscript.terminalAnchor,
           output,
         });
+        await emitAfterCompactionHook(output, hookRunner);
         const interruptionError = terminalInterruption
           ? formatCliTerminalInterruption(terminalInterruption)
           : undefined;

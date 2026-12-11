@@ -4634,4 +4634,91 @@ describe("prepareCliRunContext", () => {
       }
     });
   });
+
+  it.each([
+    {
+      name: "forwards deferredTools on workspaceOnly ToolSearch runs so core MCP tools stay alwaysLoad",
+      deferredPatterns: ["ro_call", "apps__*"],
+      toolSearch: undefined,
+      expectedDiscovery: ["ToolSearch"],
+      expectedDeferred: ["ro_call", "apps__*"],
+      expectedDeferTools: true,
+    },
+    {
+      name: "disables server-wide deferral when ToolSearch has no deferredTools patterns",
+      deferredPatterns: [],
+      toolSearch: undefined,
+      expectedDiscovery: ["ToolSearch"],
+      expectedDeferred: undefined,
+      expectedDeferTools: false,
+    },
+    {
+      name: "omits deferredTools and discovery when tools.toolSearch is disabled",
+      deferredPatterns: ["ro_call"],
+      toolSearch: false,
+      expectedDiscovery: undefined,
+      expectedDeferred: undefined,
+      expectedDeferTools: false,
+    },
+  ])("$name", async ({ deferredPatterns, toolSearch, expectedDiscovery, expectedDeferred, expectedDeferTools }) => {
+    const projectedToolNames = ["ro_memory", "ro_chat", "ro_call", "apps__notion"];
+    const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
+    const createMcpLoopbackServerConfig = vi.fn(createTestMcpLoopbackServerConfig);
+    const resolveExecutionArgs = vi.fn((context: { baseArgs: readonly string[] }) => [
+      ...context.baseArgs,
+    ]);
+    setRawCliBackendForPrepareTest({
+      id: "claude-cli",
+      pluginId: "anthropic",
+      bundleMcp: true,
+      bundleMcpMode: "claude-config-file",
+      nativeToolMode: "selectable",
+      toolAvailabilityEnforcement: "execution-args",
+      resolveExecutionArgs,
+      resolveManagedNativeTools: () => ["Agent", "Bash", "WebSearch"],
+      resolveDeferredMcpTools: () => deferredPatterns,
+      capabilityFreeNativeTools: ["ToolSearch"],
+      nativeToolSearch: "ToolSearch",
+      config: createJsonlStdinBackendConfig("claude"),
+    });
+    setCliRunnerPrepareTestDeps({
+      getActiveMcpLoopbackRuntime: vi.fn(createLoopbackRuntime),
+      createMcpLoopbackServerConfig,
+      mintMcpLoopbackClientGrant,
+      resolveMcpLoopbackPolicyTools: vi.fn(() => ({
+        agentId: "main",
+        tools: projectedToolNames.map((name) => ({ name })),
+      })),
+      resolveMcpLoopbackScopedTools: vi.fn(() => ({
+        agentId: "main",
+        tools: projectedToolNames.map((name) => ({ name })),
+      })),
+    });
+
+    const context = await fixture.prepare({
+      provider: "claude-cli",
+      sessionKey: "agent:main:main",
+      config: {
+        tools: {
+          fs: { workspaceOnly: true },
+          ...(toolSearch === undefined ? {} : { toolSearch }),
+        },
+      },
+    });
+    try {
+      expect(context.params.cliToolAvailability).toEqual({
+        native: [],
+        openClaw: projectedToolNames,
+        ...(expectedDiscovery ? { discovery: expectedDiscovery } : {}),
+      });
+      expect(mintMcpLoopbackClientGrant.mock.calls[0]?.[0]?.context.deferredTools).toEqual(
+        expectedDeferred,
+      );
+      expect(createMcpLoopbackServerConfig).toHaveBeenCalledWith(expect.any(Number), {
+        deferTools: expectedDeferTools,
+      });
+    } finally {
+      await context.preparedBackend.cleanup?.();
+    }
+  });
 });
