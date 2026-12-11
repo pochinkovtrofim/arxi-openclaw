@@ -13,6 +13,11 @@ import {
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import {
+  EMBEDDING_REFUSAL_META_KEY,
+  parseMemoryEmbeddingRefusal,
+  type MemoryEmbeddingRefusal,
+} from "./manager-embedding-refusal.js";
+import {
   parseRecallReconciliationWatermark,
   RECALL_RECONCILIATION_META_KEY,
   readRecallReconciliationWatermark,
@@ -40,6 +45,7 @@ export type MemoryDatabaseFacts = {
   invalidatedSources: MemorySource[];
   hasVectorTable: boolean;
   vectorState: ReturnType<typeof resolveMemoryVectorIndexState>;
+  embeddingRefusal: MemoryEmbeddingRefusal | null;
 };
 
 const corpusFacts = new WeakMap<
@@ -87,6 +93,11 @@ export function readMemoryDatabaseFacts(
           .select((sb) => sb.fn.count<number>("source").as("count"))
           .where("source", "=", "sessions")
           .as("sessionSourceCount"),
+        eb
+          .selectFrom("memory_index_meta")
+          .select("value")
+          .where("key", "=", EMBEDDING_REFUSAL_META_KEY)
+          .as("embeddingRefusal"),
         eb.exists(eb.selectFrom("memory_index_chunks").select("model")).as("hasIndexedChunks"),
         ...(
           [
@@ -154,6 +165,7 @@ export function readMemoryDatabaseFacts(
       metaVectorDims: metadata.meta?.vectorDims,
       hasSemanticChunks: Boolean(row.hasSemanticChunks),
     }),
+    embeddingRefusal: parseMemoryEmbeddingRefusal(row.embeddingRefusal),
   };
 }
 

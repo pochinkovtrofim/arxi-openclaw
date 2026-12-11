@@ -7,7 +7,6 @@ import type {
   ToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/messages.js";
 import {
-  hasRuntimeContextMarker,
   supportsClaudeInHistorySystemMessages,
   type Context,
   type Model,
@@ -27,7 +26,6 @@ import type { AnthropicOptions, AnthropicThinkingDisplay } from "../provider-opt
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
   applyClaudeRequestContract,
-  bindsClaudeThinkingPrefix,
   requiresClaudeAdaptiveThinking,
   requiresClaudeBetweenToolsThinking,
   resolveAnthropicThinkingEffort,
@@ -56,6 +54,7 @@ import {
   extractToolResultText,
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
+import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 import {
   buildAnthropicReplayPlan,
   type AnthropicCompactionBlock,
@@ -88,7 +87,6 @@ type AnthropicWireMessage = {
   role: "user" | "assistant" | "system";
   content: string | AnthropicReplayBlock[];
   reasoning_content?: string;
-  clear_at?: "next_user_message";
 };
 
 type AnthropicMessageProjection = {
@@ -119,18 +117,21 @@ async function convertContentBlocks(
     content.some(isImageWithMediaPayload);
   if (!hasImages) {
     const text = extractToolResultText(content);
-    return text.trim()
-      ? text
-      : (mediaPlaceholder ??
-          (profile === "transport" ? "(no output)" : isError ? "[tool error with no output]" : ""));
+    return {
+      content: text.trim()
+        ? text
+        : (mediaPlaceholder ??
+          (profile === "transport" ? "(no output)" : isError ? "[tool error with no output]" : "")),
+    };
   }
   const blocks: Array<TextBlockParam | ImageBlockParam> = [];
+  const deferredImages: ImageBlockParam[] = [];
   for (const block of content) {
     if (!asOptionalObjectRecord(block)) {
       continue;
     }
     const blockText = extractToolResultBlockText(block);
-    if (blockText) {
+    if (blockText && (!isError || blockText.trim())) {
       blocks.push({ type: "text", text: blockText });
     }
     if (!isImageWithMediaPayload(block)) {
@@ -147,19 +148,25 @@ async function convertContentBlocks(
     if (normalizedImage?.type !== "image") {
       continue;
     }
-    blocks.push({
-      type: "image" as const,
+    const image: ImageBlockParam = {
+      type: "image",
       source: {
         type: "base64",
         media_type: resolveAnthropicImageMediaType(normalizedImage.mimeType),
         data: normalizedImage.data,
       },
-    });
+    };
+    if (isError) {
+      deferredImages.push(image);
+      blocks.push({ type: "text", text: "(image attached after the tool results)" });
+    } else {
+      blocks.push(image);
+    }
   }
   if (!blocks.some((block) => block.type === "text")) {
     blocks.unshift({ type: "text", text: mediaPlaceholder ?? "(see attached image)" });
   }
-  return blocks;
+  return { content: blocks, deferredImages };
 }
 
 /** Assemble both public Messages routes without changing their replay/default profiles. */
@@ -241,7 +248,6 @@ export async function buildAnthropicRequest(
     }
     messages.push(message);
   };
-  const modelRetainsRuntimeContext = bindsClaudeThinkingPrefix(model);
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
@@ -254,8 +260,9 @@ export async function buildAnthropicRequest(
     end: number,
   ): Promise<AnthropicWireMessage | undefined> => {
     if (msg.role === "user") {
-      const operatorMessage = inHistorySystemUpdates ? msg.operatorMessage : undefined;
-      const sourceContent = msg.content;
+      const projected = projectLegacyRuntimeContextMessage(msg);
+      const operatorMessage = inHistorySystemUpdates ? projected.operatorMessage : undefined;
+      const sourceContent = projected.content;
       let content: AnthropicWireMessage["content"];
       if (typeof sourceContent === "string") {
         if (sourceContent.trim().length === 0) {
@@ -302,7 +309,6 @@ export async function buildAnthropicRequest(
             ? [{ type: "text", text: content }]
             : content.filter((block) => block.type === "text")
           : content,
-        ...(operatorMessage?.turnScoped ? { clear_at: "next_user_message" as const } : {}),
       };
     }
     if (msg.role === "assistant") {
@@ -391,33 +397,46 @@ export async function buildAnthropicRequest(
     }
     if (msg.role === "toolResult") {
       const toolResults: ToolResultBlockParam[] = [];
+      const errorImages: Array<TextBlockParam | ImageBlockParam> = [];
       for (let j = i; j < end; j++) {
         const nextMsg = transformed.at(j);
         if (nextMsg?.role !== "toolResult") {
           break;
         }
+        const toolUseId = preparedRequestSuffix.has(context)
+          ? preparedRequestSuffix.toolCallId(
+              context,
+              nextMsg.toolCallId,
+              normalizeAnthropicToolCallId(nextMsg.toolCallId),
+            )
+          : nextMsg.toolCallId;
+        const { content, deferredImages } = await convertContentBlocks(
+          nextMsg.content,
+          model,
+          imageBudget,
+          profile,
+          nextMsg.isError,
+        );
+        // Anthropic requires text-only error results and all tool results before user images.
+        if (deferredImages?.length) {
+          errorImages.push(
+            {
+              type: "text",
+              text: `Images from failed tool call ${nextMsg.toolName} (${toolUseId}):`,
+            },
+            ...deferredImages,
+          );
+        }
         toolResults.push({
           type: "tool_result",
-          tool_use_id: preparedRequestSuffix.has(context)
-            ? preparedRequestSuffix.toolCallId(
-                context,
-                nextMsg.toolCallId,
-                normalizeAnthropicToolCallId(nextMsg.toolCallId),
-              )
-            : nextMsg.toolCallId,
-          content: await convertContentBlocks(
-            nextMsg.content,
-            model,
-            imageBudget,
-            profile,
-            nextMsg.isError,
-          ),
+          tool_use_id: toolUseId,
+          content,
           is_error: nextMsg.isError,
         });
       }
       return {
         role: "user",
-        content: toolResults,
+        content: errorImages.length ? [...toolResults, ...errorImages] : toolResults,
       };
     }
     return undefined;
@@ -487,13 +506,10 @@ export async function buildAnthropicRequest(
     if (output) {
       appendMessage(output);
       if (msg.role === "user") {
-        const runtimeContextRetained =
-          msg.runtimeContext !== undefined
-            ? msg.runtimeContext.retained
-            : msg.runtimeContextCarrierRetained;
         if (
-          hasRuntimeContextMarker(msg) &&
-          !(runtimeContextRetained ?? modelRetainsRuntimeContext)
+          msg.cacheCheckpoint === false ||
+          // A prewarm's trailing item is sent once; the cache entry belongs to the prefix before it.
+          (options?.cachePrewarm === true && end >= transformed.length)
         ) {
           cacheBreakpointOptOutMessageIndexes.add(messages.length - 1);
         }

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDirectChatContext } from "../../../gateway/server-chat.agent-events.test-helpers.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -22,6 +21,7 @@ import {
 } from "./subagent-registry-memory.js";
 import { createSubagentSessionListReadIndex } from "./subagent-registry-read-index.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "./subagent-registry-read.js";
+import { bindSubagentRunRecord, rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import * as runGeneration from "./subagent-run-generation.js";
 import { bindSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -45,26 +45,6 @@ function createRun(runId: string, overrides: Partial<SubagentRunRecord> = {}): S
 }
 
 afterEach(() => subagentRuns.clear());
-
-it.each(["distinct gateway", "retired"] as const)("partitions completion custody by %s", (kind) => {
-  const first = createRun("first");
-  const second = createRun("second");
-  const context = createDirectChatContext();
-  const resolve = () => context;
-  bindGatewayContextResolver(first, resolve);
-  bindGatewayContextResolver(
-    second,
-    kind === "retired" ? resolve : () => createDirectChatContext(),
-  );
-  subagentRuns.set(first.runId, first);
-  subagentRuns.set(second.runId, second);
-  if (kind === "retired") {
-    subagentRuns.retireCompletionAuthority(second);
-  }
-  expect(
-    subagentRuns.selectCompletionAuthorityBatch([first, second], first).map((entry) => entry.runId),
-  ).toEqual(["first"]);
-});
 
 it("prepares list-owner facts once per view without lending authority to display rows or old incarnations", () => {
   const entry = createRun("shared-read-owner");
@@ -467,3 +447,25 @@ describe("subagent run memory indexes", () => {
     },
   );
 });
+
+it.each([false, true])(
+  "never gives a restored participant completion owner authority without custody (collector=%s)",
+  (collect) => {
+    const record = createRun("participant-source-loss", {
+      collect,
+      completion: { required: true },
+      delivery: { status: "pending" },
+      requiresCompletionAuthority: true,
+    });
+    const restored = rowToSubagentRunRecord(bindSubagentRunRecord(record))!;
+    subagentRuns.set(restored.runId, restored);
+    const ownerEffect = vi.fn();
+    expect(() => subagentRuns.runWithCompletionAuthority(restored, ownerEffect)).toThrow(
+      /Constrained/,
+    );
+    expect(() => subagentRuns.runWithCompletionBatchAuthority([restored], ownerEffect)).toThrow(
+      /Constrained/,
+    );
+    expect(ownerEffect).not.toHaveBeenCalled();
+  },
+);

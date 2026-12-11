@@ -67,7 +67,10 @@ export function resolveCliModelCapabilities(params: {
   >;
   runConfig: OpenClawConfig;
   workspaceDir: string;
-  backend: Pick<ResolvedCliBackend, "id" | "modelProvider">;
+  backend: Pick<
+    ResolvedCliBackend,
+    "id" | "modelProvider" | "resolveDefaultContextWindow" | "resolveContextTokenBudget"
+  >;
   modelId: string;
   normalizedModel: string;
   contextModelIds: string[];
@@ -115,16 +118,45 @@ export function resolveCliModelCapabilities(params: {
     agentRuntime: params.backend.id,
     thinkLevel: params.run.thinkLevel,
   });
+  const configuredDefaultContextWindow = params.backend.resolveDefaultContextWindow?.({
+    config: params.runConfig,
+    modelId: params.modelId,
+  });
+  let effectiveContextWindow = params.run.contextWindow;
   if (selectableContextEntry) {
     const contextWindowProfile = resolveModelContextWindowProfile({
-      catalogEntry: selectableContextEntry,
+      catalogEntry:
+        configuredDefaultContextWindow &&
+        selectableContextEntry.contextWindows?.some(
+          (option) => option.id === configuredDefaultContextWindow,
+        )
+          ? { ...selectableContextEntry, contextWindowDefault: configuredDefaultContextWindow }
+          : selectableContextEntry,
       selected: params.run.contextWindow,
     });
+    if (
+      effectiveContextWindow === undefined &&
+      configuredDefaultContextWindow !== undefined &&
+      contextWindowProfile.contextWindow === configuredDefaultContextWindow
+    ) {
+      effectiveContextWindow = contextWindowProfile.contextWindow;
+    }
     // Only an effective option caps the window; the bare catalog scalar stays
     // subordinate to the fixed provider contract above.
     if (contextWindowProfile.contextWindow && contextWindowProfile.contextTokens !== undefined) {
       modelContextTokens = Math.min(modelContextTokens, contextWindowProfile.contextTokens);
     }
+  }
+  const configuredContextTokenBudget = params.backend.resolveContextTokenBudget?.({
+    config: params.runConfig,
+    modelId: params.modelId,
+  });
+  if (
+    typeof configuredContextTokenBudget === "number" &&
+    Number.isFinite(configuredContextTokenBudget) &&
+    configuredContextTokenBudget > 0
+  ) {
+    modelContextTokens = Math.min(modelContextTokens, Math.floor(configuredContextTokenBudget));
   }
   const resolvedContextWindowInfo = resolveContextWindowInfo({
     cfg: params.run.config,
@@ -139,5 +171,5 @@ export function resolveCliModelCapabilities(params: {
     resolvedContextWindowInfo.tokens > modelContextTokens
       ? { tokens: modelContextTokens, source: "model" as const }
       : resolvedContextWindowInfo;
-  return { contextWindowInfo, providerThinkingLevel };
+  return { contextWindowInfo, effectiveContextWindow, providerThinkingLevel };
 }

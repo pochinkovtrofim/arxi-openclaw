@@ -21,6 +21,7 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import {
   buildCliAssistantTranscriptUsage,
+  buildCliHookUserMessage,
   persistCliAssistantTranscript,
 } from "./cli-run-transcript.js";
 
@@ -207,3 +208,13 @@ it.each([
     ]);
   },
 );
+
+it("exposes modelPromptProjection on CLI hook user messages for agent_end consumers", () => {
+  const prompt = "[Ro: recent tail]\n\nhello";
+  const message = buildCliHookUserMessage(prompt);
+  expect(message).toMatchObject({
+    role: "user",
+    content: prompt,
+    __openclaw: { modelPromptProjection: { version: 1, text: prompt } },
+  });
+});

@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+  isPendingBackgroundResultMessage,
+} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
@@ -30,13 +34,13 @@ import type {
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
 import { projectTranscriptWithoutToolPayloadsSql } from "./session-accessor.sqlite-export-slices.js";
+import { selectResetPlacementFactsSql } from "./session-accessor.sqlite-projection-read.js";
 import {
   getSessionKysely,
   resolveSqliteTranscriptReadScope,
   toDatabaseOptions,
   type ResolvedTranscriptReadScope,
 } from "./session-accessor.sqlite-scope.js";
-import { loadTranscriptEventRowsAfterSeqInDatabase } from "./session-accessor.sqlite-transcript-incremental-read.js";
 import {
   findTranscriptEventInRows,
   readLatestAssistantTextFromDatabase,
@@ -255,16 +259,6 @@ export function loadTranscriptHeaderSync(scope: SessionTranscriptReadScope): unk
   return readTranscriptHeaderFromDatabase(database, resolved.sessionId);
 }
 
-/** Loads additive transcript rows after one durable sequence checkpoint. */
-export function loadTranscriptEventRowsAfterSeqSync(
-  scope: SessionTranscriptReadScope,
-  afterSeq: number,
-): SessionTranscriptEventRow[] {
-  const resolved = resolveSqliteTranscriptReadScope(scope);
-  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-  return loadTranscriptEventRowsAfterSeqInDatabase(database, resolved.sessionId, afterSeq);
-}
-
 /** Reads one checkpoint row so incremental consumers can reject transcript rewrites. */
 export function readTranscriptEventAtSeqSync(
   scope: SessionTranscriptReadScope,
@@ -345,12 +339,18 @@ function readTranscriptEventsFromDatabase<T>(
                 )
               : transcriptEventJsonSql(database.db).as("event_json"),
         ])
+        .$if(options.projection === "reset-boundary", (query) =>
+          query.select(selectResetPlacementFactsSql(database, sessionId).as("placement_json")),
+        )
         .orderBy("seq", "asc"),
     );
     const events = (function* () {
       for (const row of rows) {
-        const event: TranscriptEvent = JSON.parse(row.event_json);
-        yield event;
+        const facts = row.placement_json == null ? undefined : JSON.parse(row.placement_json);
+        yield facts?.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
+        isPendingBackgroundResultMessage(facts?.message)
+          ? facts
+          : JSON.parse(row.event_json);
       }
     })();
     try {

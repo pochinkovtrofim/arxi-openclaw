@@ -5,17 +5,16 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import {
+  loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
-import { bindOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
-import { getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { bindAgentRunTerminalWriteContext } from "../../infra/agent-run-terminal-writes.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { decideContextPressure, declineBoundaryMaintenance } from "../context-pressure.js";
 import { FailoverError } from "../failover-error.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { resetStickyRateLimitFallbacksForTest } from "../model-fallback-sticky.test-support.js";
@@ -54,8 +53,9 @@ describe("run entry durable fallback notices", () => {
       maintenance?: boolean;
       omitSessionKey?: boolean;
       abortSignal?: AbortSignal;
-      writerContext?: boolean;
       unadmittedPrimary?: boolean;
+      entry?: Partial<InternalSessionEntry>;
+      onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
     const identity = {
@@ -70,6 +70,7 @@ describe("run entry durable fallback notices", () => {
       lifecycleRevision: "original-revision",
       activeWriterRunId: identity.runId,
       updatedAt: 1,
+      ...options.entry,
     };
     if (!options.missingSession) {
       await replaceSessionEntry(scope, entry);
@@ -90,6 +91,8 @@ describe("run entry durable fallback notices", () => {
           cfg,
           provider: "openai",
           model: "gpt-4.1-mini",
+          sessionEntry: entry,
+          userLockedAuthProfileId: entry.authProfileOverride,
           fallbacksOverride: ["anthropic/claude-haiku-3-5"],
         },
         identity: {
@@ -116,27 +119,8 @@ describe("run entry durable fallback notices", () => {
           if (!options.unadmittedPrimary || provider !== "openai") {
             await admission.admit("embedded");
           }
-          if (options.writerContext) {
-            const authority = getAgentRunContext(identity.runId)?.delegatedAuthority;
-            if (!authority) {
-              throw new Error("Missing fixture run authority");
-            }
-            bindAgentRunTerminalWriteContext(authority, {
-              run: (write) =>
-                bindOwnedSessionTranscriptWrites(
-                  {
-                    sessionTarget: {
-                      ...scope,
-                      expectedWriterRunId: identity.runId,
-                      expectedLifecycleRevision: entry.lifecycleRevision,
-                    },
-                    withTranscriptWrite: async (work) => work(),
-                  },
-                  write,
-                )(),
-            });
-          }
           candidates.push(`${provider}/${model}`);
+          options.onCandidate?.(provider, identity.runId);
           if (provider === "openai") {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
@@ -184,6 +168,34 @@ describe("run entry durable fallback notices", () => {
     expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
   });
 
+  it("keeps a declined maintenance decision through the fallback chain and clears it with the turn", async () => {
+    const maintenance = (runId: string) =>
+      decideContextPressure({
+        estimatedPromptTokens: 50_000,
+        windowTokens: 65_536,
+        maintenanceDue: true,
+        boundarySafe: true,
+        runId,
+      });
+    const observed: Array<[string, ReturnType<typeof maintenance>]> = [];
+    using f = await fixture({
+      onCandidate: (provider, runId) => {
+        observed.push([provider, maintenance(runId)]);
+        if (provider === "openai") {
+          // The primary candidate found nothing to compact and sent its request anyway.
+          declineBoundaryMaintenance(runId);
+        }
+      },
+    });
+    const result = await f.run();
+    expect(result.provider).toBe("anthropic");
+    expect(observed).toEqual([
+      ["openai", "maintenance"],
+      ["anthropic", undefined],
+    ]);
+    expect(maintenance(f.scope.runId)).toBe("maintenance");
+  });
+
   it("keeps the fallback usable when notice storage and an observer fail", async () => {
     using f = await fixture({
       onStep: () => {
@@ -200,8 +212,22 @@ describe("run entry durable fallback notices", () => {
     expect(f.candidates).toEqual([primary, backup]);
   });
 
-  it("records a skipped transition only after the backup admits its run", async () => {
-    using f = await fixture({ unadmittedPrimary: true });
+  it("consumes an idle selection before the backup admits its run and records the transition", async () => {
+    using f = await fixture({
+      unadmittedPrimary: true,
+      entry: {
+        providerOverride: "openai",
+        modelOverride: "gpt-4.1-mini",
+        authProfileOverride: "openai:pinned",
+        authProfileOverrideSource: "user",
+        liveModelSwitchPending: true,
+      },
+      onCandidate: (provider) => {
+        if (provider === "anthropic") {
+          expect(loadSessionEntry(f.scope)?.liveModelSwitchPending).toBeUndefined();
+        }
+      },
+    });
     const result = await f.run();
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe("anthropic/claude-haiku-3-5");
     const notices = (await loadTranscriptEvents(f.scope))
@@ -219,28 +245,20 @@ describe("run entry durable fallback notices", () => {
     { activeWriterRunId: "replacement-run" },
     { lifecycleRevision: "replacement-revision" },
   ];
-  it.each(
-    [false, true].flatMap((writerContext) =>
-      replacements.map((replacement) => ({ writerContext, replacement })),
-    ),
-  )(
-    "refuses a notice after $replacement with bound writer=$writerContext",
-    async ({ writerContext, replacement }) => {
-      using f = await fixture({
-        writerContext,
-        onStep: async (step) => {
-          if (step.fallbackStepFinalOutcome === "next_fallback") {
-            await replaceSessionEntry(f.scope, { ...f.entry, ...replacement });
-          }
-        },
-      });
-      await f.run();
-      expect(await loadTranscriptEvents(f.scope)).toEqual([]);
-      expect(await loadTranscriptEvents({ ...f.scope, sessionId: "replacement-session" })).toEqual(
-        [],
-      );
-    },
-  );
+  it.each(replacements)("refuses a notice after %j", async (replacement) => {
+    using f = await fixture({
+      onStep: async (step) => {
+        if (step.fallbackStepFinalOutcome === "next_fallback") {
+          await replaceSessionEntry(f.scope, { ...f.entry, ...replacement });
+        }
+      },
+    });
+    await f.run();
+    expect(await loadTranscriptEvents(f.scope)).toEqual([]);
+    expect(await loadTranscriptEvents({ ...f.scope, sessionId: "replacement-session" })).toEqual(
+      [],
+    );
+  });
 
   it.each(["observer", "commit"] as const)(
     "rechecks cancellation at the %s boundary",

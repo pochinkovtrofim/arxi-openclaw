@@ -60,6 +60,15 @@ function workshop(options: Omit<SkillWorkshopToolOptions, "config" | "agentId"> 
 }
 
 describe("skill_workshop", () => {
+  it("describes user-owned skill edits and undo when the tool is discovered", () => {
+    const tool = run(() => createSkillWorkshopTool({ config: {}, agentId: "main" }));
+    expect(tool.description).toContain("ordinary files: edit them directly when asked");
+    expect(tool.description).toContain("never through skill_workshop");
+    expect(tool.description).toContain("listed for the user with undo");
+    expect(tool.description).toContain("restore without version undoes the last change");
+    expect(tool.description).not.toContain("💾 Learned");
+  });
+
   it("requires viewing an existing skill before a background run edits or archives it", async () => {
     const tool = workshop({ runId: "review-run", reviewOf: "agent:main:main" });
 

@@ -1,5 +1,4 @@
 import { sleepWithAbort } from "@openclaw/retry";
-import type { Connection, Endpoint } from "../gateway/openclaw-id/iroh-native.types.js";
 import {
   ADMISSION_WAIT_MS,
   CONNECTION_CLOSE,
@@ -10,6 +9,7 @@ import {
   RELAY_DENIAL_BACKOFF_MAX_MS,
   TUNNEL_ALPN,
 } from "../../packages/openclaw-id-protocol/src/index.js";
+import type { Connection, Endpoint } from "../gateway/openclaw-id/iroh-native.types.js";
 import { NodeDiscoveryError, OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 
 /** One authenticated connection shared by the host's WS and HTTP streams. */
@@ -77,7 +77,7 @@ export class NodeTunnelConnection {
     });
     this.checkStopped();
     if (this.connected && this.connected.remoteId() !== target.serverKey.slice(5)) {
-      this.connected.close(CONNECTION_CLOSE.claw_lost, "server authority changed");
+      this.connected.close(CONNECTION_CLOSE.claw_lost, "server identity changed; reconnect");
     }
     const pending = this.options.endpoint.connect(
       target.serverKey.slice(5),

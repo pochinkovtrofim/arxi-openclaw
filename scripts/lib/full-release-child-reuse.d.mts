@@ -4,7 +4,7 @@ export interface ReusableReleaseChildRequest {
   workflowSha: string;
   role: string;
   inputs: Record<string, string | boolean | number>;
-  /** Authenticated candidate version used when applying release policy. */
+  /** Candidate version verified by receipt recovery before applying release policy. */
   policyTargetVersion?: string;
   /** Required job names from the authenticated qualification coverage, when available. */
   requiredJobs?: readonly string[];
@@ -48,16 +48,10 @@ export interface ReusableReleaseChildDependencies {
   }>;
   now?: number;
   deadlineMs?: number;
+  /** Policy already authenticated by the receipt recovery owner. */
+  waiverPolicy?: import("./release-validation-waivers.mjs").ReleaseValidationWaiver[];
   token?: string;
 }
-
-export function validateReleaseWorkloadIdentity(
-  workflowSha: string,
-  request: Pick<ReusableReleaseChildRequest, "workflowSha" | "role"> & {
-    spec: Pick<import("../full-release-validation-policy.mjs").ReleaseChildSpec, "workflow">;
-  },
-  deps: Required<Pick<ReusableReleaseChildDependencies, "github">>,
-): Promise<void>;
 
 export function discoverReusableReleaseChild(
   request: ReusableReleaseChildRequest,

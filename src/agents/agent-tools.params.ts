@@ -100,9 +100,9 @@ export function prepareReadToolParams(args: unknown): unknown {
   if (record?.optional !== false) {
     return args;
   }
-  // Preserve explicit required intent as a present field through validation.
-  // Unlike omission, this must not enable the implicit daily-journal default.
-  return { ...record, optional: undefined };
+  const required = { ...record };
+  delete required.optional;
+  return required;
 }
 
 /** Canonical daily-memory journals, which a read without `optional` treats as optional. */
@@ -213,6 +213,19 @@ export function assertRequiredParams(
   const missingLabels = missingRequiredParamLabels(record, groups);
 
   if (missingLabels.length > 0) {
+    if (
+      toolName === "edit" &&
+      missingLabels.length === 1 &&
+      missingLabels[0] === "edits" &&
+      Array.isArray(record.edits)
+    ) {
+      const index = record.edits.findIndex(
+        (edit: unknown) => getToolParamsRecord(edit)?.oldText === "",
+      );
+      if (index !== -1) {
+        throw parameterValidationError(`edits[${index}].oldText must be a non-empty string`);
+      }
+    }
     const joined = missingLabels.join(", ");
     const noun = missingLabels.length === 1 ? "parameter" : "parameters";
     const receivedHint = formatReceivedParamHint(record, groups);

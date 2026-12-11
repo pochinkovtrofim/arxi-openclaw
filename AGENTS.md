@@ -1,35 +1,21 @@
-# Ro OpenClaw fork: coding-agent instructions
+# Ro Runtime: coding-agent instructions
 
-This repository contains the OpenClaw fork used by Ro. Follow the Ro workspace
-AGENTS.md and the applicable subtree AGENTS.md. OpenClaw owns agent behavior;
-Ro product/hosting boundaries remain in the workspace contract.
+This repository contains Ro Runtime, Ro's trimmed, MIT-licensed Linux fork of
+OpenClaw. If you are working inside a larger workspace that provides its own
+`AGENTS.md`, follow that workspace contract alongside these runtime rules.
 
-## Ro delivery
+## Delivery discipline
 
-Read the current containing Ro workspace `AGENTS.md`, including above a task
-worktree's Git root. It owns freshness, authorization, focused proof and completion.
-For standalone checkouts, preserve WIP, fetch the target revision and validate in a
-synchronized isolated checkout on `arxi-production`; runtime delivery uses current
-Ops artifact/golden, lifecycle fences, rollback and real Telegram acceptance.
-
-- Repository-controlled installs, tests, builds, formatters and scripts run on the
-  server. GitHub hosts source and PRs.
 - Select checks from current source for the affected contract. Reuse passing proof
   with a relevant input comparison and final-head identity; never chase a moving
   main with repeated full gates. Source-only instructions/docs need no runtime
-  rebuild, activation or production health check.
+  rebuild or behavior tests unless they alter a tested contract.
 - Read linked guidance only for the changed seam.
   Preserve user decisions; old assistant text, memories and reports are clues,
   not current state or permission. Search current source for moved documentation.
-- When changing `src/cron/` trigger-state or timer-execution paths or
-  `src/plugins/service-cron.ts`, check `.claude/skills/verify-held-messages/SKILL.md`
-  in the monorepo; when changing `src/infra/gateway-suspend-coordinator.ts`,
-  check `verify-owner-residency`; when changing `src/infra/outbound`
-  delivery-queue reconciliation (including `delivery-queue-recovery.ts`), check
-  both `verify-reply-handoff` and `verify-held-messages`.
 - Repair the owning invariant and prove the failing behavior. Do not hide failures
   with retries, larger timeouts, weaker assertions or mocks. Expand only when
-  evidence requires it; keep unrelated refactors outside the requested release.
+  evidence requires it; keep unrelated refactors outside the requested change.
 - Use existing plugins/owners when adequate. New helpers and abstractions must
   simplify the requested behavior. File length alone is advisory, not a reason
   to split code or delay a passing functional change.
@@ -42,9 +28,8 @@ Ops artifact/golden, lifecycle fences, rollback and real Telegram acceptance.
 Design trades correctness against complexity and performance. Choose deliberately.
 
 - Design for failures that occur: crashes, restarts, retries, two real writers, reported incidents.
-- Before adding complexity for a speculative or vanishingly unlikely race or security edge case, explain the concrete failure mode, likelihood, and complexity cost to the user and get their buy-in. Do not silently expand scope for theoretical robustness.
-- Check authority one time, when work starts. Revocation, removal and reload apply to the next request. A started request may finish. Queued, retried and replayed work checks again when it starts.
-- Use cheap mechanisms: idempotency key, one check, retry, best-effort record with a warning. Fencing tokens, revocation generations, multi-phase admission, nonce-matched settlement and cross-thread handshakes need the buy-in above.
+- Speculative or vanishingly unlikely race or security edge case: before adding complexity, give the user its concrete failure mode, likelihood and complexity cost, and get their buy-in.
+- Use cheap mechanisms: idempotency key, one check, retry, best-effort record with a warning. Fencing tokens, nonce-matched settlement and cross-thread handshakes need the buy-in above.
 - Do not extract single-use helpers preemptively. Inline the logic at the call site unless the helper is reused, hides a genuinely complex boundary, or has a clear independent name that improves the caller.
 - Name an accepted edge case in a comment or the PR. Do not write code for it. A rare, visible, recoverable fault is better than permanent complexity.
 
@@ -81,41 +66,25 @@ their explicit privacy and permission boundaries.
 ## Commands
 
 Select exact commands from [.agents/guidance/commands.md](.agents/guidance/commands.md)
-when installing dependencies or running checks. All commands execute on the server.
+when installing dependencies or running checks.
 
 ## Validation
 
-- Untrusted contributor/fork code must not run on the workstation or a
-  credential-bearing production host. Review source first and obtain explicit
-  owner approval for a suitably isolated production-host execution environment;
-  Ro has no hosted-CI fallback.
-- Prose/instruction-only changes: inspect the diff, check whitespace and relevant
-  links/formatting on the server. No runtime rebuild, behavior test, or automatic
-  review loop is required unless the change actually alters such a contract.
-- Bounded code fixes: focused owner tests, relevant changed type/lint/guard
-  checks, and PR review as the containing Ro workspace `AGENTS.md` says. Broaden
-  or repeat proof only for accepted fixes, failures, or new evidence.
-- Before merge, a code change passes the release's fork suites at its rebased
-  head, from a monorepo checkout of `origin/main`:
-  `node ops/scripts/checks.mjs run --fork <head> --only fork,fork-changed,fork-ops`.
-  They run in the release's own container (root, no network, its own `/tmp` and
-  tools), so focused tests elsewhere do not stand in for them. A release reuses
-  the pass by the fork's files; a head that never passed is first tested inside
-  the release, an hour in.
+- Untrusted contributor/fork code must not run on a credential-bearing host;
+  review source first and run untrusted code only in an isolated sandbox.
+- Prose/instruction-only changes: inspect the diff and check whitespace and
+  links/formatting. No runtime rebuild or behavior test is required unless the
+  change alters a tested contract.
+- Bounded code fixes: run focused owner tests and relevant changed type, lint,
+  and guard checks (`pnpm tsgo:core`, `pnpm tsgo:extensions`, `pnpm build`, and
+  focused `pnpm test -- <path>`). Broaden or repeat proof only for accepted fixes,
+  failures, or new evidence.
 - Auth, isolation, durability, migrations, public protocols, delivery, ordering,
-  recovery, packaging, and releases need their applicable boundary/regression
-  and integration gates for the changed contract; the category alone does not
-  require a full suite or extra review loops. Preserve exact-head evidence.
-- Choose tests by the affected contract (`.agents/skills/openclaw-testing` helps
-  when selection is unclear). Upstream hosted-compute recipes do not apply to Ro.
-- UI changes need inspected before/after captures from an isolated running surface.
-  Gateway flows use an isolated state directory and owned port. Channel-visible
-  behavior can use boundary harness proof for development; runtime release still
-  requires Ro's real Telegram canary (`ops/scripts/release.mjs`,
-  `ops/scripts/telegram-test-client.sh` and `ops/scripts/production-live-canary.sh`
-  per the containing Ro workspace `AGENTS.md` and `ops/AGENTS.md`).
+  recovery, and packaging need their applicable boundary/regression and
+  integration checks for the changed contract. Preserve exact-head evidence.
+- Gateway flows use an isolated state directory and owned port.
 - Do not bypass failing gates. Fix task-related failures; identify unrelated
-  current-main failures with scoped evidence and report remaining blockers.
+  `main` failures with scoped evidence and report remaining blockers.
   Report exactly which proof is missing when the environment cannot provide it.
 
 ## Code
@@ -132,11 +101,7 @@ or alter operator state to manufacture a passing result.
 ## GitHub / PRs
 
 Use [.agents/guidance/github.md](.agents/guidance/github.md) when creating or
-managing issues, PRs, reviews, or landing. Ro's landing path in the containing
-workspace `AGENTS.md` (`node ops/scripts/land.mjs --fork DIR` from a monorepo
-checkout at `origin/main`, or `gh pr merge --squash --match-head-commit <sha>`
-for `source`-only changes) takes precedence over upstream CI and `scripts/pr`
-procedures.
+managing issues, PRs, or reviews.
 
 ## Tooling Gotchas
 
@@ -171,12 +136,5 @@ shell/Git/GitHub problem; it is not required reading before ordinary commands.
 - SecretRef failures isolate to the smallest known owning surface; unknown ownership fails closed. Gateway starts degraded (exact owner marked configured-unavailable, typed redacted diagnostic, no implicit credential fallback) rather than refusing startup, except for its own ingress protection or structurally invalid config. Doctor and status list every degraded owner. Full doctrine: `docs/gateway/secrets.md`.
 - Necessary dependency patches/overrides/vendor fixes are implementation decisions within the requested repair. Record their reason and validate the affected dependency contract; unrelated dependency changes remain outside scope. Patched dependencies use exact versions.
 - Release/package guards: no hard-coded retired-package denylists; use generic artifact/dependency checks or fix build source.
-- `pnpm-lock.yaml` is the product dependency security review surface; `.github/release/clawhub-cli/package-lock.json` separately pins trusted release tooling. Published packages bundle runtime dependencies where configured and never ship lockfiles; other npm-format locks exist only transiently during checks and publish staging.
-- A Ro ship/deploy request authorizes its versioning and activation through current Ops contracts without another approval. Disabled upstream release CI does not apply to the Ro fork.
-- During an active release, freeze the operator-selected cut SHA and release identity through publish and verification; touch `main` only for the smallest critical main-owned blocker or on operator request, then return to the release branch.
-
-## Platform / Ops
-
-Use [.agents/guidance/platform-ops.md](.agents/guidance/platform-ops.md) for native
-app and gateway operations. Preserve isolation, signing, and channel-delivery
-contracts. Never edit `node_modules` or expose live credentials/state in source.
+- `pnpm-lock.yaml` is the product dependency security review surface. Published packages bundle runtime dependencies where configured and never ship lockfiles; other npm-format locks exist only transiently during checks and publish staging.
+- Never edit `node_modules` or expose live credentials/state in source.

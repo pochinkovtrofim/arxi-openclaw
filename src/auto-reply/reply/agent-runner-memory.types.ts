@@ -1,10 +1,46 @@
+import type { AcceptedCompactionSuccessor } from "../../agents/embedded-agent-runner/compaction-successor.js";
+import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { GetReplyOptions } from "../types.js";
+import type { CompactionNoticePhase } from "./compaction-notice.js";
 import type { FollowupRun } from "./queue/types.js";
+
+export type SessionCompactionRunParams = {
+  replyOperation?: ReplyOperation;
+  pendingUserEntryId?: string;
+  compactionRequestBudget?: CompactionRequestBudget;
+  cfg: OpenClawConfig;
+  followupRun: FollowupRun;
+  promptForEstimate?: string;
+  defaultModel: string;
+  sessionEntry?: SessionEntry;
+  sessionStore?: Record<string, SessionEntry>;
+  sessionKey?: string;
+  runtimePolicySessionKey?: string;
+  storePath?: string;
+  /** Completed commands carry the actual harness, not the originally requested runtime. */
+  agentHarnessId?: string;
+  abortSignal?: AbortSignal;
+  authorize?: () => boolean;
+  beforeCompaction?: (entry: SessionEntry) => Promise<SessionEntry | undefined>;
+  /** Set on the replan after a memory checkpoint whose own model call re-dated the session. */
+  coldCacheDue?: boolean;
+  /**
+   * Background maintenance runs only the cold-cache compaction, from the policy's ahead time
+   * until the prompt cache expires; after that the next turn compacts as before.
+   */
+  coldCacheAhead?: boolean;
+  /** With `coldCacheAhead`: the session had model activity since; due again after `delayMs`. */
+  onColdCacheNotDue?: (delayMs: number) => void;
+  onCompactionStart?: () => void;
+  onCompactionCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
+  onSessionIdChanged?: (sessionId: string) => void;
+  onCompactionNotice?: (phase: CompactionNoticePhase, text?: string) => Promise<void> | void;
+};
 
 export type MemoryFlushOutcome = "skipped" | "completed" | "failed" | "exhausted";
 

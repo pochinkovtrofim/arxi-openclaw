@@ -1,4 +1,5 @@
 import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { createRunPrepStageReporter } from "../../../infra/run-prep-stages.js";
 import {
   mergeAgentRunAttemptTerminal,
@@ -12,17 +13,11 @@ import {
   buildAgentRunBlockedUserMessage,
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
-import {
-  isOpenClawSystemUpdateMessage,
-  resolvePendingRuntimeContextReplay,
-} from "../../internal-runtime-context.js";
+import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
-import {
-  SAFETY_MARGIN,
-  createFixedRequestTokenEstimator,
-} from "../../sessions/context-token-pressure.js";
+import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
@@ -48,13 +43,17 @@ import {
 import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { removeTrailingMidTurnPrecheckAssistantError } from "./attempt-transcript-helpers.js";
-import {
-  createChatGPTV2CompactionBoundary,
-  isChatGPTV2CompactionEligible,
-} from "./chatgpt-v2-compaction.js";
+import { boundForkWorkingContext } from "./fork-working-context.js";
 import type { MidTurnPrecheckRequest } from "./midturn-precheck.js";
-import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
+import {
+  resolveCurrentUserTurnContextKey,
+  sessionMessagesContainIdempotencyKey,
+} from "./pre-persisted-user-turn.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
+import {
+  createRequestBoundaryCompaction,
+  resolveRequestBoundaryCompaction,
+} from "./request-boundary-compaction.js";
 
 type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPreflight>[0]["state"];
 
@@ -101,7 +100,6 @@ export async function runEmbeddedAttemptPromptPhase(
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext, inHistorySystemUpdates },
     transport: {
       effectiveAgentTransport,
       effectiveExtraParams,
@@ -111,21 +109,24 @@ export async function runEmbeddedAttemptPromptPhase(
   } = sessionRuntime;
   const { effectiveFsWorkspaceOnly, effectiveWorkspace, sandbox, sessionAgentId } = input.setup;
   const {
-    history: { contextEnginePromptAuthority, unwindowedContextEngineMessagesForPrecheck },
+    history: {
+      contextEnginePromptAuthority,
+      unwindowedContextEngineMessagesForPrecheck,
+      estimateFixedRequest,
+    },
     promptActiveSession,
     stream: { stopAcceptingSteerMessages },
   } = preparedStreamRuntime;
   const { withOwnedTranscriptWrite } = input.sessionLock;
   const withTranscriptWrite = <T>(write: () => Promise<T>) =>
     withOwnedTranscriptWrite(() => withSessionManagerAppend(sessionManager, write));
-  const estimateFixedRequest = createFixedRequestTokenEstimator();
   const { diagnosticTrace, runTrace } = input.diagnostics;
   const { systemPromptReport, runtimeInfo } = prepared.systemPrompt;
   let systemPromptText = sessionRuntimeState.systemPromptText;
   const toolSearchCompacted = prepared.toolCatalog.toolSearch.compacted;
   let skipPromptSubmission = false;
   let providerBoundaryPrecheck: MidTurnPrecheckRequest | undefined;
-  const providerCompactionAtRequestBoundary = isChatGPTV2CompactionEligible({
+  const requestBoundaryCompaction = resolveRequestBoundaryCompaction({
     config: attempt.config,
     model: attempt.model,
     extraParams: effectiveExtraParams,
@@ -133,9 +134,13 @@ export async function runEmbeddedAttemptPromptPhase(
     compactionReplayEnabled,
     contextEngineOwnsCompaction: activeContextEngine?.info.ownsCompaction,
     operation: attempt.operation,
+    trigger: attempt.trigger,
   });
+  // The request boundary is our own client compaction. When it does not own this route,
+  // a provider-owned threshold (Anthropic, OpenAI server compaction) defers client
+  // maintenance, never the hard window guard.
+  const providerCompactionAtRequestBoundary = requestBoundaryCompaction !== undefined;
   const previousThresholdDeferral = activeSession[agentSessionDeferThresholdCompaction];
-  // Provider-owned thresholds defer client maintenance, never the hard window guard.
   if (
     providerCompactionAtRequestBoundary ||
     (compactionReplayEnabled &&
@@ -236,14 +241,13 @@ export async function runEmbeddedAttemptPromptPhase(
       sessionVersion: sessionManager.getHeader()?.version,
       attempt,
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
+      mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
       capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
       messages: activeSession.messages,
       prompt: promptAssembly,
       replaceSessionMessages: (messages) => {
         activeSession.agent.state.messages = messages;
       },
-      appendOnlyRuntimeContext,
-      inHistorySystemUpdates,
       ...(boundaryTimezone ? { boundaryTimezone } : {}),
       includeBoundaryTimestamp,
       isRawModelRun,
@@ -393,12 +397,15 @@ export async function runEmbeddedAttemptPromptPhase(
           tools: activeSession.agent.state.tools,
         });
     let compactionRequestBudget: CompactionRequestBudget | undefined;
+    let forkHistoryBounded = false;
     if (!state.skipPromptSubmission) {
       const userTurnRecorder = attempt.userTurnTranscriptRecorder;
-      const pendingUserIdempotencyKey =
+      const pendingUserIdempotencyKey = resolveCurrentUserTurnContextKey(
+        activeSession.messages,
         attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
           ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
-          : undefined;
+          : undefined,
+      );
       const foregroundBudget = {
         contextWindow: promptContext.contextTokenBudget,
         reserveTokens,
@@ -413,32 +420,42 @@ export async function runEmbeddedAttemptPromptPhase(
         tools: activeSession.agent.state.tools,
         pendingPrompt: promptContext.llmBoundaryPromptForPrecheck,
         pendingImageCount: imageResult.images.length,
-        // The SDK replaces the queued reservation at submission. Transient
-        // installation remains separate because that carrier never enters its queue.
-        ...(appendOnlyRuntimeContext ||
-        (promptContext.runtimeContextMessageForCurrentTurn &&
-          isOpenClawSystemUpdateMessage(promptContext.runtimeContextMessageForCurrentTurn))
-          ? {
-              pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
-                messages: activeSession.messages,
-                pendingContextMessages,
-                persistedUserIdempotencyKey: pendingUserIdempotencyKey,
-              }).pendingContextMessages,
-            }
-          : { pendingContextMessages }),
+        pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
+          messages: activeSession.messages,
+          pendingContextMessages,
+          persistedUserIdempotencyKey: pendingUserIdempotencyKey,
+        }).pendingContextMessages,
         pendingAdditivePrompt: promptContext.isDispatchedCanonicalFallback
           ? undefined
           : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
         pendingUserIdempotencyKey,
       });
       attempt.onCompactionRequestBudget?.(compactionRequestBudget);
+      if (preparedStreamRuntime.history.explicitChatFork) {
+        const history = boundForkWorkingContext(
+          activeSession.messages,
+          compactionRequestBudget,
+          Math.min(
+            attempt.model.maxTokens,
+            resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
+          ),
+          promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
+        );
+        if (history !== activeSession.messages) {
+          forkHistoryBounded = true;
+          activeSession.agent.state.messages = history;
+          sessionRuntimeState.prePromptMessageCount = history.length;
+          promptContext.hookMessagesForCurrentPrompt = promptContext.projectHistoryForCurrentPrompt(
+            [...history, ...pendingContextMessages],
+          );
+        }
+      }
     }
 
     state = await prepareEmbeddedAttemptPromptPreflight({
-      appendOnlyRuntimeContext,
       compactionReplayEnabled,
       providerCompactionAtRequestBoundary,
-      contextEnginePromptAuthority,
+      contextEnginePromptAuthority: forkHistoryBounded ? "assembled" : contextEnginePromptAuthority,
       includeBoundaryTimestamp,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
       ...(unwindowedContextEngineMessagesForPrecheck
@@ -472,13 +489,15 @@ export async function runEmbeddedAttemptPromptPhase(
         activeSession,
         contextTokenBudget: promptContext.contextTokenBudget,
         compactionRequestBudget,
-        ...(providerCompactionAtRequestBoundary
+        ...(requestBoundaryCompaction
           ? {
-              compactBeforeRequest: createChatGPTV2CompactionBoundary({
+              compactBeforeRequest: createRequestBoundaryCompaction({
+                variant: requestBoundaryCompaction,
                 session: activeSession,
                 config: attempt.config,
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
+                maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
@@ -523,7 +542,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   promptAssembly.assertHostActive?.();
                 },
                 withTranscriptWrite,
-                onFallback: (request) => {
+                onPrecheck: (request) => {
                   providerBoundaryPrecheck = request;
                 },
               }),
@@ -591,7 +610,6 @@ export async function runEmbeddedAttemptPromptPhase(
         toolResultMaxChars: promptContext.promptToolResultMaxChars,
         transcriptLeafId,
         transcriptPrompt: promptContext.promptForSession,
-        appendOnlyRuntimeContext,
         promptActiveSession,
         toolResultPromptProjectionState,
         trajectoryRecorder,
@@ -604,6 +622,7 @@ export async function runEmbeddedAttemptPromptPhase(
       attempt,
       error,
       handleMidTurnPrecheckRequest,
+      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {

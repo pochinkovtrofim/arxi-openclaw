@@ -24,7 +24,6 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { runWithCliHistoryWriter } from "../../config/sessions/cli-history-boundary.js";
 import {
   loadSessionEntryReadOnly,
   loadTranscriptEventsSync,
@@ -79,9 +78,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
-  createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
-  prepareAgentRunAdmission,
   prepareSystemAgentRunAdmission,
 } from "../admitted-run-context.js";
 import {
@@ -140,7 +137,7 @@ import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
-import { prepareCliHistoryBoundary } from "./history-boundary.js";
+import { admitCliHistoryAccount } from "./history-boundary.js";
 import {
   createCliMcpTool,
   createJsonlStdinBackendConfig,
@@ -237,7 +234,6 @@ function createLoopbackRuntime() {
   return {
     port: 31783,
     ownerToken: "loopback-owner-token",
-    nonOwnerToken: "loopback-non-owner-token",
   };
 }
 
@@ -264,6 +260,8 @@ function setCliBackendForPrepareTest(
     modelProvider?: string;
     pluginId?: string;
     prepareExecution?: CliBackendPlugin["prepareExecution"];
+    resolveDefaultContextWindow?: CliBackendPlugin["resolveDefaultContextWindow"];
+    resolveContextTokenBudget?: CliBackendPlugin["resolveContextTokenBudget"];
     sessionMode?: "always" | "existing" | "none";
     reseedFromRawTranscriptWhenUncompacted?: boolean;
   } = {},
@@ -285,6 +283,12 @@ function setCliBackendForPrepareTest(
           ? { autoSelectAuthProfile: params.autoSelectAuthProfile }
           : {}),
         ...(params.prepareExecution ? { prepareExecution: params.prepareExecution } : {}),
+        ...(params.resolveDefaultContextWindow
+          ? { resolveDefaultContextWindow: params.resolveDefaultContextWindow }
+          : {}),
+        ...(params.resolveContextTokenBudget
+          ? { resolveContextTokenBudget: params.resolveContextTokenBudget }
+          : {}),
         config: {
           ...createJsonlStdinBackendConfig(params.command ?? "claude"),
           systemPromptFileArg: "--append-system-prompt-file",
@@ -360,7 +364,7 @@ describe("prepareCliRunContext", () => {
     const admission = prepareSystemAgentRunAdmission({}, runId, "main", "history-fixture");
     try {
       const admittedRunContext = await admission.admit("embedded");
-      const writer = await prepareCliHistoryBoundary(
+      const admitted = await admitCliHistoryAccount(
         {
           admittedRunContext,
           runId,
@@ -377,29 +381,27 @@ describe("prepareCliRunContext", () => {
         },
         { credential },
       );
-      expect(writer).toBeDefined();
-      await runWithCliHistoryWriter(writer, () =>
-        run((overrides) =>
-          fixture.prepare({
-            ...overrides,
-            provider,
-            agentDir,
-            authProfileId,
-            runId,
-            preparedRunAdmission: admission,
-            sessionKey: sessionTarget.sessionKey,
-            ...(overrides.cliSessionBinding
-              ? {
-                  cliSessionBinding: {
-                    ...overrides.cliSessionBinding,
-                    authProfileId,
-                    authEpoch,
-                    authEpochVersion: CLI_AUTH_EPOCH_VERSION,
-                  },
-                }
-              : {}),
-          }),
-        ),
+      expect(admitted?.replaysHistory).toBe(true);
+      await run((overrides) =>
+        fixture.prepare({
+          ...overrides,
+          provider,
+          agentDir,
+          authProfileId,
+          runId,
+          preparedRunAdmission: admission,
+          sessionKey: sessionTarget.sessionKey,
+          ...(overrides.cliSessionBinding
+            ? {
+                cliSessionBinding: {
+                  ...overrides.cliSessionBinding,
+                  authProfileId,
+                  authEpoch,
+                  authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+                },
+              }
+            : {}),
+        }),
       );
     } finally {
       admission.close();
@@ -616,6 +618,171 @@ describe("prepareCliRunContext", () => {
     );
   });
 
+  it("applies backend resolveDefaultContextWindow when unselected and lets session selection override it", async () => {
+    const prepareExecution = vi.fn(async () => undefined);
+    setCliBackendForPrepareTest({
+      prepareExecution,
+      resolveDefaultContextWindow: () => "200k",
+    });
+    setCliRunnerPrepareTestDeps({
+      loadManifestModelCatalog: vi.fn(() => [
+        {
+          id: "claude-fable-5",
+          name: "Claude Fable 5",
+          provider: "anthropic",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault: "1m",
+        },
+      ]),
+    });
+
+    const defaulted = await fixture.prepare({
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      config: {},
+    });
+    expect(defaulted.contextWindowInfo?.tokens).toBe(200_000);
+    expect(prepareExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindow: "200k", contextTokenBudget: 200_000 }),
+    );
+
+    prepareExecution.mockClear();
+    const explicit = await fixture.prepare({
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      config: {},
+      contextWindow: "1m",
+    });
+    expect(explicit.contextWindowInfo?.tokens).toBe(1_000_000);
+    expect(prepareExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindow: "1m", contextTokenBudget: 1_000_000 }),
+    );
+  });
+
+  it("caps effective context tokens with backend resolveContextTokenBudget inside a 1m window", async () => {
+    const prepareExecution = vi.fn(async () => undefined);
+    setCliBackendForPrepareTest({
+      prepareExecution,
+      resolveDefaultContextWindow: () => "1m",
+      resolveContextTokenBudget: () => 300_000,
+    });
+    setCliRunnerPrepareTestDeps({
+      loadManifestModelCatalog: vi.fn(() => [
+        {
+          id: "claude-fable-5",
+          name: "Claude Fable 5",
+          provider: "anthropic",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault: "1m",
+        },
+      ]),
+    });
+
+    const capped = await fixture.prepare({
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      config: {},
+    });
+    expect(capped.contextWindowInfo?.tokens).toBe(300_000);
+    expect(prepareExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindow: "1m", contextTokenBudget: 300_000 }),
+    );
+
+    prepareExecution.mockClear();
+    const narrower = await fixture.prepare({
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      config: {},
+      contextWindow: "200k",
+    });
+    expect(narrower.contextWindowInfo?.tokens).toBe(200_000);
+    expect(prepareExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindow: "200k", contextTokenBudget: 200_000 }),
+    );
+  });
+
+  it.each([
+    {
+      name: "invalidates oversized claude-cli session when narrowed to 200k",
+      sessionEntry: {
+        sessionId: "cli-session",
+        updatedAt: 0,
+        contextTokens: 400_000,
+        totalTokens: 260_000,
+        totalTokensFresh: true,
+      },
+      expected: { mode: "invalidate", invalidatedReason: "context-window-narrowed" },
+    },
+    {
+      name: "invalidates stale-usage claude-cli session when narrowed from >200k to 200k",
+      sessionEntry: {
+        sessionId: "cli-session",
+        updatedAt: 0,
+        contextTokens: 300_000,
+        totalTokens: 110_000,
+        totalTokensFresh: false,
+      },
+      expected: { mode: "invalidate", invalidatedReason: "context-window-narrowed" },
+    },
+    {
+      name: "keeps claude-cli session when narrowed to 200k with fresh usage well under limit",
+      sessionEntry: {
+        sessionId: "cli-session",
+        updatedAt: 0,
+        contextTokens: 400_000,
+        totalTokens: 100_000,
+        totalTokensFresh: true,
+      },
+      expected: { mode: "reuse", sessionId: "downgraded-claude-sid" },
+    },
+  ])("$name", async (testCase) => {
+    const { dir } = fixture.session;
+    setCliBackendForPrepareTest({
+      resolveDefaultContextWindow: () => "200k",
+      resolveContextTokenBudget: () => 200_000,
+    });
+    setCliRunnerPrepareTestDeps({
+      claudeCliSessionTranscriptHasContent: vi.fn(async () => true),
+      claudeCliSessionTranscriptHasOrphanedToolUse: vi.fn(async () => false),
+      loadManifestModelCatalog: vi.fn(() => [
+        {
+          id: "claude-fable-5",
+          name: "Claude Fable 5",
+          provider: "anthropic",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault: "1m",
+        },
+      ]),
+    });
+
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:telegram:direct:peer",
+      prompt: "follow-up",
+      provider: "claude-cli",
+      model: "claude-fable-5",
+      cliSessionBinding: {
+        sessionId: "downgraded-claude-sid",
+        cwdHash: hashCliSessionText(dir),
+      },
+      cliSessionId: "downgraded-claude-sid",
+      sessionEntry: testCase.sessionEntry,
+    });
+
+    expect(context.reusableCliSession).toEqual(testCase.expected);
+  });
+
   beforeEach(() => {
     // Install narrow test doubles for external runtime seams so preparation
     // remains about data flow, not bundled plugin or loopback startup cost.
@@ -715,7 +882,7 @@ describe("prepareCliRunContext", () => {
         trigger: "user",
         sessionKey: sessionTarget.sessionKey,
       }),
-    ).rejects.toThrow("authority");
+    ).rejects.toThrow("This agent run is no longer active");
   });
 
   it("honors an explicit auth agent directory independently of session identity", async () => {
@@ -2719,7 +2886,6 @@ describe("prepareCliRunContext", () => {
   it.each([
     "direct-with-placeholder",
     "reply-owned",
-    "creator-closed",
     "caller-retired",
     "request-cancelled",
     "retained-after-exit",
@@ -2906,16 +3072,7 @@ describe("prepareCliRunContext", () => {
               caller,
               assertSourceCurrent: () => {},
             });
-          if (mode === "creator-closed") {
-            admission.close();
-            await expect(answer()).rejects.toThrow("no longer active");
-            expect(
-              gateway.requests.filter((frame) => frame.method === "question.resolve"),
-            ).toHaveLength(0);
-            requestAbort.abort();
-            await processRun;
-            expect(nativeAnswer).toMatchObject({ status: "cancelled" });
-          } else if (mode === "caller-retired") {
+          if (mode === "caller-retired") {
             callerCurrent = false;
             await expect(answer()).rejects.toThrow("original CLI caller retired");
             expect(
@@ -3013,7 +3170,6 @@ describe("prepareCliRunContext", () => {
       const getActiveMcpLoopbackRuntime = vi.fn(() => ({
         port: 31783,
         ownerToken: "synthetic-loopback-owner",
-        nonOwnerToken: "synthetic-loopback-non-owner",
       }));
       setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime });
       setRawCliBackendForPrepareTest({
@@ -3977,67 +4133,6 @@ describe("prepareCliRunContext", () => {
     });
   });
 
-  it.each(["prepared", "admitted"] as const)(
-    "stops CLI skill preparation before sandbox materialization when %s authority is revoked",
-    async (phase) => {
-      const { dir } = fixture.session;
-      const skillDir = path.join(dir, "skills", "awaited-probe");
-      fs.mkdirSync(skillDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(skillDir, "SKILL.md"),
-        '---\nname: awaited-probe\ndescription: Probe before sandbox setup\nmetadata: {"openclaw":{"requires":{"bins":["cli-preparation-fixture-tool"]}}}\n---\n',
-      );
-      const started = createDeferred();
-      const release = createDeferred();
-      const originalAccess = fs.promises.access;
-      const access = vi.spyOn(fs.promises, "access").mockImplementation(async (file, mode) => {
-        if (String(file).includes("cli-preparation-fixture-tool")) {
-          started.resolve();
-          await release.promise;
-          throw new Error("fixture executable is absent");
-        }
-        return originalAccess(file, mode);
-      });
-      const revoked = new Error("skill preparation source revoked");
-      let current = true;
-      const admission = prepareAgentRunAdmission({
-        cfg: {},
-        facts: {
-          runId: "cli-skills-revocation",
-          agentId: "main",
-          ingress: { kind: "system", boundary: "skills-test", state: "present" },
-        },
-        operationalRunInstance: createOperationalRunInstanceRef("cli-skills-revocation"),
-        assertSourceCurrent: () => {
-          if (!current) {
-            throw revoked;
-          }
-        },
-      });
-      try {
-        const pending = fixture.prepare({
-          runId: "cli-skills-revocation",
-          skillsSnapshot: undefined,
-          ...(phase === "prepared"
-            ? { preparedRunAdmission: admission }
-            : { admittedRunContext: await admission.admit("embedded") }),
-          workspaceDir: dir,
-          config: { plugins: { enabled: false }, skills: { load: { watch: false } } },
-        });
-        const rejected = expect(pending).rejects.toThrow(/revoked|authority/);
-        await started.promise;
-        current = false;
-        release.resolve();
-        await rejected;
-        expect(ensureSandboxWorkspaceForSessionMock).not.toHaveBeenCalled();
-      } finally {
-        release.resolve();
-        admission.close();
-        access.mockRestore();
-      }
-    },
-  );
-
   it("renders sandbox-readable CLI skills for the explicit global-session owner", async () => {
     const sessionKey = "global";
     const { dir } = fixture.session;
@@ -4540,4 +4635,3 @@ describe("prepareCliRunContext", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

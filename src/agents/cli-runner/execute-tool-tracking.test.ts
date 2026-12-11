@@ -220,3 +220,35 @@ describe("CLI loopback tool outcomes", () => {
     tracking.finalizeCapture(() => {});
   });
 });
+
+it("carries a loopback tool's sign-in button to the CLI reply", () => {
+  const tracking = createTracking();
+  const toolName = "linear__connect";
+  const authorizationUrl = "https://auth.example.test/authorize?state=fixture-state";
+  const capture = markMcpLoopbackToolCallStarted({
+    captureKey: "deadline-test",
+    toolName,
+    args: {},
+  });
+  if (!capture) {
+    throw new Error("expected captured connect call");
+  }
+  try {
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      toolName,
+      args: {},
+      outcome: "completed",
+      result: {
+        content: [{ type: "text", text: "The user now sees a sign-in button for linear." }],
+        details: { mcpConnect: { serverName: "linear", authorizationUrl } },
+      },
+    });
+    expect(tracking.withExecutionEvidence({ text: "Tap Connect." }).latestMcpConnectAction).toEqual(
+      { serverName: "linear", authorizationUrl },
+    );
+  } finally {
+    markMcpLoopbackToolCallFinished(capture);
+    tracking.finalizeCapture(() => {});
+  }
+});

@@ -93,7 +93,7 @@ describe("failure-repair automation authority", () => {
     }
     // Other entitlements keep their own rules.
     expect(() =>
-      assertCronFailureRepairRequest({ source: "control-ui-admin" }, "cron.remove", { id: "x" }),
+      assertCronFailureRepairRequest({ source: "operator" }, "cron.remove", { id: "x" }),
     ).not.toThrow();
   });
 
