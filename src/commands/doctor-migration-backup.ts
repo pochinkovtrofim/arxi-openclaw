@@ -52,6 +52,7 @@ import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contra
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import { isArxiCredentialLeaseDatabasePath } from "../state/openclaw-agent-db.paths.js";
+import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../state/openclaw-database-preflight.types.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
@@ -97,26 +98,8 @@ export function captureFreshDoctorMigrationTables(
     }
   };
   assertCurrent();
-  const backupId = randomUUID();
-  let backup: { path: string; generation: string };
-  try {
-    backup = createScopedMigrationSnapshotSync(db, {
-      sourcePath: options.path,
-      targetPath: doctorMigrationBackupPath(options.path, backupId, "scoped"),
-      tables: options.tables,
-      assertCurrent,
-    });
-  } catch (error) {
-    const full = getDoctorMigrationFullBackup(options.path);
-    if (!(error instanceof ScopedMigrationSnapshotUnsupportedError) || !full) {
-      throw error;
-    }
-    if (!scopedMigrationTablesMatchFullBackup(db, options.path, full.path, options.tables)) {
-      throw new DoctorMaintenanceRefusalError(
-        `Pre-migration backup no longer contains current credentials: ${full.path}. Preserve the database and its backup before retrying.`,
-        { kind: "data-at-risk", reason: "incomplete-migration" },
-      );
-    }
+  const full = getDoctorMigrationFullBackup(options.path);
+  if (full && scopedMigrationTablesMatchFullBackup(db, options.path, full.path, options.tables)) {
     assertCurrent();
     return {
       capture: {
@@ -128,6 +111,24 @@ export function captureFreshDoctorMigrationTables(
       },
       backupPath: full.path,
     };
+  }
+  const backupId = randomUUID();
+  let backup: { path: string; generation: string };
+  try {
+    backup = createScopedMigrationSnapshotSync(db, {
+      sourcePath: options.path,
+      targetPath: doctorMigrationBackupPath(options.path, backupId, "scoped"),
+      tables: options.tables,
+      assertCurrent,
+    });
+  } catch (error) {
+    if (error instanceof ScopedMigrationSnapshotUnsupportedError && full) {
+      throw new DoctorMaintenanceRefusalError(
+        `Pre-migration backup no longer contains current credentials: ${full.path}. Preserve the database and its backup before retrying.`,
+        { kind: "data-at-risk", reason: "incomplete-migration" },
+      );
+    }
+    throw error;
   }
   recordDoctorMigrationBackups(
     options.env,
@@ -145,6 +146,15 @@ export function captureFreshDoctorMigrationTables(
     capture: { path: options.path, generation: backup.generation, assertCurrent },
     backupPath: backup.path,
   };
+}
+
+/** Doctor backs up the shared state database before a repair its schema needs. */
+export async function needsSharedStateMigrationBackup(sharedPath: string): Promise<boolean> {
+  return (
+    !isStatePostgres() &&
+    existsSync(sharedPath) &&
+    (await needsOpenClawStateDatabaseSchemaRepair(sharedPath))
+  );
 }
 
 /** Preserve the old database generation before Doctor advances its schemas. */
@@ -171,11 +181,7 @@ export async function backupDoctorMigrationDatabases(params: {
   const durable = (pathname: string) => !isArxiCredentialLeaseDatabasePath(pathname, params.env);
   const pending = new Set(params.pendingDatabasePaths.filter(durable));
   const databasePaths = params.databasePaths.filter(durable);
-  if (
-    !isStatePostgres() &&
-    existsSync(sharedPath) &&
-    (await needsOpenClawStateDatabaseSchemaRepair(sharedPath))
-  ) {
+  if (await needsSharedStateMigrationBackup(sharedPath)) {
     pending.add(sharedPath);
   }
   if (pending.size === 0) {
@@ -212,14 +218,20 @@ export async function backupDoctorMigrationDatabases(params: {
       // This custody checks current bytes once, before its version and additive phases.
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
     }
-    if (migration) {
-      integrityChecks.set(
-        realpathSync.native(pathname),
-        resolveSchemaMigrationIntegrityCheck(migration, params.check),
-      );
-    } else if (params.versionMigrationsOnly && !pending.has(pathname)) {
-      // Companion databases are preserved for rollback but no schema tables change.
-      integrityChecks.set(realpathSync.native(pathname), { check: params.check ?? "quick" });
+    const integrity = migration
+      ? resolveSchemaMigrationIntegrityCheck(migration, params.check)
+      : params.versionMigrationsOnly && !pending.has(pathname)
+        ? { check: params.check ?? "quick" }
+        : undefined;
+    // Heartbeat preparation can reuse the original group left by the version phase.
+    // Preserve canonical derived FTS indexes in that group; agent maintenance owns repair.
+    if (!params.repair && pathname !== sharedPath) {
+      integrityChecks.set(realpathSync.native(pathname), {
+        ...integrity,
+        ftsSchemas: AGENT_FTS_SCHEMAS,
+      });
+    } else if (integrity) {
+      integrityChecks.set(realpathSync.native(pathname), integrity);
     }
   }
   const postgresPaths = new Map(
@@ -591,7 +603,7 @@ export async function backupDoctorSqliteDatabases(params: {
     // Narrow source admission never weakens certification of the retained backup image.
     const sourceIntegrity = params.integrityChecks?.get(sourcePath);
     const backupIntegrity = sourceIntegrity?.schemaOnly
-      ? { check: sourceIntegrity.check, tables: sourceIntegrity.tables }
+      ? { ...sourceIntegrity, schemaOnly: undefined }
       : sourceIntegrity;
     const existing = lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
     if (existing) {

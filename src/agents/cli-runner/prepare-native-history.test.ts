@@ -1,9 +1,8 @@
-// Proves preparation seeds saved history into a fresh Claude CLI session only for the native login that owns it.
+// Proves preparation seeds saved history into a fresh Claude CLI session unless another login already ran it.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockClaudeManagedSettings } from "../../../test/helpers/claude-managed-settings.js";
-import { runWithCliHistoryWriter } from "../../config/sessions/cli-history-boundary.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
@@ -14,7 +13,7 @@ import {
   createTestMcpLoopbackServer,
 } from "../cli-runner.test-helpers.js";
 import { SessionManager } from "../sessions/session-manager.js";
-import { prepareCliHistoryBoundary } from "./history-boundary.js";
+import { admitCliHistoryAccount } from "./history-boundary.js";
 import {
   mockCliMcpPreparation,
   createJsonlStdinBackendConfig,
@@ -106,6 +105,7 @@ describe("native Claude login history on preparation", () => {
   async function prepareAfterTurn(
     nextConfig: OpenClawConfig = attestNativeLogin,
     expiresAt?: number,
+    firstConfig: OpenClawConfig = attestNativeLogin,
   ) {
     const { dir, sessionTarget } = fixture.session;
     const runId = "native-history-run";
@@ -119,11 +119,11 @@ describe("native Claude login history on preparation", () => {
     const admission = prepareSystemAgentRunAdmission({}, runId, "main", "native-history");
     try {
       login();
-      const writer = await prepareCliHistoryBoundary(
+      const admitted = await admitCliHistoryAccount(
         {
           admittedRunContext: await admission.admit("embedded"),
           ...params,
-          config: attestNativeLogin,
+          config: firstConfig,
           agentDir: path.join(dir, "agents", "main", "agent"),
           prompt: "seed",
           workspaceDir: dir,
@@ -134,15 +134,13 @@ describe("native Claude login history on preparation", () => {
         },
         { preparedBackend: { backend: { command: "claude" } } },
       );
-      expect(writer).toBeDefined();
-      await runWithCliHistoryWriter(writer, async () =>
-        fixture.appendTranscript({
-          id: "prior",
-          parentId: null,
-          timestamp: "2020-01-01T00:00:00.000Z",
-          message: { role: "user", content: "native canary", timestamp: 1 },
-        }),
-      );
+      expect(admitted?.replaysHistory).toBe(true);
+      fixture.appendTranscript({
+        id: "prior",
+        parentId: null,
+        timestamp: "2020-01-01T00:00:00.000Z",
+        message: { role: "user", content: "native canary", timestamp: 1 },
+      });
       login(expiresAt);
       profile.mockClear();
       const context = await fixture.prepare({
@@ -160,22 +158,23 @@ describe("native Claude login history on preparation", () => {
 
   it("seeds saved history for the same native login with no auth profile", async () => {
     const context = await prepareAfterTurn();
-    expect(context.cliHistoryWriter).toBeDefined();
+    expect(context.cliHistoryAdmission?.replaysHistory).toBe(true);
     expect(context.openClawHistoryPrompt).toContain("native canary");
   });
 
-  it("never sends the native token to Anthropic unless the operator opted in", async () => {
-    // A token this process never attested, so only the missing opt-in keeps it off the network.
-    const context = await prepareAfterTurn({}, Date.parse("2031-01-01T00:00:00Z"));
-    expect(context.cliHistoryWriter).toBeUndefined();
-    expect(context.openClawHistoryPrompt).toBeUndefined();
+  it("seeds saved history for a native login that was never identified", async () => {
+    const context = await prepareAfterTurn({}, undefined, {});
+    expect(context.cliHistoryAdmission?.replaysHistory).toBe(true);
+    expect(context.openClawHistoryPrompt).toContain("native canary");
     expect(profile).not.toHaveBeenCalled();
   });
 
-  it("keeps coverage but sends no saved history while the CLI is about to rotate the token", async () => {
-    const context = await prepareAfterTurn(attestNativeLogin, Date.now() + 60_000);
-    expect(context.cliHistoryWriter?.replaysHistory).toBe(false);
+  it("never sends the native token to Anthropic unless the operator opted in", async () => {
+    // The login that wrote history was identified; this one cannot be, so it gets none.
+    const context = await prepareAfterTurn({}, Date.parse("2031-01-01T00:00:00Z"));
+    expect(context.cliHistoryAdmission?.replaysHistory).toBe(false);
     expect(context.openClawHistoryPrompt).toBeUndefined();
+    expect(profile).not.toHaveBeenCalled();
   });
 
   it("seeds pre-existing uncovered history on a trusted single-owner host without reading or sending the token", async () => {
@@ -207,8 +206,8 @@ describe("native Claude login history on preparation", () => {
         preparedRunAdmission: admission,
       });
       await context.preparedBackend.cleanup?.();
-      expect(context.cliHistoryWriter?.replaysHistory).toBe(true);
-      expect(context.cliHistoryWriter?.bindsNativeLogin).toBe(false);
+      expect(context.cliHistoryAdmission?.replaysHistory).toBe(true);
+      expect(context.cliHistoryAdmission?.bindsNativeLogin).toBe(false);
       expect(context.openClawHistoryPrompt).toContain("Barca vs City at 21:00 on kino.watch");
       expect(profile).not.toHaveBeenCalled();
     } finally {
@@ -255,7 +254,7 @@ describe("native Claude login history on preparation", () => {
         preparedRunAdmission: admission,
       });
       await context.preparedBackend.cleanup?.();
-      expect(context.cliHistoryWriter?.replaysHistory).toBe(true);
+      expect(context.cliHistoryAdmission?.replaysHistory).toBe(true);
       expect(context.openClawHistoryPrompt).toContain("2026-12-07: Discussed weekend plans.");
       expect(context.openClawHistoryPrompt).toContain("Barca vs City tonight");
       expect(profile).not.toHaveBeenCalled();

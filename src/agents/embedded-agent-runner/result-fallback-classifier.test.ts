@@ -252,7 +252,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         "openai/gpt-5.5 ended with a provider error: You've reached your Codex subscription usage limit. Next reset in 32 minutes, Jun 20 at 3:44 PM EDT. Wait until the reset time, use another Codex account if available, or switch to another configured model/provider.",
     },
     {
-      // HTTP 500 is a server failure, not the timeout classification from #143649.
+      // HTTP 500 is a server failure, not a timeout.
       name: "treats a provider 500 error payload as a fallback-eligible server_error",
       provider: "custom",
       model: "llama-3.1",
@@ -713,5 +713,27 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     });
 
     expect(result).toBeNull();
+  });
+
+  // Partial text from a fallback-safe incomplete turn (here a tool-use stop with visible
+  // text) goes to the next model; when every model fails, this result is still delivered.
+  it("sends partial visible text from a fallback-safe incomplete turn to the next model", () => {
+    const text = "⚠️ The model wrote a tool call as text. Please try again.";
+    const result = classifyResult("custom", "relay", {
+      payloads: [{ isError: true, text }],
+      meta: {
+        durationMs: 42,
+        replayInvalid: true,
+        finalAssistantVisibleText: "Working on it",
+        terminalReply: { disposition: "visible", text },
+        error: { kind: "incomplete_turn", message: text, fallbackSafe: true },
+      },
+    });
+
+    expect(result).toMatchObject({
+      reason: "format",
+      code: "incomplete_result",
+      preserveResultOnExhaustion: true,
+    });
   });
 });

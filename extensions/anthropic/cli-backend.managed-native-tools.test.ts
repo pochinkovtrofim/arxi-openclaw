@@ -117,14 +117,18 @@ describe("Claude CLI managed native tools", () => {
     expect(tiered).toMatchObject({
       ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-haiku-5-5",
       ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-5",
-      // No model named, other aliases and the program's own calls stay on the turn's model.
+      // Small fast utility calls follow the lightest configured subagent model.
+      ANTHROPIC_SMALL_FAST_MODEL: "claude-haiku-5-5",
+      // No model named and other aliases stay on the turn's model.
       CLAUDE_CODE_SUBAGENT_MODEL: "claude-opus-5-5",
       CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL: "claude-opus-5-5",
       ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-5",
       ANTHROPIC_DEFAULT_FABLE_MODEL: "claude-opus-5-5",
-      ANTHROPIC_SMALL_FAST_MODEL: "claude-opus-5-5",
       CLAUDE_CODE_NO_MODEL_FALLBACK: "1",
     });
+    expect(prepare({ sonnet: "claude-sonnet-5-5" }).ANTHROPIC_SMALL_FAST_MODEL).toBe(
+      "claude-sonnet-5-5",
+    );
     // Nothing usable keeps the subagent forced to the turn's model.
     for (const selection of [{}, { haiku: "gpt-6-luna" }, "claude-haiku-5-5"]) {
       const forced = prepare(selection);
@@ -150,6 +154,19 @@ describe("Claude CLI managed native tools", () => {
     const result = validateJsonSchemaValue({
       schema: manifest.configSchema,
       value: { managedNativeTools },
+    });
+    expect(result.ok).toBe(expected);
+  });
+
+  it.each<[unknown, boolean]>([
+    ["200k", true],
+    ["1m", true],
+    ["500k", false],
+    [200000, false],
+  ])("validates defaultContextWindow config %j", (defaultContextWindow, expected) => {
+    const result = validateJsonSchemaValue({
+      schema: manifest.configSchema,
+      value: { defaultContextWindow },
     });
     expect(result.ok).toBe(expected);
   });

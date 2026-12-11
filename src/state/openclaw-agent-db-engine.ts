@@ -9,7 +9,10 @@ import {
   postgresIndexOrderingMigration,
   withLegacyPostgresIndexOrdering,
 } from "../infra/database-engine/postgres-index-ordering.js";
-import { arePostgresSearchExtensionsAdmitted } from "../infra/database-engine/search-extension.js";
+import {
+  admitStoreSearchExtension,
+  arePostgresSearchExtensionsAdmitted,
+} from "../infra/database-engine/search-extension.js";
 import {
   isPostgresSqlConnection,
   type EngineConnection,
@@ -59,11 +62,22 @@ import {
   AGENT_INDEX_RETIREMENT_SQL,
   withLegacyAgentPostgresIndexes,
 } from "./openclaw-agent-index-retirement-migration.js";
+import {
+  AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
+  AGENT_MEMBER_ACCESS_POSTGRES_MIGRATION_SQL,
+  getAgentMemberAccessMinReader,
+  withoutAgentPostgresMemberAccess,
+} from "./openclaw-agent-member-access-schema.js";
 import { withLegacyAgentPostgresMemoryPaths } from "./openclaw-agent-memory-path-migration.js";
 import {
   AGENT_MEMORY_REVISION_POSTGRES_SQL,
   withLegacyAgentPostgresMemoryRevisionTriggers,
 } from "./openclaw-agent-memory-revision-migration.js";
+import {
+  AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
+  AGENT_PENDING_INPUT_ENDINGS_POSTGRES_MIGRATION_SQL,
+  withoutAgentPostgresPendingInputEndings,
+} from "./openclaw-agent-pending-input-endings-schema.js";
 import { agentTranscriptSearchSchema } from "./openclaw-agent-search-schema.js";
 import { AGENT_TEXT_SEARCH_POSTGRES_SQL } from "./openclaw-agent-text-search-migration.js";
 import {
@@ -81,6 +95,7 @@ import {
   AGENT_WRITE_LAYOUT_POSTGRES_MIGRATION_SQL,
   withLegacyAgentPostgresWriteLayout,
 } from "./openclaw-agent-write-layout-migration.js";
+import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
 import { agentSearchPostgresRuntime } from "./postgres-schema.generated/agent-search-runtime.js";
 
@@ -93,6 +108,7 @@ export function admitAgentEngineSearchExtensions(
   db: EngineConnection,
   definitions: Readonly<Record<string, SearchSchema>>,
   admit: (stage: "transaction" | "commit") => void,
+  rebuild = false,
 ): void {
   if (!isPostgresSqlConnection(db)) {
     return;
@@ -107,7 +123,7 @@ export function admitAgentEngineSearchExtensions(
     () => {
       admit("transaction");
       for (const [name, definition] of Object.entries(definitions)) {
-        admitStoreSearch(db, definition, { extension: name });
+        admitStoreSearchExtension(db, name, definition, rebuild);
       }
     },
     {
@@ -119,9 +135,16 @@ export function admitAgentEngineSearchExtensions(
   );
 }
 
+export function withoutAgentPostgresArchiveUndo(schema: string): string {
+  return schema.replace('  "archive_undo_marker" text COLLATE "C",\n', "");
+}
+
 function createAgentPostgresMigrations(): StoreSchema["postgresMigrations"] {
   const agentPostgresSql = agentEngineSchema.postgres;
-  const agentPostgresV41Sql = withoutAgentPostgresToolUsage(agentPostgresSql);
+  const agentPostgresV44Sql = withoutAgentPostgresArchiveUndo(agentPostgresSql);
+  const agentPostgresV43Sql = withoutAgentPostgresMemberAccess(agentPostgresV44Sql);
+  const agentPostgresV42Sql = withoutAgentPostgresPendingInputEndings(agentPostgresV43Sql);
+  const agentPostgresV41Sql = withoutAgentPostgresToolUsage(agentPostgresV42Sql);
   const agentPostgresV40Sql = withoutAgentPostgresActiveEventFacts(agentPostgresV41Sql);
   const agentPostgresV39Sql = withoutAgentPostgresCreationOperations(agentPostgresV40Sql);
   const agentPostgresV38Sql = withoutAgentPostgresColdNavigation(agentPostgresV39Sql);
@@ -376,14 +399,82 @@ function createAgentPostgresMigrations(): StoreSchema["postgresMigrations"] {
         postgresTextSearchVersion: 2,
       },
       schema: {
+        postgres: agentPostgresV42Sql,
+        postgresVectorDecoderVersion: 2,
+        postgresVectorSearchVersion: 2,
+        postgresTextSearchVersion: 2,
+      },
+      sql: `${agentToolUsagePostgresMigration(agentPostgresV42Sql)}
+        UPDATE schema_meta
+        SET schema_version = ${AGENT_TOOL_USAGE_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
+      fromSchema: {
+        postgres: agentPostgresV42Sql,
+        postgresVectorDecoderVersion: 2,
+        postgresVectorSearchVersion: 2,
+        postgresTextSearchVersion: 2,
+      },
+      schema: {
+        postgres: agentPostgresV43Sql,
+        postgresVectorDecoderVersion: 2,
+        postgresVectorSearchVersion: 2,
+        postgresTextSearchVersion: 2,
+      },
+      sql: `${AGENT_PENDING_INPUT_ENDINGS_POSTGRES_MIGRATION_SQL}
+        UPDATE schema_meta
+        SET schema_version = ${AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
+      get minReader() {
+        return getAgentMemberAccessMinReader();
+      },
+      fromSchema: {
+        postgres: agentPostgresV43Sql,
+        postgresVectorDecoderVersion: 2,
+        postgresVectorSearchVersion: 2,
+        postgresTextSearchVersion: 2,
+      },
+      schema: {
+        postgres: agentPostgresV44Sql,
+        postgresVectorDecoderVersion: 2,
+        postgresVectorSearchVersion: 2,
+        postgresTextSearchVersion: 2,
+      },
+      sql: `${AGENT_MEMBER_ACCESS_POSTGRES_MIGRATION_SQL}
+        UPDATE schema_meta SET schema_version = ${AGENT_MEMBER_ACCESS_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+      // PostgreSQL never issues the marker; the nullable column keeps the v44 reader floor.
+      get minReader() {
+        return getAgentMemberAccessMinReader();
+      },
+      fromSchema: {
+        postgres: agentPostgresV44Sql,
+        postgresVectorDecoderVersion: 2,
+        postgresVectorSearchVersion: 2,
+        postgresTextSearchVersion: 2,
+      },
+      schema: {
         postgres: agentPostgresSql,
         postgresVectorDecoderVersion: 2,
         postgresVectorSearchVersion: 2,
         postgresTextSearchVersion: 2,
       },
-      sql: `${agentToolUsagePostgresMigration(agentPostgresSql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_TOOL_USAGE_SCHEMA_VERSION},
+      sql: `ALTER TABLE session_nodes ADD COLUMN archive_undo_marker TEXT COLLATE "C";
+        UPDATE schema_meta SET schema_version = ${AGENT_ARCHIVE_UNDO_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,
@@ -452,18 +543,21 @@ function admitAgentPostgres(
       agentId,
       role: "agent",
       schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+      minReader: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
   }
+  const facts = getPostgresPhysicalFacts(db);
   const metadata = readExistingAgentSchemaMeta(db);
-  assertCurrentAgentSchemaMetadata(
-    metadata,
-    agentId ?? metadata?.agentId ?? "",
-    pathname,
-    agentEngineSchema.version,
-  );
-  if (getPostgresPhysicalFacts(db)?.version !== agentEngineSchema.version) {
+  if (!facts || metadata?.schemaVersion !== facts.version) {
     throw new Error("Agent database has no current PostgreSQL schema admission");
   }
+  // Engine admission verified the selected schema and reader floor, including on historical reads.
+  assertCurrentAgentSchemaMetadata(
+    metadata,
+    agentId ?? metadata.agentId ?? "",
+    pathname,
+    Math.min(facts.version, agentEngineSchema.version),
+  );
   // Nested worker writes must see the identity anchor's completed native admission.
   admitSqliteSchema(db.anchor);
 }
@@ -473,7 +567,7 @@ export function openAgentEngineStore(
   anchor: DatabaseSync,
   agentId: string | undefined,
   pathname: string,
-  existingOnly = false,
+  existingOnly: boolean | "inspect" = false,
   closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never,
   /** Short read-only leases may retain an idle PostgreSQL transport in this worker. */
   reusePostgresConnection = false,
@@ -497,7 +591,8 @@ export function openAgentEngineStore(
       anchor,
       schema: agentEngineSchema,
       input,
-      existingOnly: existingOnly || retainedPostgres,
+      existingOnly: Boolean(existingOnly || retainedPostgres),
+      existingVersion: existingOnly === "inspect",
       reusePostgresConnection,
       closeOnFailure,
       assertMigrationCurrent: assertAgentDatabaseMaintenanceAuthority,

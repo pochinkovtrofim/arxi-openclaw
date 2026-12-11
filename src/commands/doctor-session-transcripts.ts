@@ -367,7 +367,7 @@ export async function noteSessionTranscriptHealth(options?: {
     if (!(error instanceof DoctorSqliteMaintenanceLockUnavailableError)) {
       recordPostSessionRefusal({
         code: "blocked-by-session-repair-failure",
-        message: `Post-session plugin repair was blocked because prerequisite session repair failed: ${String(error)}`,
+        message: formatErrorMessage(error),
       });
       throw error;
     }
@@ -439,6 +439,11 @@ export async function noteSessionTranscriptHealth(options?: {
     params.shouldRepair
       ? `- Renamed ${reservedKeyReport.repaired} durable session key(s) that collided with the reserved incognito namespace.`
       : `- Found ${reservedKeyReport.found} durable session key(s) that collide with the reserved incognito namespace. Run "openclaw doctor --fix" to rename them.`,
+  );
+  noteRepair(canonicalKeyReport.localPlacementKeys, "Session SQLite", () =>
+    params.shouldRepair
+      ? `- Updated the local placement for ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) to use the original thread key.`
+      : `- Found ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) with an outdated local placement key. Run "openclaw doctor --fix" to repair them.`,
   );
   noteRepair(canonicalKeyReport.foundGroups, "Session SQLite", () =>
     params.shouldRepair

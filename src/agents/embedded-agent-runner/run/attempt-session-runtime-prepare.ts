@@ -1,15 +1,15 @@
-import { stableStringify } from "@openclaw/normalization-core";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
-import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import {
+  readRunOperatorAuthority,
+  resolveAdmittedRunActiveAssertion,
+} from "../../admitted-run-context.js";
 import { createAnthropicPayloadLogger } from "../../anthropic-payload-log.js";
 import { createCacheTrace } from "../../cache-trace.js";
 import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
-import { readGitHubPublicationToolSelection } from "../../github-tool-identity-config.js";
 import { getOpenClawSystemUpdateKind } from "../../internal-runtime-context.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
@@ -18,7 +18,6 @@ import {
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
 import { resolveToolSearchConfig } from "../../tool-search-config.js";
-import { applyUsageRankedMcpToolSearchDirectory } from "../../tool-search.js";
 import {
   readToolUsageRankingSnapshot,
   type ToolUsageRankingSnapshot,
@@ -40,9 +39,12 @@ import {
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
+  promoteSessionTool,
+  readSessionPinnedToolNames,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
+import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -168,20 +170,22 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   // prepareSessionSystemPrompt for the closed set of rebuild points.
   const usesSystemPromptSeries =
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
+  const toolSurface = codeModeControlsEnabledForRun
+    ? "code-mode"
+    : toolBase.toolSearchControlsEnabledForRun
+      ? resolveToolSearchConfig(toolSearchRuntimeConfig).mode
+      : "direct";
+  // A move ends the default-workspace series, retiring its guidance and tool pin.
+  const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
     api: attempt.model.api,
     baseUrl: attempt.model.baseUrl,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates === true,
     // The session's selected human, never the current turn's sender classification.
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: codeModeControlsEnabledForRun
-      ? "code-mode"
-      : toolBase.toolSearchControlsEnabledForRun
-        ? resolveToolSearchConfig(toolSearchRuntimeConfig).mode
-        : "direct",
+    surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -209,24 +213,30 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       catalogIds: toolSearchCatalogRef?.current?.entries.map((entry) => entry.id) ?? [],
       inherited: inheritedRanking,
       now,
-      readRankedIds: async () => {
+      readUsage: async (sightings) => {
         try {
-          const { readAgentToolUsage } = await import("../../../config/sessions/tool-usage.js");
-          const usage = await readAgentToolUsage({
+          const { readAgentToolUsageForRanking } =
+            await import("../../../config/sessions/tool-usage.js");
+          const usage = await readAgentToolUsageForRanking({
             agentId: sessionAgentId,
             config: attempt.config,
+            sightings,
+            now,
           });
           sessionPreparation.assertCurrent();
-          return usage
-            .toSorted(
-              (a, b) =>
-                decayToolUsage(b, now) - decayToolUsage(a, now) ||
-                (a.toolId < b.toolId ? -1 : a.toolId > b.toolId ? 1 : 0),
-            )
-            .map((row) => row.toolId);
+          return {
+            rankedIds: usage.rows
+              .toSorted(
+                (a, b) =>
+                  decayToolUsage(b, now) - decayToolUsage(a, now) ||
+                  (a.toolId < b.toolId ? -1 : a.toolId > b.toolId ? 1 : 0),
+              )
+              .map((row) => row.toolId),
+            firstSeen: usage.firstSeen,
+          };
         } catch (error) {
           log.warn(`Tool usage ranking unavailable: ${String(error)}`);
-          return [];
+          return { rankedIds: [], firstSeen: {} };
         }
       },
     });
@@ -250,26 +260,32 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   if (usesSystemPromptSeries) {
     beginSessionSystemPrompt(sessionPromptState);
   }
-  const toolPolicyDigest = sha256Hex(
-    stableStringify([
-      attempt.config?.tools,
-      attempt.config?.agents?.entries?.[sessionAgentId]?.tools,
-      attempt.config?.plugins,
-      attempt.config?.desktop,
-      readGitHubPublicationToolSelection(attempt.config ?? {}),
-    ]),
+  const toolPolicyDigest = resolveSessionToolPolicyDigest(
+    attempt.config,
+    sessionAgentId,
+    readRunOperatorAuthority(attempt)?.participationCeiling,
   );
   if (usesSystemPromptSeries) {
-    const changed = await input.toolCatalog.installToolListingPin((tools, refresh) =>
-      prepareSessionPublicationToolListing({
-        state: sessionPromptState,
-        routeKey: promptRouteKey,
-        toolPolicy: toolPolicyDigest,
-        getEntries: () => sessionManager[sessionManagerReadTranscriptBranch](),
-        historyBoundaryCount: sessionManager.getBoundaryCount(),
-        tools,
-        refresh,
-      }),
+    const changed = await input.toolCatalog.installToolListingPin(
+      (tools, refresh) =>
+        prepareSessionPublicationToolListing({
+          state: sessionPromptState,
+          routeKey: promptRouteKey,
+          toolPolicy: toolPolicyDigest,
+          getEntries: () => sessionManager[sessionManagerReadTranscriptBranch](),
+          historyBoundaryCount: sessionManager.getBoundaryCount(),
+          tools,
+          refresh,
+        }),
+      // A restored pin that already sends an on-demand tool keeps it direct on this turn.
+      () =>
+        readSessionPinnedToolNames({
+          state: sessionPromptState,
+          routeKey: promptRouteKey,
+          toolPolicy: toolPolicyDigest,
+          entries: sessionManager[sessionManagerReadTranscriptBranch](),
+          historyBoundaryCount: sessionManager.getBoundaryCount(),
+        }),
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;
@@ -304,8 +320,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const previousRanking = usageRanking;
           await prepareUsageRanking();
           if (usageRanking !== previousRanking) {
-            // A refreshed snapshot starts a new series: re-pin the tool definitions, including
-            // the ranked MCP directory, before the first request that uses it.
+            // A refreshed snapshot starts a new series: re-pin the tool definitions before
+            // the first request that uses it.
             sessionTools.refresh?.();
           }
           if (usageRanking !== previousRanking && systemPrompt.prepareToolPrompt) {
@@ -339,8 +355,16 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           if (prepared.restart && resources.session) {
             await retireSystemPromptUpdates();
             restartRecorded = true;
-            resources.session.agent.state.messages = resources.session.messages.filter(
-              (message) => getOpenClawSystemUpdateKind(message) !== "prompt-update",
+            const messages = resources.session.messages;
+            const retired = (message: (typeof messages)[number]) =>
+              getOpenClawSystemUpdateKind(message) === "prompt-update";
+            // Retiring history rows moves this turn's first message; the fence follows it,
+            // or its readers would file the current user message under accepted history.
+            state.prePromptMessageCount -= messages
+              .slice(0, state.prePromptMessageCount)
+              .filter(retired).length;
+            resources.session.agent.state.messages = messages.filter(
+              (message) => !retired(message),
             );
           }
           if (resources.session) {
@@ -362,7 +386,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const pinTools = usesSystemPromptSeries
     ? (tools: AnyAgentTool[]) => {
         if (forkPin) {
-          return listSessionForkTools(forkPin, tools);
+          return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
         }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({
@@ -371,12 +395,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           toolPolicy: toolPolicyDigest,
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
-          // The pin freezes this description with the series, like the ranking itself.
-          tools: applyUsageRankedMcpToolSearchDirectory(
-            tools,
-            toolSearchCatalogRef?.current,
-            usageRanking,
-          ),
+          tools,
+          admitNewTools: !toolBase.fixedListing,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {
           declarePromptToolPin(attempt);
@@ -409,6 +429,18 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
               pinTools,
+              onPromoteTool: (tool) => {
+                // Later catalog refreshes in this run keep the tool direct.
+                if (toolSearchCatalogRef) {
+                  toolSearchCatalogRef.promotedToolNames = new Set([
+                    ...(toolSearchCatalogRef.promotedToolNames ?? []),
+                    tool.name,
+                  ]);
+                }
+                if (usesSystemPromptSeries && promoteSessionTool(sessionPromptState, tool)) {
+                  declarePromptToolPin(attempt);
+                }
+              },
               replaySafetyOptions,
               sandboxSessionKey,
               sessionAgentId,
@@ -448,8 +480,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         prepareEmbeddedAttemptSessionBoundary({
           abortSignal: runAbortSignal,
           activeSession,
-          appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
-          inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,
@@ -462,7 +492,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   state.prePromptMessageCount = activeSession.messages.length;
 
   // Session-owned projections survive attempt teardown so already-sent tool results
-  // cannot rewrite the provider prompt-cache tail between turns (#99495).
+  // cannot rewrite the provider prompt-cache tail between turns.
   const toolResultPromptProjectionState = sessionPromptState.toolResults;
   if (!input.isRawModelRun) {
     restoreCacheTtlToolResultProjections(
@@ -481,8 +511,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   // Guard hooks execute during prompt submission, after transport preparation.
   const contextGuards = installEmbeddedAttemptContextGuards({
     ...sessionPreparation,
+    compactionEnabled: preparedAgentSession.compactionEnabled,
     activeSession,
     computerContextEpoch,
+    spillOwner: toolBase.spillOwner,
     dropThinkingBlocksForEstimate: transcriptPolicy.dropThinkingBlocks,
     effectiveFsWorkspaceOnly,
     getPrePromptMessageCount: () => state.prePromptMessageCount,
@@ -639,10 +671,11 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     sandboxSessionKey,
     ...(sandbox !== undefined ? { sandbox } : {}),
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
+    // Names the model may call without a declaration; history calls to them stay native.
     getDeferredToolEntries: () =>
       input.toolCatalog.deferredDirectoryToolsCallable
         ? toolSearchCatalogRef?.current?.entries
-        : undefined,
+        : toolSearchCatalogRef?.current?.entries.filter((entry) => entry.onDemand),
     providerPromptState: {
       state: getProviderPromptState(attempt.runId),
       effectiveContextTokenBudget: Math.max(

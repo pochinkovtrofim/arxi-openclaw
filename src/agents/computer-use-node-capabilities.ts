@@ -19,8 +19,8 @@ import {
   type ComputerToolTransport,
   SCREEN_SNAPSHOT_COMMAND,
 } from "./tools/computer-tool-shared.js";
+import { hasInProcessGatewayToolCaller } from "./tools/gateway-caller-availability.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-import { shouldUseInProcessGatewayTool } from "./tools/gateway.js";
 import { listNodes, type NodeListNode } from "./tools/nodes-utils.js";
 
 export type PreparedPairedComputerUse = {
@@ -85,7 +85,7 @@ export async function loadPairedComputerUseAvailabilityForSurface(params: {
   const callerResolver = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const scopeContext = callerResolver ? undefined : getInProcessGatewayRequestContext();
   const inProcess = callerResolver
-    ? shouldUseInProcessGatewayTool({})
+    ? hasInProcessGatewayToolCaller()
     : scopeContext !== undefined && scopeContext.localEmbedded !== true;
   const context = callerResolver ? (inProcess ? callerResolver() : undefined) : scopeContext;
   // Hosted discovery consumes its owners' prepared facts; execution still admits live authority.

@@ -39,15 +39,19 @@ export async function snapshotRoleViaPlaywright(opts: {
   maxChars?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
+  cdpPolicy: SsrFPolicy;
   ssrfPolicy?: SsrFPolicy;
   browserProxyMode?: BrowserNavigationPolicyOptions["browserProxyMode"];
   delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
 }): Promise<RoleSnapshotResult> {
   const page = await prepareSnapshotPageViaPlaywright({
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
     ssrfPolicy: opts.ssrfPolicy,
     browserProxyMode: opts.browserProxyMode,
+    // Only the page-wide aria capture reads frames beyond the main document.
+    spansFrames: opts.refsMode === "aria",
   });
 
   async function finalizeRoleSnapshotViaPlaywright(params: {

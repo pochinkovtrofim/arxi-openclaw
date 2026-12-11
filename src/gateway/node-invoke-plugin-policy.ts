@@ -122,17 +122,6 @@ export async function applyPluginNodeInvokePolicy(params: {
   const registry = getActivePluginGatewayNodePolicyRegistry();
   const callerIdentity =
     params.agentRuntimeIdentity ?? params.client?.internal?.agentRuntimeIdentity;
-  // Stable dispatchers share this entry, including the raw no-policy path.
-  if (
-    callerIdentity &&
-    params.context.validateAgentRuntimeApprovalAuthority?.(callerIdentity) !== true
-  ) {
-    return {
-      ok: false,
-      code: "APPROVAL_AUTHORITY_CLOSED",
-      message: "agent runtime approval authority closed before node dispatch",
-    };
-  }
   const token = callerIdentity?.executionIdentity;
   const decisionOccurrenceId = randomUUID();
   let receiptOrdinal = 0;
@@ -526,6 +515,10 @@ export async function applyPluginNodeInvokePolicy(params: {
   let result: OpenClawPluginNodeInvokePolicyResult;
   try {
     result = await entry.policy.handle({
+      ...(callerIdentity ? { runId: callerIdentity.operationalRunInstance.runId } : {}),
+      ...(callerIdentity?.nodeInvokeToolCallId
+        ? { toolCallId: callerIdentity.nodeInvokeToolCallId }
+        : {}),
       nodeId: params.nodeSession.nodeId,
       command: params.command,
       params: params.params,

@@ -113,10 +113,11 @@ it.each(["standalone", "post-core", "arxi-wake"])(
         : [],
     );
     if (standalone) {
-      expect(obs.codexBwrap).toHaveBeenCalledExactlyOnceWith(ctx.cfg, {
-        env,
-        cwd: "/synthetic/workspace",
-      });
+      expect(obs.codexBwrap).toHaveBeenCalledExactlyOnceWith(
+        ctx.cfg,
+        { env, cwd: "/synthetic/workspace" },
+        ctx.prompter,
+      );
       expect(obs.note).not.toHaveBeenCalledWith(expect.anything(), "Update Doctor scope");
     } else {
       expect(obs.codexBwrap).not.toHaveBeenCalled();

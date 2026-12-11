@@ -25,7 +25,7 @@ and authorization rules apply to every example and linked skill.
 - Prefer ctor parameter properties for injected deps/config. Do not ban them for erasable-syntax purity.
 - Prefer `satisfies` for registries/config maps; derive types from schemas when a runtime schema already exists.
 - Table-drive repetitive tests when it reduces code and keeps failure names clear.
-- When changing module/loading boundaries, avoid static+dynamic imports for the same production module; use `*.runtime.ts` lazy boundaries. Run `pnpm build` on the production server and check `[INEFFECTIVE_DYNAMIC_IMPORT]`.
+- When changing module/loading boundaries, avoid static+dynamic imports for the same production module; use `*.runtime.ts` lazy boundaries. Run `pnpm build` and check for `[INEFFECTIVE_DYNAMIC_IMPORT]`.
 - Cycles: keep `pnpm check:import-cycles` + architecture/madge green.
 - Classes: no prototype mixins/mutations. Prefer inheritance/composition. Tests prefer per-instance stubs.
 - SwiftUI: Observation (`@Observable`, `@Bindable`) over new `ObservableObject`.

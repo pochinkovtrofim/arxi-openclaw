@@ -32,6 +32,7 @@ const snapshots = await import("./pw-tools-core.snapshot.js");
 
 const strictNavigationOptions = {
   cdpUrl: "http://127.0.0.1:18792",
+  cdpPolicy: {},
   targetId: "tab-1",
   ssrfPolicy: { allowPrivateNetwork: false },
 };
@@ -40,6 +41,7 @@ function createSnapshotPage(overrides: Record<string, unknown>) {
   const mainFrame = {};
   return {
     mainFrame: vi.fn(() => mainFrame),
+    frames: vi.fn(() => [mainFrame]),
     on: vi.fn(),
     off: vi.fn(),
     ...overrides,
@@ -60,6 +62,7 @@ describe("browser snapshot navigation policy", () => {
     });
     const options = {
       cdpUrl: "http://127.0.0.1:18792",
+      cdpPolicy: {},
       targetId: "tab-1",
       refsMode: "aria",
       ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
@@ -106,7 +109,9 @@ describe("browser snapshot navigation policy", () => {
     await run(strictNavigationOptions);
 
     expect(sessionMocks.assertPageNavigationCompletedSafely).toHaveBeenCalledWith({
-      ...strictNavigationOptions,
+      cdpUrl: strictNavigationOptions.cdpUrl,
+      targetId: strictNavigationOptions.targetId,
+      ssrfPolicy: strictNavigationOptions.ssrfPolicy,
       page: pageState.page,
       response: null,
     });

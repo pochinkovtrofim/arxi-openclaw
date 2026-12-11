@@ -30,7 +30,7 @@ import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
-import type { CliSessionBinding } from "../../config/sessions.js";
+import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import {
@@ -38,6 +38,7 @@ import {
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
@@ -84,10 +85,6 @@ const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
   () => import("./run-embedded.runtime.js"),
 );
 
-function hasCliSessionReuseMetadata(binding: CliSessionBinding): boolean {
-  return Object.entries(binding).some(([key, value]) => key !== "sessionId" && value !== undefined);
-}
-
 /** Creates the model-fallback executor for one isolated cron prompt run. */
 export function createCronPromptExecutor(
   params: Omit<
@@ -115,11 +112,8 @@ export function createCronPromptExecutor(
     isCommandStyleCronMessage(params.agentPayload?.message ?? ""))
       ? "lightweight"
       : undefined;
-  const scheduledToolPolicy = resolveCronJobToolPolicyContext(
-    params.job,
-    params.agentPayload?.toolsAllow,
-  );
-  const { sourceDelivery, runId } = params;
+  const { sourceDelivery, runId, job, agentPayload } = params;
+  const scheduledToolPolicy = resolveCronJobToolPolicyContext(job, agentPayload?.toolsAllow);
   const messageChannel = sourceDelivery.target.channel ?? params.resolvedDelivery.channel;
   if (scheduledToolPolicy?.mode === "account") {
     const callerContext = resolveScheduledToolCallerContext({ scheduledToolPolicy });
@@ -141,6 +135,7 @@ export function createCronPromptExecutor(
   }) =>
     finalizeCronPromptForResolvedTools({
       prompt,
+      execution: params.usesDetachedRunSession ? "detached" : "conversation",
       messageToolAvailable,
       deliveryRequested: params.deliveryRequested,
       resolvedDelivery: params.resolvedDelivery,
@@ -168,10 +163,10 @@ export function createCronPromptExecutor(
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     using inferenceLease = new DisposableStack();
-    const binding = resolveCronRunInferenceBinding(params.job);
+    const binding = resolveCronRunInferenceBinding(job);
     const accountRequired = trigger === "cron" && !binding && !cronJobsFollowOwnerAccount();
     const inference = await prepareCronRunInference({
-      job: params.job,
+      job,
       binding,
       cfg: params.cfgWithAgentDefaults,
       agentDir: params.agentDir,
@@ -204,15 +199,17 @@ export function createCronPromptExecutor(
             errorContext: "cron user turn transcript",
           });
     pendingUserTurn = { promptText, recorder: userTurnTranscriptRecorder };
-    const scheduledExecution = params.occurrence.mint({
+    const scheduledExecution = await params.occurrence.mint({
       cfg: params.cfgWithAgentDefaults,
       agentId: params.agentId,
       runId,
       runSessionKey: params.runSessionKey,
+      executionSessionDelivery: deliveryContextFromSession(params.cronSession.sessionEntry),
       toolsAllow: params.agentPayload?.toolsAllow,
       operatorAuthority: params.operatorAuthority,
     });
     const cronAdmission = prepareCronRunAdmission({
+      storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
       operatorAuthority: params.operatorAuthority,
       admissionSource: params.admissionSource,
@@ -270,6 +267,7 @@ export function createCronPromptExecutor(
         cfg: params.cfgWithAgentDefaults,
         provider: params.liveSelection.provider,
         model: params.liveSelection.model,
+        sessionEntry: params.cronSession.sessionEntry,
         requestedRouteResolution: "resolved",
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
@@ -565,6 +563,7 @@ export function createCronPromptExecutor(
                   : await resolveLiveProfile();
                 if (accountRequired && authProfileId) {
                   throw createUnrecordedScheduledAccountRefusal({
+                    jobId: params.job.id,
                     runtime: executionProvider,
                     modelRef: `${providerOverride}/${modelOverride}`,
                     profileId: authProfileId,

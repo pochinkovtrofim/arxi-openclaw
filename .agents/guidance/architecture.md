@@ -14,9 +14,7 @@ and authorization rules apply to every example and linked skill.
 - External official plugins own package/deps and are excluded from core dist; core uses registry-aware `facade-runtime` or generic contracts.
 - Externalizing a bundled plugin: update package excludes, official catalogs, docs, tests, and prove core runtime paths resolve installed plugin roots before root-dep removal.
 - If a config change invalidates existing files, add a matching `openclaw doctor --fix` migration. Core/auth config repairs live in core doctor; plugin-owned config repairs live in that plugin's doctor contract (`legacyConfigRules` / `normalizeCompatibilityConfig`).
-- For provider model/catalog changes, update the owning plugin manifest, verify
-  the bundled catalog on `arxi-production`, and release through the Ops artifact
-  path. Do not dispatch the disabled upstream catalog-publish workflow.
+- For provider model/catalog changes, update the owning plugin manifest and verify the bundled catalog in a clean build.
 - OpenAI Codex = `openai`. No new/live `openai-codex` routes — legacy input only; runtime/setup/auth/catalog use `openai` + `openai/*`, doctor/migrations repair stale `openai-codex/*` profiles/metadata.
 - A new configuration option needs an accepted product decision. Use approval already given for the requested option; ask when its behavior or scope remains undecided.
 - Config/env surface bar is high; `openclaw.json` and env vars are already large. Before adding an option or env var, prove existing product behavior, provider selection, defaults, or doctor migration cannot solve it; prefer removing/consolidating options when touching these surfaces.

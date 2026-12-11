@@ -20,14 +20,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   // Whole-file opt-in gates: without the flag every case skips, so the file has no pass evidence.
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", ["OPENCLAW_LIVE_AGENTSAPI"]],
   ["extensions/comfy/comfy.live.test.ts", ["COMFY_LIVE_TEST"]],
-  [
-    "extensions/codex/src/app-server/isolated-completion.acceptance.live.test.ts",
-    ["OPENCLAW_LIVE_RESEARCH_ACCEPTANCE"],
-  ],
-  [
-    "extensions/codex/src/app-server/isolated-completion.real-binary.live.test.ts",
-    ["OPENCLAW_LIVE_CODEX_OUTPUT_SCHEMA"],
-  ],
   ["extensions/anthropic/cli-output.compaction.live.test.ts", ["OPENCLAW_LIVE_CLAUDE_COMPACTION"]],
   [
     "extensions/codex/src/app-server/approval-requester.real-binary.live.test.ts",
@@ -112,6 +104,7 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ],
   ["src/gateway/gateway-openai-long-context.live.test.ts", ["OPENCLAW_LIVE_OPENAI_LONG_CONTEXT"]],
   ["src/gateway/gateway-trajectory-export.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
+  ["src/gateway/node-plugin-tool-inventory.live.test.ts", ["OPENCLAW_LIVE_NODE_INVENTORY"]],
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
@@ -199,7 +192,7 @@ export function collectAllLiveTestFiles(repoRoot = process.cwd()) {
       .filter((file) => file.endsWith(LIVE_TEST_SUFFIX));
   return (
     files
-      // This operator-selected catalog probe explicitly refuses CI (#187509).
+      // This operator-selected catalog probe explicitly refuses CI.
       .filter((file) => file !== "src/gateway/gateway-thinking-probe.live.test.ts")
       .toSorted((a, b) => a.localeCompare(b))
   );

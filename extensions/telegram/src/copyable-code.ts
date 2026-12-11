@@ -19,7 +19,8 @@ export function copyableCodeBlocksAsCode(ir: MarkdownIR): MarkdownIR {
     if (span.style !== "code_block" || !starts.has(span.start)) {
       return span;
     }
-    const end = ir.text[span.end - 1] === "\n" && span.end - 1 > span.start ? span.end - 1 : span.end;
+    const end =
+      ir.text[span.end - 1] === "\n" && span.end - 1 > span.start ? span.end - 1 : span.end;
     return { start: span.start, end, style: "code" };
   });
   return ir;
