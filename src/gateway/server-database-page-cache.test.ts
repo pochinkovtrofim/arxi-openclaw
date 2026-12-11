@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
@@ -14,6 +15,16 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as stateContext from "../state/openclaw-state-worker-context.js";
 import { warmGatewayDatabasePageCache } from "./server-database-page-cache.js";
+
+// Use the fixture's libuv readings, not the host's live cgroup controller.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: (...args: Parameters<typeof fs.readFileSync>) =>
+      args[0] === "/proc/self/cgroup" ? "" : fs.readFileSync(...args),
+  };
+});
 
 // mock-isolation: Test family routing without launching the native page-cache reader.
 vi.mock("../infra/sqlite-readonly-worker.js", async (importOriginal) => ({
@@ -32,6 +43,11 @@ const complete: PageCacheProgress = {
   payloadBytes: 0,
   payloadMessages: 0,
 };
+
+beforeEach(() => {
+  vi.spyOn(os, "freemem").mockReturnValue(1024 ** 3);
+  vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
+});
 
 afterEach(() => {
   vi.restoreAllMocks();

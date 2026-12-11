@@ -1,5 +1,7 @@
+import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
+import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { captureRuntimeConfigAsyncReader, resetConfigRuntimeState } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
@@ -14,6 +16,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { clearCronJobActive, markCronJobActive, resetCronActiveJobs } from "./active-jobs.js";
 import { startCronMaintenance, stopCronMaintenance } from "./maintenance.js";
 import { saveCronStore } from "./store.js";
@@ -25,16 +28,17 @@ import {
   makeCronReceiptJob,
 } from "./store/run-receipt-store.test-support.js";
 
-const DAY = 24 * 60 * 60_000;
+// Use the fixture's libuv readings, not the host's live cgroup controller.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: (...args: Parameters<typeof fs.readFileSync>) =>
+      args[0] === "/proc/self/cgroup" ? "" : fs.readFileSync(...args),
+  };
+});
 
-// Retention defers while the process is near its memory limit; a capped test container must not
-// decide whether these cases run their sweeps.
-beforeEach(() => {
-  vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+const DAY = 24 * 60 * 60_000;
 
 function insertHistory(id: string, status = "running", at = 1, runtime = "cron") {
   runOpenClawStateWriteTransaction(({ db }) => {
@@ -48,9 +52,10 @@ function readHistory() {
   return runOpenClawStateWriteTransaction(({ db }) => readCronRunRecordsInDatabase(db));
 }
 
-it.each([false, true])(
+it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
   "runs Gateway retention after memory pressure clears (pressure=%s)",
-  async (pressure) => {
+  async (cause) => {
+    const pressure = cause !== "none";
     await withOpenClawTestState(
       { layout: "state-only", prefix: "cron-maintenance-disabled-" },
       async (state) => {
@@ -61,9 +66,21 @@ it.each([false, true])(
         const clock = createGatewaySchedulerClock(now);
         const wallClock = vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
         const gatewayScheduler = createTestGatewayScheduler(clock.clock);
-        const lowMemory = vi
-          .spyOn(hostMemory, "isConstrainedProcessLowOnMemory")
-          .mockReturnValue(pressure);
+        // Simulate Linux only for the pressure check so SQLite uses the native namespace.
+        const readMemoryPressure = hostMemory.isMemoryPressureHigh;
+        const memoryPressure = vi
+          .spyOn(hostMemory, "isMemoryPressureHigh")
+          .mockImplementation(() => withMockedPlatform("linux", readMemoryPressure));
+        const limit = vi
+          .spyOn(process, "constrainedMemory")
+          .mockReturnValue(cause === "host" ? 0 : 1024 ** 3);
+        const available = vi
+          .spyOn(process, "availableMemory")
+          .mockReturnValue(pressure ? 128 * 1024 ** 2 : 1024 ** 3);
+        const free = vi
+          .spyOn(os, "freemem")
+          .mockReturnValue(cause === "host" ? 128 * 1024 ** 2 : 1024 ** 3);
+        const total = vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
         const delay = pressure ? 120_000 : 0;
         const admission = vi.spyOn(workAdmission, "runWithGatewayIndependentRootWorkAdmission");
         try {
@@ -110,7 +127,8 @@ it.each([false, true])(
             expect(
               admission.mock.calls.filter(([, label]) => label === "cron:maintenance"),
             ).toHaveLength(0);
-            lowMemory.mockReturnValue(false);
+            available.mockReturnValue(1024 ** 3);
+            free.mockReturnValue(1024 ** 3);
             await clock.advanceBy(60_000);
           }
           await stopCronMaintenance();
@@ -147,7 +165,11 @@ it.each([false, true])(
           resetCronActiveJobs();
           resetGatewayWorkAdmission();
           admission.mockRestore();
-          lowMemory.mockRestore();
+          total.mockRestore();
+          free.mockRestore();
+          available.mockRestore();
+          limit.mockRestore();
+          memoryPressure.mockRestore();
           wallClock.mockRestore();
           resetConfigRuntimeState();
         }
@@ -255,12 +277,15 @@ it("recovers the first durable duplicate only within its existing Cron partition
 it("rearms parked retention from a committed worker history write", async () => {
   await withOpenClawTestState(
     { layout: "state-only", prefix: "cron-maintenance-receipt-" },
-    async () => {
+    async (state) => {
       resetGatewayWorkAdmission();
       const now = Date.now();
       const clock = createGatewaySchedulerClock(now);
       const scheduler = createTestGatewayScheduler(clock.clock);
+      const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       try {
+        // Keep-warm retains its own deadlines across maintenance lifecycles.
+        await state.writeConfig({ agents: { defaults: { promptCacheKeepWarm: false } } });
         await captureRuntimeConfigAsyncReader()();
         startCronMaintenance(scheduler, () => "/synthetic/cron/jobs.json");
         await clock.advanceBy(5_000);
@@ -282,6 +307,39 @@ it("rearms parked retention from a committed worker history write", async () => 
       } finally {
         await stopCronMaintenance();
         await scheduler.stop();
+        lowMemory.mockRestore();
+        resetGatewayWorkAdmission();
+      }
+    },
+  );
+});
+
+it("suppresses cron keep-warm maintenance when promptCacheKeepWarm is a duration string", async () => {
+  await withOpenClawTestState(
+    { layout: "state-only", prefix: "cron-maintenance-keep-warm-string-" },
+    async (state) => {
+      resetGatewayWorkAdmission();
+      const now = Date.now();
+      const clock = createGatewaySchedulerClock(now);
+      const scheduler = createTestGatewayScheduler(clock.clock);
+      const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+      try {
+        await state.writeConfig({ agents: { defaults: { promptCacheKeepWarm: "12h" } } });
+        await captureRuntimeConfigAsyncReader()();
+        promptCacheKeepWarmState.candidates.set("main:keep", {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          storePath: "/synthetic/sessions.json",
+          dueAtMs: now,
+        });
+        startCronMaintenance(scheduler, () => "/synthetic/cron/jobs.json");
+        await clock.advanceBy(5_000);
+        expect(promptCacheKeepWarmState.candidates.size).toBe(0);
+      } finally {
+        await stopCronMaintenance();
+        await scheduler.stop();
+        promptCacheKeepWarmState.candidates.clear();
+        lowMemory.mockRestore();
         resetGatewayWorkAdmission();
       }
     },

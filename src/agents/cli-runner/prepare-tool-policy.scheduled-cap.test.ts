@@ -42,21 +42,24 @@ describe("a scheduled cap enforced at execution", () => {
     ["ordinary tools", CAP],
     ["a cap naming a shell tool", [...CAP, "exec"]],
     ["a cap naming a file tool", [...CAP, "group:fs"]],
-  ])("launches the uncapped run's surface and carries the cap for execution (%s)", async (_label, toolsAllow) => {
-    const uncapped = await resolveCliRuntimeToolPolicy(input);
-    const capped = await resolveCliRuntimeToolPolicy({
-      ...input,
-      params: { ...params, toolsAllow, scheduledToolPolicy },
-    });
+  ])(
+    "launches the uncapped run's surface and carries the cap for execution (%s)",
+    async (_label, toolsAllow) => {
+      const uncapped = await resolveCliRuntimeToolPolicy(input);
+      const capped = await resolveCliRuntimeToolPolicy({
+        ...input,
+        params: { ...params, toolsAllow, scheduledToolPolicy },
+      });
 
-    expect(capped.params.cliToolAvailability).toEqual(uncapped.params.cliToolAvailability);
-    expect(capped.params.cliToolAvailability?.native).toEqual(MANAGED_NATIVE_TOOLS);
-    expect(capped.runtimeToolsAllowPolicy).toEqual(uncapped.runtimeToolsAllowPolicy);
-    expect(capped.managedNativeTools).toEqual(uncapped.managedNativeTools);
-    expect(capped.params.toolsAllow).toBeUndefined();
-    expect(capped.params.executionToolsAllow).toEqual(toolsAllow);
-    expect(uncapped.params.executionToolsAllow).toBeUndefined();
-  });
+      expect(capped.params.cliToolAvailability).toEqual(uncapped.params.cliToolAvailability);
+      expect(capped.params.cliToolAvailability?.native).toEqual(MANAGED_NATIVE_TOOLS);
+      expect(capped.runtimeToolsAllowPolicy).toEqual(uncapped.runtimeToolsAllowPolicy);
+      expect(capped.managedNativeTools).toEqual(uncapped.managedNativeTools);
+      expect(capped.params.toolsAllow).toBeUndefined();
+      expect(capped.params.executionToolsAllow).toEqual(toolsAllow);
+      expect(uncapped.params.executionToolsAllow).toBeUndefined();
+    },
+  );
 
   it.each([
     ["a cap without scheduled provenance", { toolsAllow: CAP }],

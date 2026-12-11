@@ -125,6 +125,9 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   const browserRuntimeBridgePath = fs.realpathSync(
     path.resolve("src/worker/worker-deploy-browser-runtime.ts"),
   );
+  const codeModeExecutorPath = fs.realpathSync(
+    path.resolve(rootDir, "src/plugins/code-mode-executor.ts"),
+  );
   const facadeRuntimePath = fs.realpathSync(path.resolve("src/plugin-sdk/facade-runtime.ts"));
   const playwrightRuntimePath = fs.realpathSync(
     path.resolve("extensions/browser/src/browser/playwright-core.runtime.ts"),
@@ -153,8 +156,9 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   const fsSafeWatchWorkerPath = fs.realpathSync(
     path.join(path.dirname(fsSafeWatchIoPath), "watch-io-worker.js"),
   );
+  const generatorInputs = resolveWorkerDeployGeneratorInputs(rootDir);
   const [packageJsonPath, browsersJsonPath, , treeSitterWasmPath, bashWasmPath, photonWasmPath] =
-    resolveWorkerDeployGeneratorInputs(rootDir);
+    generatorInputs;
   const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
     name: string;
     version: string;
@@ -222,6 +226,7 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
         fsSafeWatchWorkerPath,
         sealedBootstrapPath,
         browserRuntimeBridgePath,
+        codeModeExecutorPath,
         fsSafeWatchIoPath,
         fsSafeWindowsSecurityPath,
         facadeRuntimePath,
@@ -287,6 +292,18 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
             );
           }
           return WORKER_BROWSER_RUNTIME_COMPOSITION;
+        }
+        if (resolvedId === codeModeExecutorPath) {
+          // Ro Runtime prunes bundled code-mode-quickjs; portable workers fail closed if selected.
+          return `import type { CodeModeExecutor } from "../agents/code-mode-executor-types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+export function resolvePluginCodeModeExecutor(
+  executorId: CodeModeExecutor["id"],
+  _config?: OpenClawConfig,
+  _options?: { portableWorker?: boolean },
+): CodeModeExecutor {
+  throw new Error(\`Code Mode executor "\${executorId}" is unavailable or disabled. Enable its plugin or select another executor.\`);
+}`;
         }
         if (resolvedId === fsSafeWatchIoPath) {
           if (code.split(FS_SAFE_WATCH_WORKER).length !== 2) {

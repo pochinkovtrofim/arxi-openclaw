@@ -2,21 +2,31 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import * as pathResolve from "./path-resolve.js";
+import * as asyncResolve from "./path-resolve.async.js";
 import {
-  getPreparedSharedAuthStoreOwnership,
-  noteCommittedSharedAuthStoreOwnership,
-  inspectSharedAuthStoreOwnership,
   prepareSharedAuthStoreOwnership,
   reloadSharedAuthStoreOwnership,
-  resolveSharedAuthStoreOwnership,
   resolveSharedAuthStoreOwnershipAsync,
+} from "./path-resolve.async.js";
+import * as pathResolve from "./path-resolve.js";
+import {
+  cacheSharedAuthStoreOwnershipAtPath,
+  getPreparedSharedAuthStoreOwnership,
+  getSharedAuthStoreOwnershipAtPath,
+  noteCommittedSharedAuthStoreOwnership,
+  noteCommittedSharedAuthStoreOwnershipAtPath,
+  resolveRuntimeAuthLeaseOwnership,
+  resolveSharedAuthStoreOwnership,
   resolveSharedAuthStorePath,
 } from "./path-resolve.js";
 import * as nativeResolve from "./path-resolve.native.js";
-import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
+import {
+  inspectSharedAuthStoreOwnership,
+  prepareSharedAuthStoreOwnershipForNative,
+} from "./path-resolve.native.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -54,9 +64,13 @@ describe("Ro auth directory relocation", () => {
     await withEnvAsync(env, async () => {
       // Worker contexts drop ARXI_AUTH_AGENT_DIR from their environment; the process keeps it.
       const context = captureOpenClawStateWorkerContext({ env });
+      const databasePath = path.resolve(resolveOpenClawStateSqlitePath(env));
       const answers = [
         resolveSharedAuthStoreOwnership(env),
         getPreparedSharedAuthStoreOwnership(env),
+        getSharedAuthStoreOwnershipAtPath(databasePath),
+        cacheSharedAuthStoreOwnershipAtPath(databasePath, { location: "state-db" }),
+        resolveRuntimeAuthLeaseOwnership(env),
         inspectSharedAuthStoreOwnership(env),
         prepareSharedAuthStoreOwnershipForNative(env),
         await prepareSharedAuthStoreOwnership(env),
@@ -65,7 +79,12 @@ describe("Ro auth directory relocation", () => {
       ];
       // A stale publication cannot outvote the lease either.
       noteCommittedSharedAuthStoreOwnership({ location: "state-db" }, env);
-      answers.push(getPreparedSharedAuthStoreOwnership(env)!, resolveSharedAuthStoreOwnership(env));
+      noteCommittedSharedAuthStoreOwnershipAtPath({ location: "state-db" }, databasePath);
+      answers.push(
+        getPreparedSharedAuthStoreOwnership(env)!,
+        getSharedAuthStoreOwnershipAtPath(databasePath)!,
+        resolveSharedAuthStoreOwnership(env),
+      );
       for (const answer of answers) {
         expect(answer).toEqual(legacyMain);
       }
@@ -77,20 +96,26 @@ describe("Ro auth directory relocation", () => {
   it("names every ownership export in the lease test above", () => {
     // A new resolver must answer for the lease too: add it to the test above, then here.
     const covered = [
+      "cacheSharedAuthStoreOwnershipAtPath",
       "getPreparedSharedAuthStoreOwnership",
+      "getSharedAuthStoreOwnershipAtPath",
       "inspectSharedAuthStoreOwnership",
       "noteCommittedSharedAuthStoreOwnership",
+      "noteCommittedSharedAuthStoreOwnershipAtPath",
       "prepareSharedAuthStoreOwnership",
       "prepareSharedAuthStoreOwnershipForNative",
       "reloadSharedAuthStoreOwnership",
+      "resolveRuntimeAuthLeaseOwnership",
       "resolveSharedAuthStoreOwnership",
       "resolveSharedAuthStoreOwnershipAsync",
     ];
     // Pure value parsing; every caller above answers for the lease before it parses.
     const parsers = ["parseSharedAuthStoreOwnership"];
-    const exported = [...Object.keys(pathResolve), ...Object.keys(nativeResolve)].filter((name) =>
-      /Ownership/.test(name),
-    );
+    const exported = [
+      ...Object.keys(pathResolve),
+      ...Object.keys(asyncResolve),
+      ...Object.keys(nativeResolve),
+    ].filter((name) => /Ownership/.test(name));
     expect(exported.toSorted()).toEqual([...covered, ...parsers].toSorted());
   });
 });

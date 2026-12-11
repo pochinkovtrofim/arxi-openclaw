@@ -23,6 +23,7 @@ type ResolveApprovalOverGatewayBaseParams = {
   senderId?: string | null;
   /** Opaque channel proof for this exact canonical approval resolution. */
   resolutionProof?: string;
+  conversationId?: string;
   gatewayUrl?: string;
   clientDisplayName?: string;
 };
@@ -116,12 +117,15 @@ export async function resolveApprovalOverGateway(
   const senderId = params.senderId?.trim();
   const channel = params.channel?.trim();
   const accountId = params.accountId?.trim();
-  const hasReviewerIdentity = Boolean(channel || accountId || senderId);
+  const conversationId = params.conversationId?.trim();
+  const hasReviewerIdentity = Boolean(channel || accountId || senderId || conversationId);
   if (hasReviewerIdentity && (!channel || !accountId || !senderId)) {
     throw new Error("channel approval resolution requires channel, account, and sender identity");
   }
   const reviewer: ApprovalChannelReviewer | undefined =
-    channel && accountId && senderId ? { channel, accountId, senderId } : undefined;
+    channel && accountId && senderId
+      ? { channel, accountId, senderId, ...(conversationId ? { conversationId } : {}) }
+      : undefined;
   const resolutionProof = params.resolutionProof;
   if (
     resolutionProof !== undefined &&

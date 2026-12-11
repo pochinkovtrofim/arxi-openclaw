@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -21,9 +21,11 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import { hasErrnoCode } from "./errno.js";
 import type {
+  FsSafeCanonicalPathsCommand,
   FsSafeCopyRead,
   FsSafeCopyReply,
   FsSafeCopyWrite,
+  FsSafeExecCommand,
   FsSafeStoreCommand,
   FsSafeProvisionCopy,
   ProvisionCopyDetails,
@@ -91,6 +93,19 @@ function failure(error: unknown): FsSafeCopyReply {
   };
 }
 
+function readCloneWriteBytes(): number | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  try {
+    const value = readFileSync("/proc/self/io", "utf8").match(/^write_bytes: (\d+)$/m)?.[1];
+    return value === undefined ? undefined : Number(value);
+  } catch {
+    // IO accounting is optional; missing procfs must not disable native cloning.
+    return undefined;
+  }
+}
+
 function prepareOwnedDirectoryRemoval(directory: string): void {
   const stats = lstatSync(directory);
   if (!stats.isDirectory()) {
@@ -128,11 +143,53 @@ if (parentPort) {
     | WorkspaceFilesystemCommand
     | WorkspaceFilesystemReadCommand
     | FsSafeStoreCommand
+    | FsSafeExecCommand
+    | FsSafeCanonicalPathsCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
       switch (command.type) {
+        case "canonical-path-pair":
+          return await control.runNativeSection(async () => {
+            const { canonicalPathFromExistingAncestor } =
+              await import("@openclaw/fs-safe/advanced");
+            const [root, target] = command.paths;
+            return {
+              type: "canonical-path-pair",
+              paths: await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+                Promise.all([
+                  command.requireExistingRoot
+                    ? fs.realpath(root)
+                    : canonicalPathFromExistingAncestor(root),
+                  canonicalPathFromExistingAncestor(target),
+                ]),
+              ),
+            };
+          });
+        case "exec-scratch":
+          return await control.runNativeSection(async () => {
+            const { prepareExecScratchDirectory } = await import("./exec-scratch-filesystem.js");
+            const directory = await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+              prepareExecScratchDirectory(command.workspaceDir, {
+                preferredDir: command.preferredDir,
+                stateDir: command.stateDir,
+              }),
+            );
+            return { type: "exec-scratch", directory };
+          });
+        case "exec-state-paths":
+          return await control.runNativeSection(async () => {
+            const { resolvePathViaExistingAncestorSync } = await import("./boundary-path.js");
+            const { isPathInside } = await import("./path-guards.js");
+            // A symlink outside the state directory can still lead into it.
+            const state = resolvePathViaExistingAncestorSync(command.stateDir);
+            const inside = command.targets.some((target) => {
+              const canonical = resolvePathViaExistingAncestorSync(target);
+              return canonical === state || isPathInside(state, canonical);
+            });
+            return { type: "exec-state-paths", inside };
+          });
         case "scratch": {
           if (!channel) {
             throw new Error("Scratch cleanup requires its live host channel");
@@ -325,12 +382,19 @@ if (parentPort) {
       case "create":
         await createCloneSource(command.destination, { signal: controller.signal });
         break;
-      case "copy":
+      case "copy": {
+        const before = readCloneWriteBytes();
         await copyTree(command.source, command.destination, {
           clone: "always",
           signal: controller.signal,
         });
+        const after = readCloneWriteBytes();
+        reply = {
+          type: "written",
+          cloneWriteBytes: before === undefined || after === undefined ? undefined : after - before,
+        };
         break;
+      }
       default:
         throw new Error("Unknown native worktree operation");
     }

@@ -28,9 +28,8 @@ OpenClaw. If you are working inside a larger workspace that provides its own
 Design trades correctness against complexity and performance. Choose deliberately.
 
 - Design for failures that occur: crashes, restarts, retries, two real writers, reported incidents.
-- Before adding complexity for a speculative or vanishingly unlikely race or security edge case, explain the concrete failure mode, likelihood, and complexity cost to the user and get their buy-in. Do not silently expand scope for theoretical robustness.
-- Check authority one time, when work starts. Revocation, removal and reload apply to the next request. A started request may finish. Queued, retried and replayed work checks again when it starts.
-- Use cheap mechanisms: idempotency key, one check, retry, best-effort record with a warning. Fencing tokens, revocation generations, multi-phase admission, nonce-matched settlement and cross-thread handshakes need the buy-in above.
+- Speculative or vanishingly unlikely race or security edge case: before adding complexity, give the user its concrete failure mode, likelihood and complexity cost, and get their buy-in.
+- Use cheap mechanisms: idempotency key, one check, retry, best-effort record with a warning. Fencing tokens, nonce-matched settlement and cross-thread handshakes need the buy-in above.
 - Do not extract single-use helpers preemptively. Inline the logic at the call site unless the helper is reused, hides a genuinely complex boundary, or has a clear independent name that improves the caller.
 - Name an accepted edge case in a comment or the PR. Do not write code for it. A rare, visible, recoverable fault is better than permanent complexity.
 

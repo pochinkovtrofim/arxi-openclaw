@@ -8,11 +8,15 @@ import { resolveNodeService } from "../../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
+import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
+  addAgentInventoryPaths,
+  listIncompleteUpdateMigrations,
+  resolveAgentDirOverrideDatabasePaths,
   resolveUpdateStateContentVersion,
   resolveUpdateStateTargetVersion,
 } from "../../infra/update-candidate-state.versions.js";
@@ -108,6 +112,7 @@ export async function previewUpdateCommand(params: {
     }
     if (
       target.packageInstallTarget &&
+      !target.previewFrontend &&
       !target.packageAlreadyCurrent &&
       preflight.preflightFailures.length === 0
     ) {
@@ -133,6 +138,7 @@ export async function previewUpdateCommand(params: {
         ? "git"
         : (target.packageInstallTarget?.manager ?? "unknown");
 
+    const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -143,6 +149,14 @@ export async function previewUpdateCommand(params: {
       actions.push(`Switch install mode from git to package manager (${mode})`);
     } else if (target.updateInstallKind === "git") {
       actions.push(`Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`);
+    } else if (currentRelease) {
+      actions.push(
+        `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
+      );
+    } else if (target.previewFrontend) {
+      actions.push(
+        `Prepare package release ${target.packageInstallSpec ?? target.tag} beside the serving release`,
+      );
     } else if (target.packageAlreadyCurrent) {
       actions.push(
         `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
@@ -152,12 +166,17 @@ export async function previewUpdateCommand(params: {
         `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
       );
     }
-    actions.push("Run plugin update sync after core update");
-    actions.push("Refresh shell completion cache (if needed)");
+    if (!currentRelease) {
+      actions.push(
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+      );
+    }
+    const restartAction = currentRelease
+      ? "Restart the running Gateway only if plugins change"
+      : "Restart gateway service and run doctor checks";
     actions.push(
-      prepared.shouldRestart
-        ? "Restart gateway service and run doctor checks"
-        : "Skip restart (because --no-restart is set)",
+      prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
@@ -266,7 +285,6 @@ export async function previewUpdateCommand(params: {
         {
           record: run,
           ...(!canReadHistory ? { readHistory: false } : {}),
-          ...(params.malformedConfig ? { writeArtifacts: false } : {}),
         },
       );
     }
@@ -542,6 +560,7 @@ export async function captureUpdateActivationSchemas(params: {
   // failure after activation is reported as unverified state and left installed.
   // PostgreSQL state keeps its candidate-only read until a live-database
   // baseline is proven before the owning Gateway stops.
+  const agentPaths = new Set(resolveAgentDirOverrideDatabasePaths(params.env));
   const schemaVersions =
     params.candidateSchemaVersions ||
     !Object.values(resolveDatabaseFamilyEngines(params.config)).includes("postgres")
@@ -550,9 +569,20 @@ export async function captureUpdateActivationSchemas(params: {
           config: params.config,
           env: params.env,
           timeoutMs: params.timeoutMs,
+          // Doctor leaves retained agent stores unmigrated; the final check excludes them too.
+          includeRetainedAgentPaths: true,
+          onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
         })
       : undefined;
   const { run, candidateSchemaVersions, gatewayRestartCompletion } = params;
+  const pendingMigrations =
+    schemaVersions && candidateSchemaVersions
+      ? listIncompleteUpdateMigrations(schemaVersions, {
+          sharedPath: resolveOpenClawStateSqlitePath(params.env),
+          agentPaths,
+          candidateSchemaVersions,
+        }).filter(({ found }) => found !== null)
+      : [];
   if (
     run?.completionOwner === "gateway-restart" &&
     !gatewayRestartCompletion &&
@@ -578,7 +608,31 @@ export async function captureUpdateActivationSchemas(params: {
       );
     }
   }
-  return { previousSchemaVersions, schemaVersions };
+  return { previousSchemaVersions, schemaVersions, pendingMigrations };
+}
+
+/** Doctor migrates under exclusive maintenance, which a Gateway this update did not stop keeps. */
+export async function assertPendingMigrationsAdmitted(params: {
+  pendingMigrations: ReadonlyArray<{ path: string; expected: number; found: number | null }>;
+  env: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}): Promise<void> {
+  // Unreadable ownership leaves the decision to Doctor's own admission.
+  const owner = params.pendingMigrations.length
+    ? await readActiveGatewayLockIdentity({ env: params.env, timeoutMs: params.timeoutMs }).catch(
+        () => undefined,
+      )
+    : undefined;
+  if (!owner) {
+    return;
+  }
+  const stores = params.pendingMigrations
+    .map(({ path: file, expected, found }) => `${file} (schema ${found} -> ${expected})`)
+    .join(", ");
+  throw new UpdatePreMutationError(
+    "database-migration-owner-live",
+    `This update must migrate ${stores}, which needs exclusive access to the state, but a Gateway (PID ${owner.pid}) still owns it and this update does not stop that Gateway. Stop it through its service manager, or press Ctrl+C in its terminal, then rerun ${formatCliCommand("openclaw update", params.env)}. No package replacement was attempted.`,
+  );
 }
 
 /**

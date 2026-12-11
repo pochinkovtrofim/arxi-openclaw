@@ -1753,4 +1753,3 @@ export function resetDiagnosticEventsForTest(): void {
   resetDiagnosticTracePropagationForTest();
   resetDiagnosticSpanBindingsForTest();
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

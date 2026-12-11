@@ -48,6 +48,7 @@ describe("agentRunHandler diagnostic trace ownership", () => {
 
     await runWithDiagnosticTraceContext(requestTrace, () =>
       agentRunHandler({
+        req: { id: "req-trace" },
         params: {},
         respond: vi.fn(),
         context: {},
@@ -64,6 +65,7 @@ describe("agentRunHandler diagnostic trace ownership", () => {
   it("hands the moment of receipt to the turn", async () => {
     const before = Date.now();
     await agentRunHandler({
+      req: { id: "req-no-trace" },
       params: {},
       respond: vi.fn(),
       context: {},
@@ -84,6 +86,7 @@ describe("agentRunHandler diagnostic trace ownership", () => {
     markGatewayFrameStep(frameReceipt, "frame_admission");
     markGatewayFrameStep(frameReceipt, "request_authorize");
     await agentRunHandler({
+      req: { id: "req-frame-receipt" },
       params: {},
       respond: vi.fn(),
       context: {},
@@ -111,6 +114,7 @@ describe("agentRunHandler diagnostic trace ownership", () => {
     const before = Date.now();
     await runWithGatewayFrameReceipt(before - 60_000, () =>
       agentRunHandler({
+        req: { id: "req-stale-receipt" },
         params: {},
         respond: vi.fn(),
         context: {},

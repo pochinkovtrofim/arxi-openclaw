@@ -14,6 +14,7 @@ import {
   resolveImageSanitizationLimits,
 } from "../agents/image-sanitization.js";
 import { formatToolNotAllowedInAutomation } from "../agents/scheduled-tool-policy.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
@@ -111,13 +112,16 @@ function matchesDeferredTool(name: string, patterns: readonly string[]): boolean
 export function markDeferredTools(
   toolSchema: McpToolSchemaEntry[],
   deferredTools: readonly string[] | undefined,
-): Array<McpToolSchemaEntry & { _meta?: Record<string, unknown> }> {
+): McpToolSchemaEntry[] {
   if (!deferredTools?.length) {
     return toolSchema;
   }
   return toolSchema.map((tool) => ({
     ...tool,
-    _meta: { [CLAUDE_ALWAYS_LOAD_META]: !matchesDeferredTool(tool.name, deferredTools) },
+    _meta: {
+      ...tool._meta,
+      [CLAUDE_ALWAYS_LOAD_META]: !matchesDeferredTool(tool.name, deferredTools),
+    },
   }));
 }
 
@@ -204,10 +208,6 @@ export async function handleMcpJsonRpc(params: {
             : `Tool not available: ${toolName || "unknown"}`,
         );
       }
-      const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(
-        tool,
-        params.hookContext?.config,
-      );
       const toolCallId = `mcp-${crypto.randomUUID()}`;
       const startedAt = Date.now();
       let executedToolArgs = toolArgs;
@@ -216,19 +216,21 @@ export async function handleMcpJsonRpc(params: {
         result: unknown,
         error?: string,
       ) => {
-        void runAgentHarnessAfterToolCallHook({
-          toolName,
-          toolCallId,
-          runId: params.hookContext?.runId,
-          agentId: params.hookContext?.agentId,
-          sessionId: params.hookContext?.sessionId,
-          sessionKey: params.hookContext?.sessionKey,
-          channelId: params.hookContext?.channelId,
-          startArgs: executedToolArgs,
-          result,
-          error,
-          startedAt,
-        }).catch(() => {});
+        if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
+          void runAgentHarnessAfterToolCallHook({
+            toolName,
+            toolCallId,
+            runId: params.hookContext?.runId,
+            agentId: params.hookContext?.agentId,
+            sessionId: params.hookContext?.sessionId,
+            sessionKey: params.hookContext?.sessionKey,
+            channelId: params.hookContext?.channelId,
+            startArgs: executedToolArgs,
+            result,
+            error,
+            startedAt,
+          }).catch(() => {});
+        }
         try {
           params.onToolCallResult?.({
             toolName,
@@ -240,6 +242,21 @@ export async function handleMcpJsonRpc(params: {
         }
       };
       try {
+        if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+          const result = await tool.execute(toolCallId, toolArgs, params.signal);
+          reportToolCallResult({ outcome: "blocked", deniedReason: "tool_result_blocked" }, result);
+          return copyInternalToolResultState(
+            result,
+            jsonRpcResult(id, {
+              content: normalizeToolCallContent(result),
+              isError: true,
+            }),
+          );
+        }
+        const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(
+          tool,
+          params.hookContext?.config,
+        );
         const preparedToolArgs = tool.prepareBeforeToolCallParams
           ? await tool.prepareBeforeToolCallParams(toolArgs, {
               toolCallId,
@@ -312,13 +329,17 @@ export async function handleMcpJsonRpc(params: {
             ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
             : error;
         }
-        const failureKind = resolveToolResultFailureKind(result);
+        const refusal = readToolExecutionRefusal(result);
+        const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
         reportToolCallResult(
           failureKind === "blocked"
             ? { outcome: "blocked", deniedReason: "tool_result_blocked" }
             : { outcome: failureKind ?? "completed", result },
           result,
-          failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined,
+          refusal?.reason ??
+            (failureKind
+              ? (extractToolErrorMessage(result) ?? "Tool execution failed")
+              : undefined),
         );
         return copyInternalToolResultState(
           result,

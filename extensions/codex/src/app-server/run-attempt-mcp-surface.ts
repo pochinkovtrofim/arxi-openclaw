@@ -134,6 +134,8 @@ export async function materializeCodexScopedMcpTools(input: {
     | "workspaceDir"
     | "agentDir"
     | "manifestRegistry"
+    | "metadata"
+    | "storeAdmission"
     | "toolOverrides"
     | "agentId"
     | "reservedToolNames"

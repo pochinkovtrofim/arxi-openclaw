@@ -1,6 +1,6 @@
-import { AgentHarnessRuntimeUpdateRequiredError } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessModelRequestPolicyError,
+  AgentHarnessRuntimeUpdateRequiredError,
   embeddedAgentLog,
   formatErrorMessage,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
@@ -20,6 +20,7 @@ import {
   CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE,
   resolveCodexSubscriptionBlockResetAtMs,
   formatCodexUsageLimitErrorMessage,
+  readCodexRateLimitReachedType,
   resolveCodexUsageLimitResetAtMs,
   shouldRefreshCodexRateLimitsForUsageLimitMessage,
 } from "./rate-limits.js";
@@ -92,6 +93,8 @@ type CodexUsageLimitErrorResult = {
 // Its name and code are its identity for Ro's guest, which never reads the text:
 // `subscription_limit` means the Owner's own plan is used up and retrying cannot help.
 // A state mismatch (the limit was already lifted) is only a 429 and may be retried.
+// `rateLimitReachedType` supplies typed codes (e.g. `workspace_owner_credits_depleted`);
+// ordinary exhausted plans use `subscription_limit`.
 export class CodexUsageLimitPromptError extends Error {
   readonly status = 429;
   readonly code?: string;
@@ -101,11 +104,15 @@ export class CodexUsageLimitPromptError extends Error {
     message: string,
     resetAtMs?: number,
     readonly nativeMessage?: string | null,
+    rateLimitReachedType?: string,
   ) {
     super(message);
     this.name = "CodexUsageLimitPromptError";
     if (!message.startsWith(CODEX_USAGE_LIMIT_STATE_MISMATCH_MESSAGE)) {
-      this.code = "subscription_limit";
+      this.code =
+        rateLimitReachedType && rateLimitReachedType !== "rate_limit_reached"
+          ? rateLimitReachedType
+          : "subscription_limit";
       if (resetAtMs !== undefined) {
         this.resetAtMs = resetAtMs;
       }
@@ -123,6 +130,7 @@ export function resolveCodexPromptError(
       usageLimitMessage,
       resolveCodexUsageLimitResetAtMs(source.rateLimits),
       source.message,
+      readCodexRateLimitReachedType(source.rateLimits),
     );
   }
   // Native retry exhaustion is not a permanent model/configuration failure.
@@ -356,7 +364,12 @@ export async function refreshCodexRateLimitedPromptError(params: {
     ? {
         message,
         resetAtMs,
-        promptError: new CodexUsageLimitPromptError(message, resetAtMs, error.message),
+        promptError: new CodexUsageLimitPromptError(
+          message,
+          resetAtMs,
+          error.message,
+          readCodexRateLimitReachedType(rateLimits),
+        ),
         rateLimitsForProfile: rateLimits,
       }
     : undefined;
@@ -384,7 +397,13 @@ async function refreshCodexUsageLimitError(params: {
     ? {
         message,
         ...(resetAtMs !== undefined ? { resetAtMs } : {}),
-        promptError: new CodexUsageLimitPromptError(message, resetAtMs, params.source.message),
+        promptError: new CodexUsageLimitPromptError(
+          message,
+          resetAtMs,
+          params.source.message,
+          readCodexRateLimitReachedType(params.source.rateLimits) ??
+            readCodexRateLimitReachedType(rateLimits),
+        ),
         ...(rateLimits || params.source.rateLimitsTrustedForProfile
           ? { rateLimitsForProfile: rateLimits || params.source.rateLimits }
           : {}),

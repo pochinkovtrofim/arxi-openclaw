@@ -1,3 +1,4 @@
+import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -21,10 +22,14 @@ import {
 } from "../../agents/media-generation-activity.js";
 import { resolveCyberAccessProgramForProvider } from "../../agents/model-catalog-access-programs.js";
 import { findModelByNativeAlias, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { assertParticipationRuntime } from "../../agents/participation-ceiling.js";
 import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-unrecorded-account.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { cronJobsFollowOwnerAccount } from "../../cron/inference-binding.js";
+import {
+  cronJobsFollowOwnerAccount,
+  followsSessionInferenceAccount,
+} from "../../cron/inference-binding.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
@@ -63,6 +68,7 @@ export async function runCliFallbackCandidate(
     onCompactionAccounting: (fact: CompactionAccountingFact) => void;
   },
 ): ReturnType<typeof runCliAgentWithLifecycle> {
+  assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const accessProgram = resolveCyberAccessProgramForProvider(
     params.candidateRun.cyberAccessProgram,
     params.provider,
@@ -221,6 +227,7 @@ export async function runCliFallbackCandidate(
       },
       async ({
         sessionEntry: initialSessionEntry,
+        publishContext,
         cliSessionBinding,
         assertSettlementCurrent,
         settleResult,
@@ -295,12 +302,14 @@ export async function runCliFallbackCandidate(
             )
           : await resolveLiveProfile();
         // An Owner whose background jobs follow the live account needs no recorded one.
-        const accountRequired =
+        const needsRecordedAccount =
           turn.followupRun.run.scheduledAutomation !== undefined &&
           !scheduledInference &&
-          !cronJobsFollowOwnerAccount();
-        if (accountRequired && authProfileId) {
+          !cronJobsFollowOwnerAccount() &&
+          !followsSessionInferenceAccount(turn.followupRun.run.scheduledAutomation.job);
+        if (needsRecordedAccount && authProfileId) {
           throw createUnrecordedScheduledAccountRefusal({
+            jobId: turn.followupRun.run.scheduledAutomation?.job.id,
             runtime: params.cliExecutionProvider,
             modelRef: `${params.provider}/${params.model}`,
             profileId: authProfileId,
@@ -458,7 +467,13 @@ export async function runCliFallbackCandidate(
             ...buildFallbackCandidateTurnParams(params),
             ...buildReplyRunStateParams(turn.followupRun.run),
             diagnosticOwner,
+            publishContext,
             sessionId: turn.followupRun.run.sessionId,
+            // The stranded-reply retry keeps the human turn's provenance and authority; only
+            // its native input is host-generated, so the CLI must not save it as user text.
+            ...(turn.followupRun.strandedReplyRetry === true
+              ? { promptOrigin: "host" as const }
+              : {}),
             sessionKey,
             sessionTarget,
             sessionEntry,
@@ -534,7 +549,7 @@ export async function runCliFallbackCandidate(
                   scheduledInference.assertCurrent(params.provider);
                 }
               : undefined,
-            nativeAuthOnly: accountRequired ? true : undefined,
+            nativeAuthOnly: needsRecordedAccount ? true : undefined,
             mediaImageLayout: params.currentTurnImages.mediaImageLayout,
             messageChannel: turn.followupRun.originatingChannel,
             messageProvider: hookMessageProvider,

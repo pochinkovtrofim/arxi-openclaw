@@ -4,7 +4,9 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
   loadPairedComputerUseAvailabilityForSurface,
   type PairedComputerUseAvailability,
@@ -125,6 +127,13 @@ async function captureMcpLoopbackScope(params: McpLoopbackScopeParams) {
   });
   return {
     ...params,
+    // Keep the snapshot used for factory construction in the existing catalog key.
+    // A pre-steer lookup may finish later, but cannot repopulate the mixed-input slot.
+    context:
+      params.context.recordedInputProvenance?.kind === "external_user" &&
+      hasMixedCliInput(params.admittedRunContext?.operationalRunInstance)
+        ? { ...params.context, recordedInputProvenance: undefined }
+        : params.context,
     projection,
     assertCurrent: prepared.read,
     [Symbol.dispose]: prepared.release,
@@ -272,7 +281,7 @@ async function resolvePairedComputerNodeScope(
   const freshBase = policyResolved === adopted ? undefined : policyResolved;
   params.assertCurrent();
   const computerAllowed = policyResolved.tools.some(
-    (tool) => readMcpLoopbackToolName(tool) === "computer",
+    (tool) => readMcpLoopbackToolName(tool) === "computer" && isAgentToolExecutionAvailable(tool),
   );
   const pairedComputerUseAvailability = await measurePrepStage("mcp-paired-computer", () =>
     loadPairedComputerUseAvailabilityForSurface({
@@ -429,8 +438,13 @@ async function constructMcpLoopbackTools(
     mode === "exact" && toolsAllow !== undefined && listedToolsAllow !== undefined
       ? buildMcpToolSchema(applyGrantToolsAllow(candidates, listedToolsAllow))
       : buildMcpToolSchema(callable);
-  const tools = applyAllow(scoped.tools);
-  const toolSchema = buildMcpToolSchema(tools);
+  const permissionTools = scoped.permissionTools ?? scoped.tools;
+  const grantedTools = applyAllow(permissionTools);
+  const grantedSchema = buildMcpToolSchema(grantedTools);
+  scoped.captureFinalCronCreatorTools?.(new Set(grantedSchema.map((tool) => tool.name)));
+  const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
+  const tools = grantedTools.filter((tool) => presentedNames.has(tool.name));
+  const toolSchema = grantedSchema.filter((tool) => presentedNames.has(tool.name));
   scoped.captureFinalCallableTools?.(new Set(toolSchema.map((tool) => tool.name)));
   const catalog: CachedScopedTools = {
     agentId: scoped.agentId,

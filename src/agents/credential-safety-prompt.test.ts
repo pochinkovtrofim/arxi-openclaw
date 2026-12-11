@@ -38,13 +38,15 @@ describe("buildCredentialSafetyPrompt", () => {
     const prompt = buildCredentialSafetyPrompt(input);
     const lines = prompt.split("\n");
 
-    expect(lines).toHaveLength(terminalSetup ? 5 : 4);
-    expect(lines[0]).toContain("Permission blocks:");
-    expect(lines[1]).toContain("Never request or echo credentials/secrets");
-    expect(lines[2]).toContain("Never place or suggest credentials/secrets in commands");
-    expect(lines[3]).toContain("host-owned masked credential entry");
+    const knownAvailability =
+      typeof input !== "string" && typeof input?.controlToolsAvailable === "boolean";
+    const expectedLineCount = terminalSetup ? 4 : knownAvailability ? 3 : 2;
+    // Legacy and unknown callers keep handoff-only credential guidance.
+    expect(lines).toHaveLength(expectedLineCount);
     expect(prompt.includes("openclaw channels add <channel>")).toBe(terminalSetup);
-    expect(prompt.includes("openclaw configure")).toBe(terminalSetup);
+    expect(prompt.includes("User-supplied credentials:")).toBe(knownAvailability);
+    expect(prompt.includes("without repeating values")).toBe(knownAvailability);
+    expect(prompt.includes("factually acknowledge")).toBe(knownAvailability);
     expect(prompt).not.toContain("legacy-secrets-tool");
   });
 });

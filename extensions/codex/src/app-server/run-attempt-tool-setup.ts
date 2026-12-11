@@ -18,6 +18,7 @@ import {
   resolveCodexMessageToolProvider,
   shouldWarnCodexDynamicToolBuildStageSummary,
 } from "./dynamic-tool-build.js";
+import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import {
   filterCodexDynamicTools,
   resolveCodexDynamicToolsLoadingForRuntime,
@@ -26,7 +27,6 @@ import {
   createCodexDynamicToolBridge,
   projectCodexExecutableDynamicTools,
 } from "./dynamic-tools.js";
-import { resolveGatewayOnlySkillDirs } from "./gateway-only-skills.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
 import type { NativePendingChild } from "./native-subagent-monitor-types.js";
 import {
@@ -99,6 +99,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     );
   }
   const toolState: {
+    getToolResultMaxBytes?: () => number | Promise<number>;
     yieldDetected: boolean;
     yieldMessage?: string;
     yieldAcknowledgment?: string;
@@ -209,6 +210,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     // Both catalogs describe one attempt; a later attempt discovers fresh connections.
     nodeExecAvailability: {},
     params: dynamicToolParams,
+    getToolResultMaxBytes: () => toolState.getToolResultMaxBytes?.() ?? 0,
     resolvedWorkspace,
     effectiveWorkspace,
     effectiveCwd,
@@ -300,6 +302,8 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   let toolDisposal: Promise<void> | undefined;
   const disposeTools = (reason: string): Promise<void> =>
     (toolDisposal ??= (async () => {
+      runtimeYieldCompletionClaim.current = undefined;
+      toolState.getToolResultMaxBytes = undefined;
       await runCodexCleanupStep(params, "codex-dynamic-tool-cleanup", async () => {
         const settled = await Promise.allSettled(
           runCleanups.splice(0).map(async (cleanup) => await cleanup(reason)),
@@ -411,6 +415,8 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         workspaceDir: effectiveWorkspace,
         agentDir: policyContext.agentDir,
         manifestRegistry: bundleManifestRegistry,
+        metadata: params.preparedModelRuntime?.metadataSnapshot,
+        storeAdmission: params.hostCapabilities,
         toolOverrides: codexMcpToolOverrides,
         agentId: sessionAgentId,
         reservedToolNames,
@@ -434,6 +440,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     configuredMcp =
       params.requireWorkspaceOnly !== true && configuredMcpSurface && !resolverAllocationIncomplete
         ? await materializeStaticMcpToolsForHarnessRun({
+            storeAdmission: params.hostCapabilities,
             sessionId: params.sessionId,
             sessionKey: params.sessionKey,
             agentId: sessionAgentId,
@@ -441,6 +448,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             agentDir: policyContext.agentDir,
             cfg: params.config,
             manifestRegistry: bundleManifestRegistry,
+            metadata: params.preparedModelRuntime?.metadataSnapshot,
             reservedToolNames: [
               ...reservedToolNames,
               ...(scopedMcpTools?.allocatedToolNames ?? []),
@@ -627,6 +635,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
                 agentDir: policyContext.agentDir,
                 cfg: params.config,
                 manifestRegistry: bundleManifestRegistry,
+                metadata: params.preparedModelRuntime?.metadataSnapshot,
                 nameOwnershipBaseReservedToolNames: reservedToolNames,
                 toolsAllow: params.toolsAllow,
                 toolOverrides: codexMcpToolOverrides,

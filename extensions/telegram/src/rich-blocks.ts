@@ -11,6 +11,7 @@ import {
   type MarkdownTableCell,
   type MarkdownTableMeta,
 } from "openclaw/plugin-sdk/text-chunking";
+import { copyableCodeBlockStarts } from "./copyable-code.js";
 import {
   inputRichBlocksToPlainText,
   MAX_RICH_BLOCK_NESTING,
@@ -25,7 +26,6 @@ import {
   type RichText,
   type TelegramRichBlocksDegradationReason,
 } from "./rich-block-model.js";
-import { copyableCodeBlockStarts } from "./copyable-code.js";
 import { findTelegramHtmlIslands, renderTelegramHtmlIsland } from "./rich-blocks-html-map.js";
 import {
   htmlNodesToRichText,
@@ -102,7 +102,9 @@ function renderMarkdownRichListSource(
       blocks: blocks.length > 0 ? blocks : [{ type: "paragraph", text: "" }],
       ...(item.task ? { has_checkbox: true as const } : {}),
       ...(item.checked ? { is_checked: true as const } : {}),
-      ...(item.value !== undefined ? { value: item.value } : {}),
+      // Bot API rich lists carry no ordered flag; Telegram draws a bullet unless
+      // the item names its label type, so a numbered item needs `type: "1"`.
+      ...(item.value !== undefined ? { value: item.value, type: "1" as const } : {}),
     };
   });
   return { type: "list", items };
@@ -166,13 +168,13 @@ function resolveTelegramLinkAction(
   if (context.origin === "linkify") {
     // File refs need code to suppress false links while Telegram-side
     // detection is on; with detection skipped there is nothing to suppress,
-    // so they stay exactly as they were before (#171111).
+    // so leave the file reference as plain text.
     if (isAutoLinkedFileRef(href, label)) {
       return context.skipEntityDetection ? null : { kind: "code" };
     }
     // With Telegram-side detection off, OpenClaw marks the safe bare URLs
     // itself so they stay tappable. URLs carrying `&` remain plain because
-    // typed URLs mangle query separators (#102162, #171111).
+    // typed URLs mangle query separators.
     if (
       context.skipEntityDetection &&
       !href.includes("&") &&
@@ -324,14 +326,24 @@ function irRangeToRichText(
     stack.length = shared;
     for (const item of active.slice(shared)) {
       const container: RichText[] = [];
-      const node: RichText =
-        item.kind === "html"
-          ? item.wrap(container)
-          : item.kind === "link"
-            ? item.target.kind === "url"
+      let node: RichText;
+      switch (item.kind) {
+        case "html":
+          node = item.wrap(container);
+          break;
+        case "link":
+          node =
+            item.target.kind === "url"
               ? richTextLink(container, item.target.href)
-              : { type: "anchor_link", text: container, anchor_name: item.target.name }
-            : { type: item.kind === "annotation" ? "code" : item.style, text: container };
+              : { type: "anchor_link", text: container, anchor_name: item.target.name };
+          break;
+        case "annotation":
+          node = { type: "code", text: container };
+          break;
+        case "style":
+          node = { type: item.style, text: container };
+          break;
+      }
       currentText().push(node);
       stack.push({ span: item, text: container });
     }
@@ -531,7 +543,7 @@ export function markdownToTelegramRichBlocks(
   // IR's ─── text, while media/details/math stay HTML-island contracts.
   // Bare URLs are always tokenized; `resolveTelegramLinkAction` decides
   // whether they stay plain (Telegram detects them) or become typed `url`
-  // nodes when detection is skipped (#171111).
+  // nodes when detection is skipped.
   const { ir, tables } = markdownToIRWithMeta(markdown ?? "", {
     assistantTranscriptRoleHeaders: true,
     linkify: true,

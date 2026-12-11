@@ -1,6 +1,11 @@
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { MemoryReadResult } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { jsonResult } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import {
+  captureMemoryReadSource,
+  jsonResult,
+  memoryRecallResult,
+  readMemoryArtifactProvenance,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import {
   attemptMemoryCorpus,
@@ -76,9 +81,18 @@ function attemptValue<T>(attempt: MemoryCorpusAttempt<T> | null): T | null {
 export async function executeMemoryReadResult(
   params: MemoryReadRequest & { read: () => Promise<MemoryReadResult> },
 ) {
+  const read = async () => {
+    const { result, source } = await captureMemoryReadSource(params.read);
+    const record = source && (await readMemoryArtifactProvenance(source));
+    return {
+      result,
+      untrusted: record?.originClass === "untrusted",
+    };
+  };
   if (params.requestedCorpus !== "all" && params.requestedCorpus !== "wiki") {
     try {
-      return jsonResult(await params.read());
+      const { result, untrusted } = await read();
+      return memoryRecallResult(result, untrusted);
     } catch (error) {
       return jsonResult({
         path: params.relPath,
@@ -94,7 +108,7 @@ export async function executeMemoryReadResult(
     parentSignal: params.signal,
     run: async (signal) => {
       const [memory, wiki] = await Promise.all([
-        params.requestedCorpus === "all" ? attemptMemoryCorpus({ signal, run: params.read }) : null,
+        params.requestedCorpus === "all" ? attemptMemoryCorpus({ signal, run: read }) : null,
         readMemoryCorpusSupplements({
           lookup: params.relPath,
           fromLine: params.from,
@@ -108,16 +122,19 @@ export async function executeMemoryReadResult(
       const memoryResult = attemptValue(memory);
       const wikiResult = attemptValue(wiki);
       const result =
-        memoryResult?.status !== "not_found" && memoryResult !== null
-          ? memoryResult
+        memoryResult?.result.status !== "not_found" && memoryResult !== null
+          ? memoryResult.result
           : (wikiResult ??
             (memory?.outcome === "ok" || wiki.outcome === "ok"
               ? { status: "not_found" as const, path: params.relPath, text: "" as const }
               : { ...(memory ? { status: "error" } : {}), path: params.relPath, text: "" }));
-      return jsonResult({
-        ...result,
-        ...composeMemoryCorpusMetadata(memory ? [memory, wiki] : [wiki]),
-      });
+      return memoryRecallResult(
+        {
+          ...result,
+          ...composeMemoryCorpusMetadata(memory ? [memory, wiki] : [wiki]),
+        },
+        memoryResult?.untrusted === true,
+      );
     },
   });
 }

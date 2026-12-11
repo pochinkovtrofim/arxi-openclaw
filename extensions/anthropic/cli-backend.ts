@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   CLAUDE_CLI_BACKEND_ID,
+  CLAUDE_CLI_COMMAND,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
   CLAUDE_CLI_CLEAR_ENV,
   CLAUDE_CLI_MODEL_ALIASES,
@@ -17,6 +18,7 @@ import {
   classifyClaudeCliErrorCode,
   parseClaudeCliJsonlEvent,
   parseClaudeCliJsonlLifecycleEvent,
+  createClaudeCompactionValidator,
 } from "./cli-output.js";
 import {
   normalizeClaudeBackendConfig,
@@ -234,8 +236,7 @@ function resolveClaudeCliTurnModelEnv(
   const subagentModels = resolveClaudeCliSubagentModelEnv(pluginConfig.subagentModels);
   if (Object.keys(subagentModels).length > 0) {
     const smallFastModel =
-      subagentModels.ANTHROPIC_DEFAULT_HAIKU_MODEL ??
-      subagentModels.ANTHROPIC_DEFAULT_SONNET_MODEL;
+      subagentModels.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? subagentModels.ANTHROPIC_DEFAULT_SONNET_MODEL;
     return {
       ...pinned,
       ...subagentModels,
@@ -382,30 +383,13 @@ export function buildAnthropicCliBackend(
       // Live turns send OpenClaw's prompt as Claude Code's replacement system prompt;
       // the resumed compaction process must too, or its prefix misses their cache.
       systemPromptFileArg: "--system-prompt-file",
-      validateOutput: (rawOutput) => {
+      createJsonlValidator: createClaudeCompactionValidator,
+      validateOutput(rawOutput) {
+        const validator = createClaudeCompactionValidator();
         for (const line of rawOutput.split("\n")) {
-          try {
-            const event = JSON.parse(line) as {
-              compact_result?: unknown;
-              type?: unknown;
-              subtype?: unknown;
-            };
-            // Claude Code 2.0.76, 2.1.225, and 2.1.226 emit these terminal
-            // records; system/status with status=compacting is progress only.
-            if (
-              event.compact_result === "success" ||
-              (event.type === "system" && event.subtype === "compact_boundary")
-            ) {
-              return { ok: true };
-            }
-          } catch {
-            // Ignore non-JSON process noise; the positive acknowledgement is authoritative.
-          }
+          validator.observeLine(line);
         }
-        return {
-          ok: false,
-          reason: "Claude CLI did not confirm that native compaction ran.",
-        };
+        return validator.finish();
       },
     },
     // Anthropic routes direct anthropic-messages calls on subscription OAuth
@@ -414,7 +398,7 @@ export function buildAnthropicCliBackend(
     // backend on plan limits instead.
     subscriptionAuthDispatch: true,
     config: {
-      command: "claude",
+      command: CLAUDE_CLI_COMMAND,
       args: [...CLAUDE_CLI_DEFAULT_ARGS],
       resumeArgs: [...CLAUDE_CLI_DEFAULT_ARGS, "--resume", "{sessionId}"],
       forkArg: "--fork-session",

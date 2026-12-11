@@ -141,9 +141,7 @@ function createBoundPluginCronGetter(params: {
         assertOwned();
         // The source job can change while admission waits for the store lock.
         // Recheck plugin ownership at commit so a stale wake cannot run another job.
-        return await runScheduled(() =>
-          cron.run(id, mode, { evaluateTrigger: true, commitGuard: assertOwned }),
-        );
+        return await runScheduled(() => cron.run(id, mode, { commitGuard: assertOwned }));
       },
       add: async (input) => {
         commitGuard();

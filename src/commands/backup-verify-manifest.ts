@@ -4,7 +4,7 @@ import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { z } from "zod";
 import {
   isArchivePathWithin,
@@ -660,7 +660,7 @@ export async function readBackupManifestEntry(entry: tar.ReadEntry): Promise<str
     return sizeError;
   }
   try {
-    const content = await entry.concat();
+    const content = Buffer.from(await entry.bytes());
     return isUtf8(content)
       ? content.toString("utf8")
       : new Error("Backup manifest must be valid UTF-8.");

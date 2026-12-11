@@ -22,6 +22,7 @@ import {
   captureAuthProfileAuthorization,
   type AuthProfileAuthorization,
 } from "../../auth-profiles/authorization.js";
+import { hasRefreshableOAuthGrant } from "../../auth-profiles/credential-state.js";
 import { hasOAuthIdentity, isSafeToCopyOAuthIdentity } from "../../auth-profiles/oauth-identity.js";
 import { OAuthRefreshFailureError } from "../../auth-profiles/oauth-refresh-failure.js";
 import {
@@ -33,7 +34,7 @@ import { resolveProfilesSubscriptionLimit } from "../../auth-profiles/usage-stat
 import { FailoverError, resolveFailoverStatus } from "../../failover-error.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
-import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
+import { readErrorRetrySignal } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
 import { resolveProviderModelAuthPolicy } from "../../model-auth-policy.js";
@@ -44,6 +45,7 @@ import { applyPreparedRuntimeAuthToModel } from "../../provider-request-config.j
 import { protectPreparedProviderRuntimeAuth } from "../../provider-runtime-auth-protection.js";
 import { unwrapSecretSentinelsForProviderEgress } from "../../provider-secret-egress.js";
 import { createRuntimeAuthDeadline } from "../../runtime-auth-refresh.js";
+import { createAuthProfileCooldownError } from "../../runtime-plan/prepare-auth.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { EmbeddedRunAuthControllerParams, LogLike } from "./auth-controller.types.js";
 import { createEmbeddedOAuthLoginRenewal } from "./auth-oauth-renewal.js";
@@ -342,7 +344,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         agentDir: params.agentDir,
         runId: params.runId,
         modelId: params.modelId,
-        retryAfterMs: resolveRetryAfterMs(errorText, Date.now(), error),
+        ...readErrorRetrySignal(errorText, error),
       });
     } catch (markError) {
       params.log.warn(
@@ -407,10 +409,17 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         cause: failoverParams.error,
       });
     }
-    if (failoverParams.error instanceof Error) {
-      throw failoverParams.error;
-    }
-    throw Object.assign(new Error(message), subscriptionLimit);
+    // Without fallbacks, an exhausted cooldown tier is refused with its stored reason.
+    throw failoverParams.allInCooldown
+      ? createAuthProfileCooldownError({
+          store: params.authStore,
+          provider,
+          modelId,
+          profileIds: params.profileCandidates.filter((id): id is string => Boolean(id)),
+        })
+      : failoverParams.error instanceof Error
+        ? failoverParams.error
+        : Object.assign(new Error(message), subscriptionLimit);
   };
 
   const applyApiKeyInfo = async (
@@ -695,6 +704,21 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
     }
   };
 
+  const canForceRefreshOAuthAuthError = (errorText: string): boolean => {
+    if (!state.lastProfileId || state.apiKeyInfo?.mode !== "oauth") {
+      return false;
+    }
+    const stored = params.authStore.profiles[state.lastProfileId];
+    if (stored?.type === "oauth" && hasRefreshableOAuthGrant(stored)) {
+      return true;
+    }
+    return (
+      params.provider === "openai" &&
+      state.apiKeyInfo.authFlow === "chatgpt-token-sharing" &&
+      /\btoken_expired\b|\bauthentication token is expired\b/iu.test(errorText)
+    );
+  };
+
   const maybeRefreshRuntimeAuthForAuthError = async (
     errorText: string,
     retried: boolean,
@@ -710,13 +734,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
       if (state.runtimeAuthState) {
         await refreshRuntimeAuth("auth-error");
         scheduleRuntimeAuthRefresh();
-      } else if (
-        params.provider === "openai" &&
-        state.lastProfileId &&
-        state.apiKeyInfo?.mode === "oauth" &&
-        state.apiKeyInfo.authFlow === "chatgpt-token-sharing" &&
-        /\btoken_expired\b|\bauthentication token is expired\b/iu.test(errorText)
-      ) {
+      } else if (canForceRefreshOAuthAuthError(errorText)) {
         await applyApiKeyInfo(state.lastProfileId, state.profileIndex, true);
       } else {
         return false;
