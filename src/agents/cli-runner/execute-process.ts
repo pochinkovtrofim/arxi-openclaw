@@ -362,6 +362,18 @@ async function executeCliProcessOnce(params: {
     },
   });
   let stopForParserRefusal: (() => void) | undefined;
+  let finishAfterTerminalResult: (() => void) | undefined;
+  let completedAfterTerminalResult = false;
+  const fastIsolatedClaudeExit =
+    runParams.isolatedCompletion === true &&
+    isClaudeStreamJsonDialect({ backend: params.backend, providerId: context.backendResolved.id });
+  const canFinishAfterTerminalResult = () => {
+    if (!fastIsolatedClaudeExit || !streamingParser?.hasTerminalResult()) {
+      return false;
+    }
+    const output = streamingParser.getOutput();
+    return Boolean(output && !output.errorText && !output.terminalFailure);
+  };
   const consumeStdout = (chunk: string) => {
     const chunkBytes = Buffer.byteLength(chunk);
     params.diagnostics?.observeCliOutput(chunk, "stdout", chunkBytes);
@@ -383,6 +395,8 @@ async function executeCliProcessOnce(params: {
     streamingParser?.push(chunk);
     if (streamingParser?.getErrorText()) {
       stopForParserRefusal?.();
+    } else if (canFinishAfterTerminalResult()) {
+      finishAfterTerminalResult?.();
     }
   };
   const consumeStderr = (chunk: string) => {
@@ -569,19 +583,40 @@ async function executeCliProcessOnce(params: {
           }),
         );
         managedRunPid = managedRun.pid;
+        let terminalResultExitTimer: ReturnType<typeof setTimeout> | undefined;
         stopForParserRefusal = () => {
+          clearTimeout(terminalResultExitTimer);
+          terminalResultExitTimer = undefined;
           processCancelled = true;
           managedRun.cancel("manual-cancel");
+        };
+        finishAfterTerminalResult = () => {
+          if (terminalResultExitTimer || completedAfterTerminalResult || processCancelled) {
+            return;
+          }
+          terminalResultExitTimer = setTimeout(() => {
+            terminalResultExitTimer = undefined;
+            if (processCancelled || runParams.abortSignal?.aborted) {
+              return;
+            }
+            completedAfterTerminalResult = true;
+            managedRun.cancel("manual-cancel");
+          }, 25);
+          terminalResultExitTimer.unref?.();
         };
         // Output can arrive before the managed run handle is available.
         if (streamingParser?.getErrorText()) {
           stopForParserRefusal();
+        } else if (canFinishAfterTerminalResult()) {
+          finishAfterTerminalResult();
         }
         const detachReplyBackend = attachCliReplyBackend(runParams, stopForParserRefusal);
         try {
           result = await managedRun.wait();
           processCancelled ||= result.reason !== "exit";
         } finally {
+          clearTimeout(terminalResultExitTimer);
+          terminalResultExitTimer = undefined;
           detachReplyBackend?.();
         }
       } finally {
@@ -672,7 +707,11 @@ async function executeCliProcessOnce(params: {
     }
   }
 
-  if (!terminalInterruption && (result.exitCode !== 0 || result.reason !== "exit")) {
+  if (
+    !terminalInterruption &&
+    !(completedAfterTerminalResult && result.reason === "manual-cancel") &&
+    (result.exitCode !== 0 || result.reason !== "exit")
+  ) {
     params.options?.onPhase?.("send");
     if (result.reason === "no-output-timeout" || result.noOutputTimedOut) {
       const timeoutSeconds = Math.round(params.noOutputTimeoutMs / 1000);

@@ -130,7 +130,13 @@ describe("Claude CLI adapter equivalence", () => {
     });
 
     expect(prepared).toEqual({
-      env: { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
+      env: {
+        CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISABLE_TELEMETRY: "1",
+        DISABLE_ERROR_REPORTING: "1",
+      },
       isolatedCompletionEnforced: true,
     });
   });

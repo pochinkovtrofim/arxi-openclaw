@@ -473,6 +473,13 @@ export function buildAnthropicCliBackend(
           // `claude -p` stays open after the final reply until every background
           // subagent ends, so the turn never completes in time. Foreground only.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+          ...(isolatedCompletion
+            ? {
+                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+                DISABLE_TELEMETRY: "1",
+                DISABLE_ERROR_REPORTING: "1",
+              }
+            : {}),
           ...(context.toolAvailability
             ? {
                 ENABLE_TOOL_SEARCH:
