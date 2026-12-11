@@ -3,6 +3,7 @@ import type { AgentRunTerminalDeliverySnapshot } from "../../agents/agent-run-te
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import type { AgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
+import type { ModelOutputDeltaKind } from "../../agents/model-run-output-observers.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import type {
   GatewayClient,
@@ -22,6 +23,7 @@ export type AgentTurnIo = {
   emitStartOwner?: (runId: string, entry: RpcSourceRef) => void;
   /** Internal lifecycle observer; public transports do not expose this callback. */
   emitExecutionStarted?: () => void;
+  emitModelOutput?: (kind: ModelOutputDeltaKind) => void;
   emitFinal: (final: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
 };
 
@@ -52,6 +54,7 @@ export type AgentTurnContext = Pick<
   | "getSessionEventSubscriberConnIds"
   | "loadGatewayModelCatalog"
   | "loadGatewayModelCatalogSnapshot"
+  | "loadReplyDispatchRuntime"
   | "logGateway"
   | "nodeSendToSession"
   | "removeChatRun"
@@ -68,6 +71,8 @@ export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> &
   /** Bounded tokens naming what ended a failed run; never its text. */
   errorIdentity?: AgentRunErrorIdentity;
   terminalReceipt?: AgentRunTerminalReceipt;
+  /** Final payloads of an `ok` run, from its published result; agent.wait returns them. */
+  payloads?: unknown[];
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 

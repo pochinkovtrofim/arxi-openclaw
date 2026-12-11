@@ -220,7 +220,10 @@ describe.skipIf(process.platform !== "linux")("SQLite page-cache worker", () => 
 
   it("warms without /proc/self/io, which a non-dumpable Gateway cannot open", () => {
     const readFileSync = fs.readFileSync;
-    vi.spyOn(fs, "readFileSync").mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: never[]) => {
+    vi.spyOn(fs, "readFileSync").mockImplementation(((
+      file: fs.PathOrFileDescriptor,
+      ...rest: never[]
+    ) => {
       if (file === "/proc/self/io") {
         throw Object.assign(new Error("EACCES: permission denied, open '/proc/self/io'"), {
           code: "EACCES",
@@ -233,7 +236,10 @@ describe.skipIf(process.platform !== "linux")("SQLite page-cache worker", () => 
       const context = { path: pathname, env: {} };
       const agent = finish(
         pathname,
-        pageCacheReadOperations["pageCache.begin"]({ kind: "agent", maxBytes: 3 * MiB, now }, context),
+        pageCacheReadOperations["pageCache.begin"](
+          { kind: "agent", maxBytes: 3 * MiB, now },
+          context,
+        ),
       ).at(-1)!;
       expect(agent).toMatchObject({ complete: true, payloadMessages: 32, payloadBytes });
       expect(agent.readBytes).toBe(agent.diskBytes);

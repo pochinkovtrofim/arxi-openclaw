@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   CLAUDE_CLI_BACKEND_ID,
+  CLAUDE_CLI_COMMAND,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
   CLAUDE_CLI_CLEAR_ENV,
   CLAUDE_CLI_MODEL_ALIASES,
@@ -17,6 +18,7 @@ import {
   classifyClaudeCliErrorCode,
   parseClaudeCliJsonlEvent,
   parseClaudeCliJsonlLifecycleEvent,
+  createClaudeCompactionValidator,
 } from "./cli-output.js";
 import {
   normalizeClaudeBackendConfig,
@@ -134,6 +136,34 @@ function resolveClaudeManagedNativeTools(
     : kept;
 }
 
+/** Operator selection under `plugins.entries.anthropic.config.defaultContextWindow`. */
+function resolveClaudeDefaultContextWindow(
+  config: OpenClawConfig | undefined,
+): "200k" | "1m" | undefined {
+  const pluginConfig = config?.plugins?.entries?.anthropic?.config;
+  if (!isRecord(pluginConfig) || !Object.hasOwn(pluginConfig, "defaultContextWindow")) {
+    return undefined;
+  }
+  const value = pluginConfig.defaultContextWindow;
+  if (value === undefined) {
+    return undefined;
+  }
+  // Fail closed to 200k on an unexpected value so a typo or unknown setting never
+  // widens a session back to the 1M window.
+  return value === "1m" ? "1m" : "200k";
+}
+
+/** Operator token budget cap under `plugins.entries.anthropic.config.contextTokenBudget`. */
+function resolveClaudeContextTokenBudget(config: OpenClawConfig | undefined): number | undefined {
+  const pluginConfig = config?.plugins?.entries?.anthropic?.config;
+  const value = isRecord(pluginConfig) ? pluginConfig.contextTokenBudget : undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return undefined;
+  }
+  const normalized = Math.floor(value);
+  return normalized > 0 ? normalized : undefined;
+}
+
 /** Operator selection under `plugins.entries.anthropic.config.deferredTools`. */
 function resolveClaudeDeferredMcpTools(
   ctx: Parameters<NonNullable<CliBackendPlugin["resolveDeferredMcpTools"]>>[0],
@@ -185,9 +215,10 @@ function resolveClaudeCliSubagentModelEnv(selection: unknown): Record<string, st
  *
  * `subagentModels` beside it (`{haiku, sonnet}`, full Claude model ids) lets a
  * subagent run on a named smaller model: those aliases then name these models,
- * and a subagent's own model choice stands instead of being forced to the turn's
- * model. A subagent that names no model, every other alias and the program's own
- * calls stay on the turn's model.
+ * Claude Code's own small fast utility calls (`ANTHROPIC_SMALL_FAST_MODEL`) use
+ * `haiku` (or `sonnet` when only `sonnet` is configured), and a subagent's own
+ * model choice stands instead of being forced to the turn's model. A subagent
+ * that names no model and every other alias stay on the turn's model.
  */
 function resolveClaudeCliTurnModelEnv(
   config: OpenClawConfig | undefined,
@@ -204,7 +235,14 @@ function resolveClaudeCliTurnModelEnv(
   const pinned = Object.fromEntries(CLAUDE_CLI_MODEL_ENV.map((name) => [name, modelId]));
   const subagentModels = resolveClaudeCliSubagentModelEnv(pluginConfig.subagentModels);
   if (Object.keys(subagentModels).length > 0) {
-    return { ...pinned, ...subagentModels, CLAUDE_CODE_NO_MODEL_FALLBACK: "1" };
+    const smallFastModel =
+      subagentModels.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? subagentModels.ANTHROPIC_DEFAULT_SONNET_MODEL;
+    return {
+      ...pinned,
+      ...subagentModels,
+      ...(smallFastModel ? { ANTHROPIC_SMALL_FAST_MODEL: smallFastModel } : {}),
+      CLAUDE_CODE_NO_MODEL_FALLBACK: "1",
+    };
   }
   return {
     ...pinned,
@@ -329,6 +367,8 @@ export function buildAnthropicCliBackend(
     projectNativeToolAuthority: projectClaudeNativeToolAuthority,
     resolveManagedNativeTools: resolveClaudeManagedNativeTools,
     resolveDeferredMcpTools: resolveClaudeDeferredMcpTools,
+    resolveDefaultContextWindow: ({ config }) => resolveClaudeDefaultContextWindow(config),
+    resolveContextTokenBudget: ({ config }) => resolveClaudeContextTokenBudget(config),
     capabilityFreeNativeTools: [CLAUDE_TOOL_SEARCH],
     nativeDelegationTools: CLAUDE_DELEGATION_NATIVE_TOOLS,
     nativeToolSearch: CLAUDE_TOOL_SEARCH,
@@ -343,30 +383,13 @@ export function buildAnthropicCliBackend(
       // Live turns send OpenClaw's prompt as Claude Code's replacement system prompt;
       // the resumed compaction process must too, or its prefix misses their cache.
       systemPromptFileArg: "--system-prompt-file",
-      validateOutput: (rawOutput) => {
+      createJsonlValidator: createClaudeCompactionValidator,
+      validateOutput(rawOutput) {
+        const validator = createClaudeCompactionValidator();
         for (const line of rawOutput.split("\n")) {
-          try {
-            const event = JSON.parse(line) as {
-              compact_result?: unknown;
-              type?: unknown;
-              subtype?: unknown;
-            };
-            // Claude Code 2.0.76, 2.1.225, and 2.1.226 emit these terminal
-            // records; system/status with status=compacting is progress only.
-            if (
-              event.compact_result === "success" ||
-              (event.type === "system" && event.subtype === "compact_boundary")
-            ) {
-              return { ok: true };
-            }
-          } catch {
-            // Ignore non-JSON process noise; the positive acknowledgement is authoritative.
-          }
+          validator.observeLine(line);
         }
-        return {
-          ok: false,
-          reason: "Claude CLI did not confirm that native compaction ran.",
-        };
+        return validator.finish();
       },
     },
     // Anthropic routes direct anthropic-messages calls on subscription OAuth
@@ -375,7 +398,7 @@ export function buildAnthropicCliBackend(
     // backend on plan limits instead.
     subscriptionAuthDispatch: true,
     config: {
-      command: "claude",
+      command: CLAUDE_CLI_COMMAND,
       args: [...CLAUDE_CLI_DEFAULT_ARGS],
       resumeArgs: [...CLAUDE_CLI_DEFAULT_ARGS, "--resume", "{sessionId}"],
       forkArg: "--fork-session",
@@ -426,6 +449,22 @@ export function buildAnthropicCliBackend(
                 },
               }
             : undefined;
+        const effectiveContextWindow =
+          context.contextWindow ?? resolveClaudeDefaultContextWindow(context.config);
+        const configuredContextTokenBudget = resolveClaudeContextTokenBudget(context.config);
+        let effectiveContextTokenBudget = context.contextTokenBudget;
+        if (effectiveContextWindow === "200k") {
+          effectiveContextTokenBudget =
+            effectiveContextTokenBudget !== undefined
+              ? Math.min(effectiveContextTokenBudget, 200_000)
+              : 200_000;
+        }
+        if (configuredContextTokenBudget !== undefined) {
+          effectiveContextTokenBudget =
+            effectiveContextTokenBudget !== undefined
+              ? Math.min(effectiveContextTokenBudget, configuredContextTokenBudget)
+              : configuredContextTokenBudget;
+        }
         const env = {
           // Claude rebuilds the startup Git snapshot on process resume, rewriting
           // the conversation prefix after workspace edits or commits. OpenClaw
@@ -443,8 +482,8 @@ export function buildAnthropicCliBackend(
                     : "false",
               }
             : {}),
-          ...resolveClaudeCliAutoCompactEnv(context.contextTokenBudget),
-          ...(context.contextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
+          ...resolveClaudeCliAutoCompactEnv(effectiveContextTokenBudget),
+          ...(effectiveContextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
           ...resolveClaudeCliThinkingEnv(context.thinkingLevel),
           ...resolveClaudeCliTurnModelEnv(context.config, context.modelId),
           ...authInput?.env,

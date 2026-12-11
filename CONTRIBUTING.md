@@ -24,9 +24,6 @@ pnpm build
 pnpm test -- <affected test files>
 ```
 
-Internal Ro team members also run the composed Ro verification suites documented
-in [`.github/ARXI_CI.md`](.github/ARXI_CI.md) before landing.
-
 ## Security
 
 Do not open public issues or pull requests for undisclosed security

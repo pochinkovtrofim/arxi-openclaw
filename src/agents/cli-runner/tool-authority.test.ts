@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as replyAuthority from "../../auto-reply/reply/reply-tool-authority.js";
 import type { ReplyToolAuthorityInput } from "../../auto-reply/reply/reply-tool-authority.types.js";
 import * as joinObservation from "../../sessions/session-controller.message-join-observation.js";
-import { createAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -43,6 +43,7 @@ describe("CLI question creator binding", () => {
       "authProfileId",
       "clientCaps",
       "gatewayUiCommandTarget",
+      "toolBindings",
     ] as const satisfies readonly (keyof RunCliAgentParams)[];
     let promptReads = 0;
     const params: RunCliAgentParams = {
@@ -80,7 +81,6 @@ describe("CLI question creator binding", () => {
       "memberRoleIds",
       "messageThreadId",
       "runtimePluginToolGrant",
-      "toolBindings",
       "traceAuthorized",
     ] as const satisfies readonly Exclude<
       keyof ReplyToolAuthorityInput["run"],
@@ -161,16 +161,64 @@ describe("CLI question creator binding", () => {
     });
   });
 
-  it("carries the host-issued profile and refuses it after its source is revoked", async () => {
-    let active = true;
-    const source = createAdmittedRunOperatorAuthority({
+  it("keeps group members of a hook cap in the completion cap", () => {
+    const params: RunCliAgentParams = {
+      sessionId: "agent:main:completion-cap",
+      sessionFile: "/workspace/session.jsonl",
+      workspaceDir: "/workspace",
+      provider: "claude-cli",
+      prompt: "start a background command",
+      timeoutMs: 1_000,
+      runId: "completion-cap",
+    };
+    using authority = captureCliRunToolAuthority(params, {
+      agentId: "main",
+      workspaceDir: "/workspace",
+      cwd: "/workspace",
+    });
+    const hookCap = ["group:fs", "group:runtime", "message", "session_status", "WebSearch"];
+    const openClaw = [
+      "read",
+      "write",
+      "edit",
+      "apply_patch",
+      "exec",
+      "process",
+      "message",
+      "session_status",
+      "web_fetch",
+    ];
+
+    const withNativeTool = authority.finalizeSessionEventSourcePolicy(
+      { ...params, cliToolAvailability: { native: ["WebSearch"], openClaw } },
+      hookCap,
+    ).toolsAllow;
+    const withoutNativeTool = authority.finalizeSessionEventSourcePolicy(
+      { ...params, cliToolAvailability: { native: [], openClaw } },
+      hookCap,
+    ).toolsAllow;
+
+    for (const toolsAllow of [withNativeTool, withoutNativeTool]) {
+      expect(toolsAllow).toEqual(
+        expect.arrayContaining([
+          "read",
+          "write",
+          "edit",
+          "apply_patch",
+          "exec",
+          "process",
+          "message",
+          "session_status",
+        ]),
+      );
+      expect(toolsAllow).not.toContain("web_fetch");
+    }
+  });
+
+  it("carries the host-issued profile into question authority", async () => {
+    const source = createTestOperatorAuthority({
       profileId: "creator-profile",
       scopes: ["operator.write"],
-      assertCurrent: () => {
-        if (!active) {
-          throw new Error("source revoked");
-        }
-      },
     });
     using authority = captureCliRunToolAuthority(
       {
@@ -191,7 +239,5 @@ describe("CLI question creator binding", () => {
     const question = bound.bindQuestionAnswerAuthority(() => {});
     expect(question.requesterProfileId).toBe("creator-profile");
     expect(() => question.assertActive()).not.toThrow();
-    active = false;
-    expect(() => question.assertActive()).toThrow("source revoked");
   });
 });

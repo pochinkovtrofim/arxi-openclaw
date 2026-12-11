@@ -24,6 +24,7 @@ import {
 } from "./cache-ttl-checkpoint.js";
 import { extractAttemptPermissionNotice } from "./run/attempt-system-prompt.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
+import { promptDelta } from "./session-prompt-delta.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "./session-prompt-update.js";
 import {
@@ -74,12 +75,12 @@ const SYSTEM_PROMPT_ROUTE_PARTS = [
   "model",
   "api",
   "baseUrl",
-  "inHistorySystemUpdates",
+  null, // Reserved legacy runtime-policy slot in stored positional keys.
   "personalProfile",
   "harness",
   "surface",
 ] as const;
-type SystemPromptRoutePart = (typeof SYSTEM_PROMPT_ROUTE_PARTS)[number];
+type SystemPromptRoutePart = Exclude<(typeof SYSTEM_PROMPT_ROUTE_PARTS)[number], null>;
 type SystemPromptRestartReason =
   | "new"
   | "history"
@@ -91,7 +92,9 @@ export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptResta
 export function buildSystemPromptRouteKey(
   route: Partial<Record<SystemPromptRoutePart, string | boolean | undefined>>,
 ): string {
-  return JSON.stringify(SYSTEM_PROMPT_ROUTE_PARTS.map((part) => route[part]));
+  return JSON.stringify(
+    SYSTEM_PROMPT_ROUTE_PARTS.map((part) => (part === null ? false : route[part])),
+  );
 }
 
 export function parseSystemPromptRouteKey(
@@ -111,9 +114,24 @@ export function parseSystemPromptRouteKey(
   }
   const route: Partial<Record<SystemPromptRoutePart, unknown>> = {};
   SYSTEM_PROMPT_ROUTE_PARTS.forEach((part, index) => {
-    route[part] = parts[index];
+    if (part !== null) {
+      route[part] = parts[index];
+    }
   });
   return route;
+}
+
+function sameSystemPromptRoute(previous: unknown, current: string): boolean {
+  if (previous === current) {
+    return true;
+  }
+  const before = parseSystemPromptRouteKey(previous);
+  const after = before && parseSystemPromptRouteKey(current);
+  return Boolean(
+    before &&
+    after &&
+    SYSTEM_PROMPT_ROUTE_PARTS.every((part) => part === null || before[part] === after[part]),
+  );
 }
 
 function changedPromptRoutePart(previous: unknown, current: string): SystemPromptRestartReason {
@@ -121,7 +139,7 @@ function changedPromptRoutePart(previous: unknown, current: string): SystemPromp
   const after = parseSystemPromptRouteKey(current);
   const part =
     before && after
-      ? SYSTEM_PROMPT_ROUTE_PARTS.find((name) => before[name] !== after[name])
+      ? SYSTEM_PROMPT_ROUTE_PARTS.find((name) => name !== null && before[name] !== after[name])
       : undefined;
   return part ? `route:${part}` : "new";
 }
@@ -145,7 +163,14 @@ export async function prepareSessionToolUsageRanking(params: {
   catalogIds: readonly string[];
   inherited?: ToolUsageRankingSnapshot;
   now: number;
-  readRankedIds: () => Promise<readonly string[]>;
+  /**
+   * Agent-wide learned order and the first time the agent offered each catalog tool.
+   * `sightings` carries this session's own first-seen time for every catalog tool.
+   */
+  readUsage: (sightings: Readonly<Record<string, number>>) => Promise<{
+    rankedIds: readonly string[];
+    firstSeen: Readonly<Record<string, number>>;
+  }>;
 }): Promise<ToolUsageRankingSnapshot | undefined> {
   const historyId = resolvePromptHistoryId(params);
   const markerIndex = params.entries.findLastIndex(
@@ -163,7 +188,9 @@ export async function prepareSessionToolUsageRanking(params: {
   }
   const sameBoundary = previous
     ? previous.routeKey === params.routeKey && previous.historyId === historyId
-    : data?.routeKey === params.routeKey && data.historyId === historyId && !afterModelChange;
+    : sameSystemPromptRoute(data?.routeKey, params.routeKey) &&
+      data?.historyId === historyId &&
+      !afterModelChange;
   let snapshot = sameBoundary
     ? previous
       ? previous.snapshot
@@ -173,19 +200,19 @@ export async function prepareSessionToolUsageRanking(params: {
   if (!sameBoundary && params.enabled) {
     const inherited = !data && !historyId ? params.inherited : undefined;
     const allowed = new Set(params.catalogIds);
-    const orderedToolIds = (
-      inherited ? inherited.orderedToolIds : [...(await params.readRankedIds())]
-    ).filter((id) => allowed.has(id));
-    const firstSeen =
-      inherited?.newcomers ??
-      previous?.snapshot?.newcomers ??
-      params.state.persistedUsageRanking?.newcomers;
+    // Tools admitted by a catalog refresh keep their in-session sighting time.
+    const seen = previous?.snapshot?.newcomers ?? params.state.persistedUsageRanking?.newcomers;
+    const usage = inherited
+      ? { rankedIds: inherited.orderedToolIds, firstSeen: inherited.newcomers }
+      : await params.readUsage(
+          Object.fromEntries(params.catalogIds.map((id) => [id, seen?.[id] ?? params.now])),
+        );
     snapshot = {
       version: 1,
       at: inherited?.at ?? params.now,
-      orderedToolIds,
+      orderedToolIds: usage.rankedIds.filter((id) => allowed.has(id)),
       newcomers: Object.fromEntries(
-        params.catalogIds.map((id) => [id, firstSeen?.[id] ?? params.now]),
+        params.catalogIds.map((id) => [id, usage.firstSeen?.[id] ?? params.now]),
       ),
     };
   } else if (
@@ -222,7 +249,8 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   const historyId = resolvePromptHistoryId(params);
   const restored = (): ToolSurface | undefined => {
     const pin = readToolSurfaceCheckpoint(params.entries);
-    return pin?.routeKey === params.routeKey &&
+    return pin &&
+      sameSystemPromptRoute(pin.routeKey, params.routeKey) &&
       pin.historyId === historyId &&
       pin.toolPolicy === params.toolPolicy
       ? {
@@ -244,6 +272,34 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   // A restored pin rides along with later combined checkpoints.
   params.state.toolSurface = params.state.pendingToolSurface ? params.state.toolSurface : known;
   return { known, historyId };
+}
+
+/** Tool names the series' current pin sends, or undefined before the series' first request. */
+export function readSessionPinnedToolNames(
+  params: Omit<ToolSurfaceInput, "tools">,
+): ReadonlySet<string> | undefined {
+  const pinned = resolveSessionToolSurface({ ...params, tools: [] }).known?.tools;
+  return pinned && new Set(pinned.map((tool) => tool.name));
+}
+
+/**
+ * Appends an on-demand tool, first called by name in this series, after the pinned definitions,
+ * so the provider tool list changes once, at the next turn. Compaction, `/new`, `/reset` and a
+ * model change start a new pin without it.
+ */
+export function promoteSessionTool(
+  state: EmbeddedSessionPromptState,
+  tool: Pick<AnyAgentTool, "name" | "description" | "parameters">,
+): boolean {
+  const surface = state.pendingToolSurface ?? state.toolSurface;
+  if (!surface?.tools || surface.tools.some((pin) => pin.name === tool.name)) {
+    return false;
+  }
+  state.pendingToolSurface = {
+    ...surface,
+    tools: [...surface.tools, describeSessionToolDefinition(tool)],
+  };
+  return true;
 }
 
 /** Async discovery cannot rewrite an established listing before a config/tool refresh. */
@@ -274,11 +330,14 @@ export function prepareSessionPublicationToolListing(
           catalogMode: current.catalogMode,
         };
   if (listing !== previous) {
+    const { name, description, parameters } = listing;
     params.state.pendingToolSurface = {
       routeKey: params.routeKey,
       historyId,
       toolPolicy: params.toolPolicy,
-      tools: known?.tools ?? [],
+      tools: known?.tools?.map((tool) =>
+        tool.name === name ? { name, description, parameters } : tool,
+      ),
       publicationListing: listing,
     };
   }
@@ -304,46 +363,45 @@ export function prepareSessionPublicationToolListing(
   );
 }
 
-/**
- * The session pins every tool definition it has sent, so a turn that builds fewer
- * tools keeps the provider prefix: retained definitions refuse their calls. New or
- * changed definitions extend the pin once and are written with the next checkpoint.
- */
-export function prepareSessionToolSurface(params: ToolSurfaceInput): AnyAgentTool[] {
+/** The series' first request pins tools and definitions; unbuilt pinned tools refuse calls. */
+export function prepareSessionToolSurface(
+  params: ToolSurfaceInput & { admitNewTools?: boolean },
+): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
-  const pinned = new Map(known?.tools.map((tool) => [tool.name, tool]));
-  // Sibling guidance in a description follows the tools a turn built; the pin keeps
-  // the session's wording while the parameters match.
-  let changed = !known;
-  const tools = params.tools.map((tool) => {
-    const pin = pinned.get(tool.name);
-    // Computer discovery supplies live execution facts, not a new session definition.
-    if (pin && tool.name === "computer") {
-      return copyAgentToolMetadata(tool, { ...tool, ...pin });
-    }
-    if (changed && pin?.description === tool.description) {
-      return tool;
-    }
-    const sameParameters = pin && sameToolParameters(pin.parameters, tool.parameters);
-    changed ||= !sameParameters;
-    return sameParameters && pin.description !== tool.description
-      ? copyAgentToolMetadata(tool, { ...tool, description: pin.description })
-      : tool;
-  });
-  const built = new Set(tools.map((tool) => tool.name));
-  const retained = [...pinned.values()].filter((tool) => !built.has(tool.name));
-  if (changed) {
-    const current = tools.map(describeSessionToolDefinition);
+  const previous = new Map(known?.tools?.map((pin) => [pin.name, pin]));
+  // Surfaces that still filter per turn admit new tools and changed schemas, as before.
+  const admitted =
+    !known?.tools || params.admitNewTools
+      ? params.tools.filter(
+          (tool) =>
+            !previous.has(tool.name) ||
+            // Computer discovery supplies live facts, never a new session definition. A promoted
+            // on-demand tool keeps the definition its first direct call sent.
+            (tool.name !== "computer" &&
+              tool.catalogMode !== "on-demand" &&
+              !sameToolParameters(previous.get(tool.name)?.parameters, tool.parameters)),
+        )
+      : [];
+  let pinned = known?.tools;
+  if (!pinned || admitted.length > 0) {
+    const definitions = new Map([
+      ...previous,
+      ...admitted.map((tool) => [tool.name, describeSessionToolDefinition(tool)] as const),
+    ]);
+    pinned = [...definitions.values()].toSorted((a, b) => a.name.localeCompare(b.name));
     params.state.pendingToolSurface = {
       routeKey: params.routeKey,
       historyId,
       toolPolicy: params.toolPolicy,
       publicationListing: known?.publicationListing,
-      // oxlint-disable-next-line unicorn/no-array-sort -- The combined definitions array is private.
-      tools: [...current, ...retained].sort((a, b) => a.name.localeCompare(b.name)),
+      tools: pinned,
     };
   }
-  return [...tools, ...retained.map(refusePinnedTool)];
+  const built = new Map(params.tools.map((tool) => [tool.name, tool]));
+  return pinned.map((pin) => {
+    const tool = built.get(pin.name);
+    return tool ? copyAgentToolMetadata(tool, { ...tool, ...pin }) : refusePinnedTool(pin);
+  });
 }
 
 function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
@@ -353,12 +411,7 @@ function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
   );
 }
 
-/**
- * The tool definitions this session last sent to the provider, or undefined before its
- * first pin. Compaction estimates its replacement request with these: deferred catalog
- * tools stay registered but never reach the provider. Accepted edge case: a history or
- * tool policy change since the pin is counted from the next turn's pin.
- */
+/** Tools last sent to the provider (undefined before a pin), for compaction estimates. */
 export function readSessionSentTools(entries: SessionEntry[]): AnyAgentTool[] | undefined {
   return readToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
 }
@@ -367,47 +420,6 @@ export function readSessionSentTools(entries: SessionEntry[]): AnyAgentTool[] | 
 export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): void {
   state.pendingSystemPrompt = undefined;
   state.historyBoundary = undefined;
-}
-
-function promptSections(text: string): Map<string, string> {
-  const sections = new Map<string, string>();
-  for (const section of text.split(/(?=^## )/m)) {
-    const lineEnd = section.indexOf("\n");
-    const heading = section.startsWith("## ")
-      ? section.slice(0, lineEnd < 0 ? section.length : lineEnd)
-      : "";
-    sections.set(heading, (sections.get(heading) ?? "") + section);
-  }
-  return sections;
-}
-
-// Region comments and blank lines move with the cache boundary; they carry no instructions.
-const PROMPT_LAYOUT_LINE = /^<!-- \/?openclaw:attempt:(?:STABLE|DYNAMIC) -->$/gm;
-
-function promptInstructions(section: string): string {
-  return section
-    .replace(PROMPT_LAYOUT_LINE, "")
-    .replace(/\n{2,}/g, "\n")
-    .trim();
-}
-
-function promptDelta(previous: string, current: string): string[] {
-  const before = promptSections(previous);
-  const sections: string[] = [];
-  for (const [heading, section] of promptSections(current)) {
-    const previousSection = before.get(heading);
-    if (
-      previousSection === undefined ||
-      promptInstructions(previousSection) !== promptInstructions(section)
-    ) {
-      sections.push(section);
-    }
-    before.delete(heading);
-  }
-  for (const heading of before.keys()) {
-    sections.push(`${heading}\n(removed)`);
-  }
-  return sections;
 }
 
 /**
@@ -457,7 +469,7 @@ export function prepareSessionSystemPrompt(params: {
       typeof data.prefix === "string" &&
       data.hash === sha256Hex(data.prefix) &&
       typeof data.renderedPrefix === "string" &&
-      data.routeKey === params.routeKey &&
+      sameSystemPromptRoute(data.routeKey, params.routeKey) &&
       data.historyId === historyId &&
       !afterCheckpoint.some((later) => later.type === "model_change")
     ) {

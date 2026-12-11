@@ -71,7 +71,7 @@ describe("chrome.process-ownership async /proc scans", () => {
     }) as typeof fsp.readdir);
 
     const readFile = fsp.readFile.bind(fsp);
-    vi.spyOn(fsp, "readFile").mockImplementation((async (filePath, options) => {
+    vi.spyOn(fsp, "readFile").mockImplementation((async (filePath: unknown, options: unknown) => {
       const p = String(filePath);
       if (p === "/proc/net/tcp") {
         return linuxTcpTable(targetPort, targetInode);
@@ -99,7 +99,7 @@ describe("chrome.process-ownership async /proc scans", () => {
           inFlightCmdlineReads -= 1;
         }
       }
-      return await readFile(filePath, options as never);
+      return await readFile(filePath as never, options as never);
     }) as typeof fsp.readFile);
 
     const readlink = fsp.readlink.bind(fsp);

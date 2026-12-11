@@ -127,7 +127,7 @@ export type PluginHookGatewayCronService = {
   run: (
     id: string,
     mode: "force",
-    opts: { evaluateTrigger: true; commitGuard?: () => void },
+    opts: { evaluateTrigger?: true; commitGuard?: () => void },
   ) => Promise<{ ok: boolean; ran?: boolean }>;
   add: (input: PluginHookGatewayCronCreateInput) => Promise<unknown>;
   update: (id: string, patch: PluginHookGatewayCronUpdateInput) => Promise<unknown>;

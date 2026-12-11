@@ -1,4 +1,4 @@
-import { replaceCompactionReplayOwnerContent } from "@openclaw/ai/transports";
+import { isOpenAIResponsesApi, replaceCompactionReplayOwnerContent } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -309,11 +309,7 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
   allowedToolNames?: Set<string>,
   transcriptPolicy?: Pick<
     TranscriptPolicy,
-    | "validateGeminiTurns"
-    | "validateAnthropicTurns"
-    | "preserveSignatures"
-    | "dropThinkingBlocks"
-    | "appendOnlyRuntimeContext"
+    "validateGeminiTurns" | "validateAnthropicTurns" | "preserveSignatures" | "dropThinkingBlocks"
   >,
   provider?: string | null,
 ): StreamFn {
@@ -334,12 +330,9 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
       allowedToolNames,
       allowProviderOwnedThinkingReplay,
     );
-    const isOpenAIResponsesApi =
-      modelApi === "openai-responses" ||
-      modelApi === "openai-chatgpt-responses" ||
-      modelApi === "azure-openai-responses";
+    const responsesApi = isOpenAIResponsesApi(modelApi);
     const replayInputsChanged = sanitized.messages !== messages;
-    let nextMessages = isOpenAIResponsesApi
+    let nextMessages = responsesApi
       ? sanitizeToolUseResultPairingForModel(sanitized.messages, true, sanitized.pairing)
       : replayInputsChanged
         ? sanitizeToolUseResultPairing(sanitized.messages)
@@ -367,22 +360,19 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
       }
       if (transcriptPolicy?.validateAnthropicTurns) {
         nextMessages = validateAnthropicTurns(nextMessages, {
-          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(transcriptPolicy, modelApi),
+          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(modelApi),
           mergeConsecutiveUserTurns: false,
         });
       }
     }
     // Merge after prompt replacement and projection, without rewriting stored rows
     // or revalidating unchanged signed tools.
-    if (
-      transcriptPolicy?.validateAnthropicTurns &&
-      shouldMergeConsecutiveTurns(transcriptPolicy, modelApi)
-    ) {
+    if (transcriptPolicy?.validateAnthropicTurns && shouldMergeConsecutiveTurns(modelApi)) {
       nextMessages = mergeConsecutiveUserMessages(nextMessages, {
         preserveContextBoundaries: modelApi !== "bedrock-converse-stream",
       });
     }
-    if (isOpenAIResponsesApi) {
+    if (responsesApi) {
       nextMessages = normalizeOpenAIResponsesToolCallIds(nextMessages);
     }
     if (nextMessages === messages) {

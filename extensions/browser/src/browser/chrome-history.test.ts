@@ -73,7 +73,7 @@ describe("readManagedChromeHistory", () => {
       listTabs: vi.fn(async () => [{ targetId: "tab-1" }, { targetId: "closed-tab" }]),
     } as unknown as ProfileContext;
 
-    await expect(readManagedChromeLiveHistory({ profileCtx, pw })).resolves.toEqual([
+    await expect(readManagedChromeLiveHistory({ profileCtx, pw, cdpPolicy: {} })).resolves.toEqual([
       {
         title: "Second page",
         url: "https://example.org/?arxi_probe=history-live",

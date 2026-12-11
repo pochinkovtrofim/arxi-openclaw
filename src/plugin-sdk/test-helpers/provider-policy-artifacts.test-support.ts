@@ -28,11 +28,20 @@ export function useBundledProviderPolicyArtifactsForTest(pluginIds: readonly str
   };
   beforeAll(async () => {
     for (const pluginId of pluginIds) {
-      const moduleId = resolveRelativeBundledPluginPublicModuleId({
-        fromModuleUrl: import.meta.url,
-        pluginId,
-        artifactBasename: "provider-policy-api.js",
-      });
+      let moduleId: string;
+      try {
+        moduleId = resolveRelativeBundledPluginPublicModuleId({
+          fromModuleUrl: import.meta.url,
+          pluginId,
+          artifactBasename: "provider-policy-api.js",
+        });
+      } catch (error) {
+        // Pruned bundled plugins (e.g., amazon-bedrock removed in #338) are absent in this fork.
+        if (error instanceof Error && error.message === `Unknown bundled plugin id: ${pluginId}`) {
+          continue;
+        }
+        throw error;
+      }
       const artifact: object = await import(moduleId);
       artifacts.set(pluginId, artifact);
     }

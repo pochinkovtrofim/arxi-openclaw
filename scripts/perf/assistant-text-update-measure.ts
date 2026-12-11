@@ -5,6 +5,7 @@
  *   --mode verify --output .local/text-update-golden.json
  * Repeat with --mode timing or allocation; run baseline/candidate serially in ABAB order.
  * --mode counts separately counts paragraph-scanner calls and input characters.
+ * --mode retention measures retained heap before text_end; --max-retained-mib sets a limit.
  * --cadence 10 simulates 100 deltas/s against commentary's 75ms publication cadence;
  * --cadence 80 exercises each delta. --owner selects a frozen bundle of the six owners below.
  * Acceptance: identical emitted-byte hashes/counts, lower allocation or CPU per turn,
@@ -30,6 +31,7 @@ import {
   extractAssistantVisibleText as defaultExtractVisible,
 } from "../../src/agents/embedded-agent-utils.js";
 import { makeAgentAssistantMessage } from "../../src/agents/test-helpers/agent-message-fixtures.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 // This owner replay excludes diagnostic disk I/O, including operator-enabled raw logging.
 process.env.OPENCLAW_RAW_STREAM = "0";
@@ -42,9 +44,18 @@ const { values } = parseArgs({
     cadence: { type: "string", default: "10" },
     turns: { type: "string", default: "3" },
     samples: { type: "string", default: "5" },
+    workload: { type: "string" },
+    warmup: { type: "string", default: "3" },
+    "max-retained-mib": { type: "string" },
   },
 });
-assert(["verify", "timing", "allocation", "counts"].includes(values.mode));
+assert(["verify", "timing", "allocation", "counts", "retention"].includes(values.mode));
+const maxRetainedMib =
+  values["max-retained-mib"] === undefined ? undefined : Number(values["max-retained-mib"]);
+assert(maxRetainedMib === undefined || (values.mode === "retention" && maxRetainedMib > 0));
+assert(values.mode !== "retention" || typeof globalThis.gc === "function");
+const warmupCount = Number(values.warmup);
+assert(Number.isSafeInteger(warmupCount) && warmupCount >= 0);
 const cadence = Number(values.cadence);
 const turns = Number(values.turns);
 const samples = Number(values.samples);
@@ -88,6 +99,7 @@ const chunks = Array.from({ length: Math.ceil(source.length / 37) }, (_, index) 
 );
 type Workload = "responses-final" | "responses-commentary" | "generic-commentary";
 const workloads: Workload[] = ["responses-final", "responses-commentary", "generic-commentary"];
+assert(values.workload === undefined || workloads.some((workload) => workload === values.workload));
 // Captured before optimization on 52c106496b85; covers every emitted payload and terminal text.
 const goldenHashes: Record<Workload, string> = {
   "responses-final": "d65a8c48827fb30cab98265a88367ffa9c45de0cea0f1b6e66c4b5994a135a95",
@@ -100,7 +112,11 @@ const unused = (): never => {
   throw new Error("The text-update fixture does not exercise this operation");
 };
 
-function replay(workload: Workload, verify: boolean) {
+function replay(workload: Workload, verify: boolean, retention = false) {
+  if (retention) {
+    globalThis.gc?.();
+  }
+  const before = retention ? process.memoryUsage().heapUsed : 0;
   const output = verify ? createHash("sha256") : undefined;
   let emissions = 0;
   let lastText = "";
@@ -178,6 +194,12 @@ function replay(workload: Workload, verify: boolean) {
     });
     assert.equal(pending, undefined);
   }
+  if (retention) {
+    globalThis.gc?.();
+    const retainedBytes = process.memoryUsage().heapUsed - before;
+    assert.ok(ctx.state && message);
+    return { emissions, finalCharacters: lastText.length, retainedBytes };
+  }
   const pending = handleMessageUpdate(ctx, {
     type: "message_update",
     message,
@@ -206,9 +228,26 @@ Date.now = () => now;
 const reports = [];
 try {
   for (const workload of workloads) {
+    if (values.workload && values.workload !== workload) {
+      continue;
+    }
     const golden = replay(workload, true);
     if (values.mode === "verify") {
       reports.push({ workload, ...golden });
+      continue;
+    }
+    if (values.mode === "retention") {
+      for (let warmup = 0; warmup < warmupCount; warmup++) {
+        replay(workload, false);
+      }
+      const { retainedBytes } = replay(workload, false, true);
+      assert(retainedBytes !== undefined);
+      const retainedMib = Number((retainedBytes / 1024 / 1024).toFixed(2));
+      reports.push({ workload, ...golden, retainedBytes, retainedMib });
+      assert(
+        maxRetainedMib === undefined || retainedBytes <= maxRetainedMib * 1024 * 1024,
+        workload + " held " + retainedMib + " MiB in flight; limit " + maxRetainedMib + " MiB",
+      );
       continue;
     }
     if (values.mode === "counts") {
@@ -229,7 +268,7 @@ try {
       reports.push({ workload, ...golden, paragraphScans, paragraphCharacters });
       continue;
     }
-    for (let warmup = 0; warmup < 3; warmup++) {
+    for (let warmup = 0; warmup < warmupCount; warmup++) {
       replay(workload, false);
     }
     const measurements = [];
@@ -237,12 +276,7 @@ try {
       globalThis.gc?.();
       const inspector = new Session();
       if (values.mode === "allocation") {
-        inspector.connect();
-        await inspector.post("HeapProfiler.startSampling", {
-          samplingInterval: 4096,
-          includeObjectsCollectedByMajorGC: true,
-          includeObjectsCollectedByMinorGC: true,
-        });
+        await startCollectedHeapSampling(inspector, 4096);
       }
       const cpu = process.threadCpuUsage();
       const start = performance.now();

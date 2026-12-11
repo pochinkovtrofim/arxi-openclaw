@@ -111,10 +111,10 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     })
     .optional(),
   /**
-   * Keep a quiet chat's one-hour prompt cache warm for up to this long after its
-   * last request (duration string, default unit: hours). Default: off.
+   * Keep an idle session's prompt cache warm (boolean toggle for read-only prewarm checks, or
+   * duration string such as "12h" for quiet-chat hold).
    */
-  promptCacheKeepWarm: z.string().optional(),
+  promptCacheKeepWarm: z.union([z.boolean(), z.string()]).optional(),
   contextPruning: z
     .strictObject({
       /** Pruning mode for old tool results in model context. */

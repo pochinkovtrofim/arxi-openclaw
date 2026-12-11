@@ -147,12 +147,13 @@ it(
       ).resolves.toMatchObject({ status: "completed" });
       const planHeading = "# Plan Mode (Conversational)";
       expect(JSON.stringify(captures[0]?.input)).toContain(planHeading);
+      const siblingInstructions = "Native supervision proof";
       const sibling = assertCodexThreadStartResponse(
         await old.request(
           "thread/start",
           buildCodexThreadConfiguration(params, {
             appServer,
-            developerInstructions: "Native supervision proof",
+            developerInstructions: siblingInstructions,
             preserveNativeCollaboration: true,
           }),
         ),
@@ -248,9 +249,12 @@ it(
         // Codex 0.173+ renders no Default-mode text on a thread that has never been in
         // Plan, so Plan is the mode whose native rendering is visible on every version.
         const siblingInput = JSON.stringify(captures[2]?.input);
+        expect(siblingInput).toContain(siblingInstructions);
         expect(siblingInput).toContain(planHeading);
         expect(siblingInput).not.toContain(managedPolicy);
         expect(siblingInput).not.toContain(handoff);
+        // Codex 0.174.0 emits bundled Default instructions on the return from Plan.
+        expect(siblingInput).not.toContain("# Collaboration Mode: Default");
       } finally {
         stop.abort();
         await Promise.allSettled([fenced]);

@@ -39,6 +39,7 @@ export type CliLoopbackBundleMcp = {
  */
 export async function prepareCliLoopbackBundleMcp(params: {
   run: RunCliAgentParams;
+  storeAdmission?: object;
   config: OpenClawConfig;
   workspaceDir: string;
   agentId: string;
@@ -102,6 +103,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
   try {
     const acquisition = await acquireSessionMcpRuntime({
       ...mcpConfig,
+      storeAdmission: params.storeAdmission,
       sessionId: run.sessionId,
       sessionKey: run.sessionKey,
       agentId: params.agentId,
@@ -124,6 +126,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
       // (completion, automation, child run) binds the servers that accept agent
       // and session identity as a background caller; the others refuse calls.
       requesterScoped = await materializeRequesterScopedMcpToolsForHarnessRunCore({
+        storeAdmission: params.storeAdmission,
         workspaceDir: params.workspaceDir,
         cfg: params.config,
         toolOverrides: run.toolOverrides,

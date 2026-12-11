@@ -10,6 +10,7 @@ import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import type { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { stubBrowserExecutableAndPrefs } from "./chrome.internal.test-support.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
 const runExecMock = vi.hoisted(() => vi.fn());
@@ -54,6 +55,7 @@ vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => ({
 vi.mock("openclaw/plugin-sdk/path-existence-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/path-existence-runtime")>()),
   executableFileExistsSync: (filePath: string) => fs.existsSync(filePath),
+  canAccess: async (filePath: string) => fs.existsSync(filePath),
 }));
 
 vi.mock("openclaw/plugin-sdk/temp-path", async (importOriginal) => ({
@@ -120,22 +122,6 @@ function makeFailedSpawnProc(error: NodeJS.ErrnoException): FakeProc {
   const proc = makeFakeProc({ pid: undefined });
   queueMicrotask(() => proc.emit("error", error));
   return proc;
-}
-
-function stubBrowserExecutableAndPrefs(
-  preferences: "present" | "missing",
-  executablePath?: string,
-) {
-  vi.spyOn(fs, "existsSync").mockImplementation((p) => {
-    const value = String(p);
-    const isExecutable = executablePath
-      ? value === executablePath
-      : value.includes("Google Chrome") ||
-        value.includes("google-chrome") ||
-        value.includes("/usr/bin/chromium");
-    const isPreferences = value.endsWith("Local State") || value.endsWith("Preferences");
-    return isExecutable || (preferences === "present" && isPreferences);
-  });
 }
 
 function requireSpawnCall(index = 0): unknown[] {
@@ -228,7 +214,7 @@ function mockLinuxManagedChromeOwnership(params: {
   );
 
   const readFile = fsp.readFile.bind(fsp);
-  vi.spyOn(fsp, "readFile").mockImplementation((async (filePath, options) => {
+  vi.spyOn(fsp, "readFile").mockImplementation((async (filePath: unknown, options: unknown) => {
     const s = String(filePath);
     if (s === `/proc/${params.pid}/cmdline`) {
       return Buffer.from(`${argv.join("\0")}\0`);
@@ -239,7 +225,7 @@ function mockLinuxManagedChromeOwnership(params: {
     if (s === "/proc/net/tcp6") {
       return "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
     }
-    return await readFile(filePath, options as never);
+    return await readFile(filePath as never, options as never);
   }) as typeof fsp.readFile);
 
   const readdir = fsp.readdir.bind(fsp);
@@ -1031,8 +1017,8 @@ describe("chrome.ts internal", () => {
         stubBrowserExecutableAndPrefs("present");
         const profile = makeProfile(51117, { driver: "openclaw" as const });
         const lockPath = path.join(resolveOpenClawUserDataDir(profile.name), "SingletonLock");
-        const readlink = fs.readlinkSync.bind(fs);
-        vi.spyOn(fs, "readlinkSync").mockImplementation((candidate, options) => {
+        const readlink = fsp.readlink.bind(fsp);
+        vi.spyOn(fsp, "readlink").mockImplementation(async (candidate, options) => {
           if (String(candidate) !== lockPath) {
             return readlink(candidate, options);
           }
@@ -1292,9 +1278,11 @@ describe("chrome.ts internal", () => {
       const procDir = path.join(tmpDir, "proc");
       await fsp.mkdir(procDir);
       const readdir = fsp.readdir.bind(fsp);
-      vi.spyOn(fsp, "readdir").mockImplementation((candidate, options) =>
-        readdir(String(candidate) === "/proc" ? procDir : candidate, options as never),
-      );
+      vi.spyOn(fsp, "readdir").mockImplementation(((candidate: unknown, options: unknown) =>
+        readdir(
+          String(candidate) === "/proc" ? procDir : (candidate as never),
+          options as never,
+        )) as typeof fsp.readdir);
       const { error, proc, stderrHint } = await captureFailedLaunchStderr({
         port: 55558,
         executablePath,
@@ -1557,4 +1545,3 @@ describe("chrome.ts internal", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

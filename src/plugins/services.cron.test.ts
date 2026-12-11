@@ -235,7 +235,7 @@ it("preserves native trigger and scheduler state across an in-flight evaluation"
   const { context } = await startService(() => cron);
   const service = expectDefined(context.getCron?.(), "plugin cron service");
 
-  const run = cron.run(job.id, "force", { evaluateTrigger: true });
+  const run = cron.run(job.id, "force");
   try {
     await evaluationEntered.promise;
     const beforeMutation = structuredClone(expectDefined(cron.getJob(job.id), "running job").state);

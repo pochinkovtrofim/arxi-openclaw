@@ -2,6 +2,7 @@
  * Resolves provider/model prompt-cache retention behavior.
  */
 import {
+  isOpenAIResponsesApi,
   resolveOpenAIPromptCacheKeySupport,
   type AnthropicCacheKeepWarm,
 } from "@openclaw/ai/transports";
@@ -24,13 +25,14 @@ export function resolveExplicitCachedContent(extraParams: Record<string, unknown
 
 /** Keep-warm for a chat turn on a one-hour Anthropic cache, when configured. */
 export function resolveCacheKeepWarm(params: {
-  keepWarmFor?: string;
+  keepWarmFor?: boolean | string;
   trigger?: string;
   modelApi?: string;
   retention?: CacheRetention;
   key: string;
 }): AnthropicCacheKeepWarm | undefined {
   if (
+    typeof params.keepWarmFor !== "string" ||
     !params.keepWarmFor ||
     params.trigger !== "user" ||
     params.modelApi !== "anthropic-messages" ||
@@ -141,9 +143,7 @@ export function resolveCacheRetention(
     hasExplicitCacheConfig,
   });
   const openAIEligible =
-    (modelApi === "openai-responses" ||
-      modelApi === "openai-chatgpt-responses" ||
-      modelApi === "openai-completions") &&
+    (isOpenAIResponsesApi(modelApi) || modelApi === "openai-completions") &&
     resolveOpenAIPromptCacheKeySupport({ provider, api: modelApi, baseUrl, compat });
   const googleEligible = isGooglePromptCacheEligible({ modelApi, modelId });
   // Marker-based caches accept retention without accepting OpenAI cache-key fields.

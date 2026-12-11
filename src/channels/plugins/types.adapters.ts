@@ -562,6 +562,7 @@ export type ChannelApprovalCapability = ChannelApprovalAdapter & {
     senderId?: string | null;
     action: "approve";
     approvalKind: ChannelApprovalKind;
+    conversationId?: string;
     request?: ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
   }) => {
     authorized: boolean;

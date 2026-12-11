@@ -12,7 +12,10 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
-import { resolveCronRunInferenceBinding } from "../../cron/inference-binding.js";
+import {
+  followsSessionInferenceAccount,
+  resolveCronRunInferenceBinding,
+} from "../../cron/inference-binding.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -101,13 +104,14 @@ export function buildRunEntrySelection(
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
     cyberAccessProgram: run.cyberAccessProgram,
-    userLockedAuthProfileId: run.scheduledAutomation
-      ? scheduledBinding?.source === "user"
-        ? scheduledBinding.profileId
-        : undefined
-      : run.authProfileIdSource === "user"
-        ? run.authProfileId
-        : undefined,
+    userLockedAuthProfileId:
+      run.scheduledAutomation && !followsSessionInferenceAccount(run.scheduledAutomation.job)
+        ? scheduledBinding?.source === "user"
+          ? scheduledBinding.profileId
+          : undefined
+        : run.authProfileIdSource === "user"
+          ? run.authProfileId
+          : undefined,
   };
 }
 
@@ -220,6 +224,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     inputProvenance: run.inputProvenance,
     senderIsOwner: run.senderIsOwner,
     gitContributorProfileId: run.gitContributorProfileId,
+    mcpRequesterProfileId: run.mcpRequesterProfileId,
     conversationToolPolicy: run.conversationToolPolicy,
     requesterOrigin: run.requesterOrigin,
     operatorProfileId: run.operatorProfileId,

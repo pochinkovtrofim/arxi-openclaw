@@ -80,8 +80,9 @@ export function applyCacheKeepWarm(
   attempt: EmbeddedRunAttemptParams,
   retention: ReturnType<typeof applyRunPromptCacheRetention>,
 ): void {
+  const configuredKeepWarm = attempt.config?.agents?.defaults?.promptCacheKeepWarm;
   const cacheKeepWarm = resolveCacheKeepWarm({
-    keepWarmFor: attempt.config?.agents?.defaults?.promptCacheKeepWarm,
+    keepWarmFor: typeof configuredKeepWarm === "string" ? configuredKeepWarm : undefined,
     trigger: attempt.trigger,
     modelApi: attempt.model.api,
     retention,

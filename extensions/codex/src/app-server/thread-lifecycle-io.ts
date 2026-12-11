@@ -11,9 +11,12 @@ import {
   resolveCodexAppServerLocalHomeDir,
   usesManagedCodexThreadUnloading,
 } from "./auth-start-options.js";
-import { recordCodexThreadForkSettings } from "./client-fork-settings.js";
+import { recordThreadSettings } from "./client-fork-settings.js";
 import { hasCodexAppServerSiblingThreadWork } from "./client-runtime.js";
-import { createCodexEphemeralThreadPolicy } from "./client-thread-owner.js";
+import {
+  createCodexEphemeralThreadPolicy,
+  createCodexPersistentThreadPolicy,
+} from "./client-thread-owner.js";
 import { CodexAppServerRpcError, isCodexAppServerOverloadError } from "./client.js";
 import { seedCodexHistory } from "./context-engine-history.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
@@ -81,7 +84,8 @@ export type CodexResumeThreadContext = CodexThreadRequestContext & {
   ) => Promise<CodexPluginThreadConfig | undefined>;
   prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult;
   prepareResume: () => Promise<CodexThreadResumePreparation>;
-  releaseRetainedThread: (assertCurrent: () => void) => Promise<void>;
+  /** Returns whether release acknowledged this physical connection’s subscription. */
+  releaseRetainedThread: (assertCurrent: () => void) => Promise<boolean>;
 };
 
 export type CodexStartThreadContext = CodexThreadRequestContext & {
@@ -127,8 +131,9 @@ export async function resumeExistingCodexThread(
         : resumeBinding;
     const assertHandoffCurrent = configuration.assertConfigured;
     disposeConfiguration = configuration.dispose;
-    await context.releaseRetainedThread(configuration.assertCurrent);
+    const releasedOnClient = await context.releaseRetainedThread(configuration.assertCurrent);
     configuration.assertCurrent();
+    await configuration.releaseFailedRemoteRuntime(releasedOnClient);
     const clientBoundThread =
       ringZeroClientInstanceId !== undefined ||
       resumeBinding.ringZeroClientInstanceId !== undefined ||
@@ -255,7 +260,7 @@ export async function resumeExistingCodexThread(
       }),
     );
     acceptedConfiguration = configuration;
-    recordCodexThreadForkSettings(params.client, resumeBinding.threadId, resumeParams);
+    recordThreadSettings(params.client, resumeBinding.threadId, resumeParams, params.nativeConfig);
     assertCodexThreadAcceptsDirectInput(response.thread);
     configuration.assertConfigured();
     if (requestModelProvider && response.modelProvider !== requestModelProvider) {
@@ -377,6 +382,7 @@ export async function resumeExistingCodexThread(
         },
         params,
       ),
+      liveThreadEphemeralPolicy: createCodexPersistentThreadPolicy(params.refreshableInstructions),
       preparedOpenClawBaseInstructions: context.resolveOpenClawBaseInstructions(promptBinding),
       lifecycle: {
         action: "resumed",
@@ -552,7 +558,7 @@ export async function startFreshCodexThread(
     }
   });
   const response = assertCodexThreadStartResponse(threadStartResponse);
-  recordCodexThreadForkSettings(params.client, response.thread.id, startParams);
+  recordThreadSettings(params.client, response.thread.id, startParams, params.nativeConfig);
   const provisionalAppIds = pluginThreadConfig?.provisionalAppIds;
   const rejectUncommittedThread = async (cause: unknown): Promise<never> => {
     const cleanupConfirmed = await discardUnattestedCodexPluginThread({
@@ -719,7 +725,7 @@ export async function startFreshCodexThread(
           },
           context.effectiveConfig.config,
         )
-      : undefined,
+      : createCodexPersistentThreadPolicy(params.refreshableInstructions),
     // Transient starts do not own the persisted binding, so their native
     // subscriptions must be released instead of entering the warm cache.
     ...(!preserveExistingBinding

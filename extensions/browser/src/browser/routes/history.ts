@@ -1,3 +1,4 @@
+import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 /** Browser-history route for an OpenClaw-managed Chromium profile. */
 import {
   mergeManagedChromeHistory,
@@ -53,7 +54,11 @@ export function registerBrowserHistoryRoutes(app: BrowserRouteRegistrar, ctx: Br
       try {
         const pw = await getPwAiModule();
         if (pw) {
-          live = await readManagedChromeLiveHistory({ profileCtx, pw });
+          live = await readManagedChromeLiveHistory({
+            profileCtx,
+            pw,
+            cdpPolicy: resolveCdpControlPolicy(profileCtx.profile, ctx.state().resolved.ssrfPolicy),
+          });
         }
       } catch {}
       if (!persisted && !live) {
