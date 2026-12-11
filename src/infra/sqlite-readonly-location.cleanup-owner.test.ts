@@ -3,10 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requireNodeSqlite } from "./node-sqlite.js";
-import {
-  hasSqliteDatabaseSchemaAdmissionForPath,
-  retainSqliteDatabaseAdmissionLocation,
-} from "./sqlite-database-admission.js";
+import { retainSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { startSqliteReadOnlyLocationAsync } from "./sqlite-snapshot-source.js";
 
 let root: string;
@@ -51,8 +48,8 @@ it.runIf(process.platform === "linux")(
           }
         });
       // A shared-state read admits the copy and its reader token from the host thread.
-      hasSqliteDatabaseSchemaAdmissionForPath(snapshot.location);
-      retainSqliteDatabaseAdmissionLocation(path.join(cleanupRoot, "owner.sqlite"));
+      retainSqliteDatabaseAdmissionForPath(snapshot.location)?.release();
+      retainSqliteDatabaseAdmissionForPath(path.join(cleanupRoot, "owner.sqlite"))?.release();
       expect(pinned()).toHaveLength(2);
 
       expect(await snapshot.cleanupAsync()).toBe(true);

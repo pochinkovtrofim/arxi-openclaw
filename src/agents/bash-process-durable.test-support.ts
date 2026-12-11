@@ -9,7 +9,7 @@ import { isMainThread } from "node:worker_threads";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { readExecRequestOwners } from "../infra/exec-request-context.js";
-import { peekSystemEventEntries } from "../infra/system-events.js";
+import { enqueueSystemEvent, peekSystemEventEntries } from "../infra/system-events.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -43,6 +43,7 @@ import {
   getActiveBackgroundExecSessionCount,
   createProcessSession,
   markBackgrounded,
+  processSessionInstanceId,
   type ProcessSession,
   setExitWakeRecorder,
   waitForExecSession,
@@ -52,6 +53,7 @@ import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
 after(shutdownProcessSupervisor);
@@ -131,9 +133,6 @@ async function scenario(
       },
       async () => {
         const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-        if (!ordinaryExec) {
-          Object.defineProperty(process, "platform", { value: "linux" });
-        }
         const proxy: SecretEgressProxyHandle = {
           caCertPath: "unused",
           proxyOrigin: "http://127.0.0.1:19090",
@@ -152,6 +151,10 @@ async function scenario(
           const broker = createSpawnBrokerHost();
           try {
             await broker.ready();
+            if (!ordinaryExec) {
+              // Host setup loads fs-safe's native binding. Only the systemd scenario needs Linux.
+              Object.defineProperty(process, "platform", { value: "linux" });
+            }
             await runWithSpawnBroker(broker, () => run(state, managerFile));
             if (ordinaryExec) {
               return;
@@ -293,6 +296,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       tool.execute("running", { action: "poll", sessionId: id }),
     );
     assert.doesNotMatch(JSON.stringify(running.content), /completion wake is unavailable/);
+    await fs.appendFile(record.logPath, "x".repeat(adopted.maxOutputChars));
     await tool.execute("kill", { action: "kill", sessionId: id });
     await waitForExecSession(adopted);
     const poll = await runWithSpawnBroker(undefined, () =>
@@ -302,6 +306,21 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       status: "completed",
       exitReason: "manual-cancel",
     });
+    assert.ok(
+      poll.content.some((item) => item.type === "text" && item.text.includes(record.logPath)),
+    );
+    const owner = { agentId: "main", sessionKey };
+    assert.equal(
+      await resolveOwnSpillFile(owner, record.logPath),
+      await fs.realpath(record.logPath),
+    );
+    assert.equal(
+      await resolveOwnSpillFile(
+        { ...owner, sessionKey: "agent:main:other-session" },
+        record.logPath,
+      ),
+      undefined,
+    );
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")), null);
     assert.partialDeepStrictEqual((await store.list())[0], {
       cancellationRequested: true,
@@ -501,11 +520,22 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         await initializeDurableProcesses({
           crashWindows: { main: [{ startedAt: crashed.startedAt, endedAt: stopped.startedAt }] },
         });
+        // Display prefixes can collide; unrelated notices must not identify this process.
+        assert.ok(
+          enqueueSystemEvent(`Unrelated completion (${crashed.id.slice(0, 8)})`, {
+            sessionKey,
+            contextKey: "exec:unrelated-process",
+          }),
+        );
         const notice = async (session: ProcessSession) => {
-          const matching = () =>
-            peekSystemEventEntries(sessionKey).filter((event) =>
-              event.text.includes(session.id.slice(0, 8)),
+          // The notice is keyed by the adopted process instance (its owed result id).
+          const matching = () => {
+            const adopted = getFinishedSession(session.id) ?? getSession(session.id);
+            const contextKey = adopted && `exec:${processSessionInstanceId(adopted)}`;
+            return peekSystemEventEntries(sessionKey).filter(
+              (event) => contextKey !== undefined && event.contextKey === contextKey,
             );
+          };
           // Reporting runs after startup without holding durable adoption.
           for (let turn = 0; turn < 500 && matching().length === 0; turn++) {
             await delay(10);

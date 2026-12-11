@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { runBtwSideQuestion } from "../../agents/btw.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
@@ -18,6 +19,7 @@ import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
 import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
+import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 const BTW_USAGE = "Usage: /btw [side question]";
 
@@ -42,6 +44,10 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
 
     const rejectQuestion = (text: string) =>
       commandReply({ text, btw: { question }, isError: true });
+    const model = params.model;
+    if (!model) {
+      return rejectQuestion(NO_MODEL_CONFIGURED_MESSAGE);
+    }
 
     if (
       toolPolicyRestrictsTools(
@@ -109,16 +115,19 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
           agentId: sessionAgentId,
           agentDir,
           provider: params.provider,
-          model: params.model,
+          model,
           question,
           images,
           sessionEntry: targetSessionEntry,
           sessionStore: params.sessionStore,
           sessionKey: params.sessionKey,
           allowGatewaySubagentBinding: true,
-          ...(params.ctx.RuntimePolicySessionKey
-            ? { sandboxSessionKey: params.ctx.RuntimePolicySessionKey }
-            : {}),
+          sandboxSessionKey: resolveRuntimePolicySessionKey({
+            agentId: sessionAgentId,
+            cfg: params.cfg,
+            ctx: params.ctx,
+            sessionKey: params.sessionKey,
+          }),
           storePath: params.storePath,
           // BTW is intentionally a quick side question, so do not inherit slower
           // session-level think/reasoning settings from the main run.

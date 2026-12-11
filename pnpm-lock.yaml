@@ -163,13 +163,14 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  '@microsoft/teams.apps@2.1.1>@azure/msal-node': 7.1.2
   '@lancedb/lancedb>@huggingface/transformers': '-'
   baileys>sharp: '-'
   baileys>audio-decode: 3.12.0
   chevrotain>lodash-es: 4.18.1
   '@chevrotain/cst-dts-gen>lodash-es': 4.18.1
   '@chevrotain/gast>lodash-es': 4.18.1
-  '@agentclientprotocol/codex-acp@2.3.0>@openai/codex': 0.174.0
+  '@agentclientprotocol/codex-acp@2.3.0>@openai/codex': 0.175.0
   '@codemirror/commands@6.11.1>@codemirror/view': 6.43.15
   '@codemirror/view@6.43.15>@codemirror/state': 6.7.6
   '@anthropic-ai/sdk': 0.137.0
@@ -193,13 +194,15 @@ overrides:
   file-type: 22.3.0
   form-data: 4.0.6
   ip-address: 10.7.5
+  mailauth@7.3.1>nodemailer: 10.1.4
+  mailauth@7.3.1>undici: 8.14.1
   minimatch: 10.2.6
   path-to-regexp: 8.4.2
   proxy-addr: 2.0.8
   qs: 6.17.1
   node-domexception: npm:@nolyfill/domexception@1.0.28
   typebox: 1.4.3
-  tar: 7.5.22
+  tar: 8.0.5
   tough-cookie: 6.0.2
   tsdown>rolldown-plugin-dts: 0.28.8
   web-component-analyzer@2.0.0>typescript: 6.0.3
@@ -218,8 +221,8 @@ patchedDependencies:
   minizlib@3.1.0: 9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c
   playwright-core@1.64.1: eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
-  tar@7.5.22: fd38a2350a01d3eec80c7c393b88647baea164251683cffc481cb3aa5df2a75c
-  vitest@5.0.5: a2a78abe9470cc2ceb0d4eeb81acfc62d6180e9990bc866a7771ba60b1320ea6
+  tinyglobby@0.2.17: 80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7
+  vitest@5.0.5: 1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609
 
 importers:
 
@@ -283,14 +286,14 @@ importers:
         specifier: workspace:*
         version: link:packages/ai
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.28.2
+        version: 0.28.2
       '@openclaw/proc-safe':
-        specifier: 0.4.2
-        version: 0.4.2
+        specifier: 0.6.0
+        version: 0.6.0
       '@openclaw/proxyline':
         specifier: 0.4.1
-        version: 0.4.1(undici@8.12.3)
+        version: 0.4.1(undici@8.14.1)
       '@opentelemetry/semantic-conventions':
         specifier: 1.44.0
         version: 1.44.0
@@ -330,9 +333,6 @@ importers:
       dotenv:
         specifier: 18.0.9
         version: 18.0.9
-      entities:
-        specifier: 9.0.0
-        version: 9.0.0
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -392,7 +392,7 @@ importers:
         version: 12.2.1
       openai:
         specifier: 7.47.0
-        version: 7.47.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.12.3)(ws@8.22.0)(zod@4.6.7)
+        version: 7.47.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.1)(ws@8.22.0)(zod@4.6.7)
       p-limit:
         specifier: 7.3.3
         version: 7.3.3
@@ -414,18 +414,12 @@ importers:
       proxy-from-env:
         specifier: 2.1.0
         version: 2.1.0
-      qrcode:
-        specifier: 1.5.4
-        version: 1.5.4
       rastermill:
         specifier: 0.4.1
         version: 0.4.1
       semver:
         specifier: 7.8.5
         version: 7.8.5
-      tar:
-        specifier: 7.5.22
-        version: 7.5.22(patch_hash=fd38a2350a01d3eec80c7c393b88647baea164251683cffc481cb3aa5df2a75c)
       tslog:
         specifier: 5.4.0
         version: 5.4.0
@@ -433,8 +427,8 @@ importers:
         specifier: 1.4.3
         version: 1.4.3
       undici:
-        specifier: 8.12.3
-        version: 8.12.3
+        specifier: 8.14.1
+        version: 8.14.1
       web-push:
         specifier: 3.6.7
         version: 3.6.7(supports-color@10.2.2)
@@ -469,6 +463,9 @@ importers:
       '@openclaw/crabline':
         specifier: 0.2.0
         version: 0.2.0(patch_hash=87093d75728e71110a39bd4729df86642a7974ebbbd2155fec2e074ce9a90f3d)
+      '@openclaw/fs-safe-captured-0.27.1':
+        specifier: npm:@openclaw/fs-safe@0.27.1
+        version: '@openclaw/fs-safe@0.27.1'
       '@openclaw/session-url-contract':
         specifier: workspace:*
         version: link:packages/session-url-contract
@@ -535,6 +532,9 @@ importers:
       baileys:
         specifier: 7.0.0-rc14
         version: 7.0.0-rc14(audio-decode@3.12.0)(supports-color@10.2.2)
+      entities:
+        specifier: 9.0.0
+        version: 9.0.0
       highlight.js:
         specifier: 11.12.0
         version: 11.12.0
@@ -583,6 +583,9 @@ importers:
       postcss-selector-parser:
         specifier: 7.1.7
         version: 7.1.7
+      qrcode:
+        specifier: 1.5.4
+        version: 1.5.4
       shiki:
         specifier: 4.5.0
         version: 4.5.0
@@ -601,9 +604,12 @@ importers:
       stylelint-config-recommended:
         specifier: 18.0.0
         version: 18.0.0(stylelint@17.16.0(supports-color@10.2.2)(typescript@7.1.0-dev.20261028.1))
+      tar:
+        specifier: 8.0.5
+        version: 8.0.5
       tinyglobby:
         specifier: 0.2.17
-        version: 0.2.17
+        version: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
       tree-sitter-bash:
         specifier: 0.25.1
         version: 0.25.1
@@ -627,7 +633,7 @@ importers:
         version: 8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
       vitest:
         specifier: 5.0.5
-        version: 5.0.5(patch_hash=a2a78abe9470cc2ceb0d4eeb81acfc62d6180e9990bc866a7771ba60b1320ea6)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     optionalDependencies:
       sqlite-vec:
         specifier: 0.1.9
@@ -682,17 +688,17 @@ importers:
         specifier: 21.0.3
         version: 21.0.3
       undici:
-        specifier: 8.12.3
-        version: 8.12.3
+        specifier: 8.14.1
+        version: 8.14.1
 
   extensions/codex:
     dependencies:
       '@openai/codex':
-        specifier: 0.174.0
-        version: 0.174.0
+        specifier: 0.175.0
+        version: 0.175.0
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.28.2
+        version: 0.28.2
       acorn:
         specifier: 8.19.0
         version: 8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a)
@@ -787,8 +793,8 @@ importers:
   extensions/llama-cpp:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.28.2
+        version: 0.28.2
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -797,8 +803,8 @@ importers:
   extensions/memory-core:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.27.1
-        version: 0.27.1
+        specifier: 0.28.2
+        version: 0.28.2
       json5:
         specifier: 2.2.3
         version: 2.2.3
@@ -884,8 +890,8 @@ importers:
         specifier: 1.4.3
         version: 1.4.3
       undici:
-        specifier: 8.12.3
-        version: 8.12.3
+        specifier: 8.14.1
+        version: 8.14.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -943,7 +949,7 @@ importers:
         version: 1.44.0
       openai:
         specifier: 7.47.0
-        version: 7.47.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.12.3)(ws@8.22.0)(zod@4.6.7)
+        version: 7.47.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.1)(ws@8.22.0)(zod@4.6.7)
       partial-json:
         specifier: 0.1.7
         version: 0.1.7
@@ -1874,10 +1880,6 @@ packages:
     peerDependencies:
       hono: ^4 || ^5.0.0-0
 
-  '@isaacs/fs-minipass@4.0.1':
-    resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
-    engines: {node: '>=18.0.0'}
-
   '@jridgewell/gen-mapping@0.4.0-beta.0':
     resolution: {integrity: sha512-JdGNkbE4GlNPYQhM0L95fBQr7ctLZJ276QXQLTad4t1oSdnnCI3fDq9DW3BqYAWv8Wc3+HS+4Gsii1oPMCfz1w==}
 
@@ -2067,43 +2069,43 @@ packages:
     resolution: {integrity: sha512-3zcN5Q3yEmeyxXBzqB6fXPQFzYa2ROsGFSr69W0ArXIAGJqxl/aFECOVPD2kbkYPm0U/EHxFKgclK3UA9WQg5A==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  '@openai/codex@0.174.0':
-    resolution: {integrity: sha512-lPOTUPn9688OtXstkfYbllzTrvOjdQQO5n6Z9k6+H6R4G8Yn6ZIJULBlDoDCEmZkQkRhJB0eohT2i7PjjYjxTQ==}
+  '@openai/codex@0.175.0':
+    resolution: {integrity: sha512-sKjmKQxqx9+m5pQGuh1jfEQpr9J2e5mDd12tIeppLpQmNMVOeNBaX/fjUxzMEw5IXtIBod/HMCQxezB2nNn7pw==}
     engines: {node: '>=16'}
     hasBin: true
 
-  '@openai/codex@0.174.0-darwin-arm64':
-    resolution: {integrity: sha512-ie0JZzv1LN9jfbD8qNHYFSFNKdcaupfzHyxlXEyIpmyImAOq3Hf5Gj0FvQybgPIj7whAbypDM7Ym8ykf2AVANA==}
+  '@openai/codex@0.175.0-darwin-arm64':
+    resolution: {integrity: sha512-+v4q0Nr+JAyyqrJGOcQGmJ64Tqcg7FK7bw2XnMNQQ6AGRxwaMUuXi4p9HUjfuC9C31ddnGrfVuiYftQq/QEQ1g==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [darwin]
 
-  '@openai/codex@0.174.0-darwin-x64':
-    resolution: {integrity: sha512-1LyS4j3cZMJ3Hcad2z9nYWw+c/NXBQTlTfbKJJEXtK4scp3ukqBmo8Zy34GGNgm6k83HF9LYBmSxgt+nom6O5g==}
+  '@openai/codex@0.175.0-darwin-x64':
+    resolution: {integrity: sha512-u/qlP419Xjey2dNCBKqazvlRJAf9UTwnlollNYd8WQVWNg4FQ7wod5wguPGzFGiuxlCRCa2g4mIg0l8c427AQw==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [darwin]
 
-  '@openai/codex@0.174.0-linux-arm64':
-    resolution: {integrity: sha512-CtIXduWiXm0+Nx1W2KAb0dtgs7WFm5acm8Je/eVqLbVqLIqmRCGZh9kMlGo66Uq+55SudhPpwjSTIeFBe/cmzw==}
+  '@openai/codex@0.175.0-linux-arm64':
+    resolution: {integrity: sha512-R92W06UmBMX8NaLnTFkytxO9jSvZYdNdTSqR1PGHwnuXa8Zb4slupDtOsw6RHWv9rMjHu8PUITqETi7fT2coAQ==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [linux]
 
-  '@openai/codex@0.174.0-linux-x64':
-    resolution: {integrity: sha512-QLkH+KleMFfkEZpVojdhbJkjSKpVi01CHu43KM8aeQ/prbp+6q1184cs061kFRdpSVI94xnKG85+iVfXAj0L8Q==}
+  '@openai/codex@0.175.0-linux-x64':
+    resolution: {integrity: sha512-Kl0Q6Kb+1/bNJn9p7N08e4bnW0S3vHQVzzJkVOMgamm8CNLs7EqjSb2sNu39LZmR3OibyLWJTakj21trlj99sg==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [linux]
 
-  '@openai/codex@0.174.0-win32-arm64':
-    resolution: {integrity: sha512-m5z48pFiVAJVyi2ThBVr8r//uzGWCpa2zEFkFQH16Cw3dYhNySjQddfaVpp/3Qfslrc1o+52eSiN/eLppsVjEw==}
+  '@openai/codex@0.175.0-win32-arm64':
+    resolution: {integrity: sha512-W7DPRnh7X9w35jKTv3Rn5cZP3bR3jR0ddGpxA4lbCTL7ctRsXJya+NBBnCJwBkBEVNuta1Pzh2FbcRgoh1gJFA==}
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [win32]
 
-  '@openai/codex@0.174.0-win32-x64':
-    resolution: {integrity: sha512-mtEih+wFTZwiWqY+zpuf7PIknEDUUAob5s3Cr5uRu4YeNYUZr9kJrNEZGLmYLs23gUj4Xu4kja1MpKiEr7DlEQ==}
+  '@openai/codex@0.175.0-win32-x64':
+    resolution: {integrity: sha512-m5YCGmkfS6hGCmeuibojoIjSPfpklLeiCsp3JVXtq4+dshlMAc1cX+jJ1SNVet5hSCNvO1/GantvXjbJazZJPQ==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
@@ -2125,6 +2127,12 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
+  '@openclaw/fs-safe-darwin-arm64@0.28.2':
+    resolution: {integrity: sha512-cixGTQu9nZkX1AdnII4MZzoywINyH7/BG9Pix0AJoE22U7lak3VVEeGKrJ7G9/8Os3SYSvtzk6eipVqNcX087Q==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [darwin]
+
   '@openclaw/fs-safe-darwin-x64@0.26.15':
     resolution: {integrity: sha512-O6ZsGg/c7t1zZNSPoSbqRBKVXOGTLSQuM3vhn2ERSBR3qCXKC8VMfPKvtKbFf72TamIiAHa0mCx6gpEmEijaQg==}
     engines: {node: '>=22'}
@@ -2133,6 +2141,12 @@ packages:
 
   '@openclaw/fs-safe-darwin-x64@0.27.1':
     resolution: {integrity: sha512-2CfUUGJc4dwaTuvo4xiKq5zbF9p6p6Cp+zS+M0hTg2E8RLPH/i2+CtF1MOeeMY6q/7FlpS4AOBcf4NNQmLCZFA==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@openclaw/fs-safe-darwin-x64@0.28.2':
+    resolution: {integrity: sha512-+eGmrPB0xysts7HrPDi62Fu6gi69uNLNhJLYOXl/iJQxE2U9ubZWixSaY5bjlXjVSTGQii3qUU7+iDaKPIARVw==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [darwin]
@@ -2149,6 +2163,12 @@ packages:
     cpu: [arm64]
     os: [freebsd]
 
+  '@openclaw/fs-safe-freebsd-arm64@0.28.2':
+    resolution: {integrity: sha512-Vts3VaLyIUhq4YQ7VjeezDCzGeUfRbMU7l5o6uyztTsRbO4upRTF7QJQWguEJBr9eNK+azvaKtPEz3vYO20lJw==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [freebsd]
+
   '@openclaw/fs-safe-freebsd-x64@0.26.15':
     resolution: {integrity: sha512-x95y1sQ+o12gTSkixCAb73ODu92nYfYV5mHempMl2P4PUIcltidd6mNN4tkjUozfj3hNejRAzO8rcNGF/z7jhQ==}
     engines: {node: '>=22'}
@@ -2157,6 +2177,12 @@ packages:
 
   '@openclaw/fs-safe-freebsd-x64@0.27.1':
     resolution: {integrity: sha512-at+wt2nbJV3qd358Gy5OuBl9gfdjKmDdQ03RDnzYfa6F591inc5gFgOUoUokjBiVB0YVeYND/LhCPprsQGWoeQ==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@openclaw/fs-safe-freebsd-x64@0.28.2':
+    resolution: {integrity: sha512-Yqe+wPsb/SmWkV+ALg2hC8gcInkHOZKWuSnI4wjXmP6dzT0qoBIspbZMiw9lCw9NO1JKCk94P2ULd3VoErSltA==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [freebsd]
@@ -2170,6 +2196,13 @@ packages:
 
   '@openclaw/fs-safe-linux-arm64-gnu@0.27.1':
     resolution: {integrity: sha512-+7/oYqqTlqNGaVgjzqqjI5ZoB2vL8becIFiCKjFywJwD+WPnsU625jzsV8vH+O+ISomjZKYeN1uMzGY9jxoCiA==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@openclaw/fs-safe-linux-arm64-gnu@0.28.2':
+    resolution: {integrity: sha512-KFWJSV3uaDGzQEBAr0vIxlEn+V86CqgUkh0TQZV56m8WvIFJqWDqx8gY1RBnkr2aJCU+oIxRPn21ueq5Yr2NdA==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [linux]
@@ -2189,6 +2222,13 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@openclaw/fs-safe-linux-arm64-musl@0.28.2':
+    resolution: {integrity: sha512-hF7PNHgmAfrcLAeeVp9OJrQ/llkc4FJl/JtmcepETEye8Hf31uVtAjI/NiYs1HnqEdPhrrI7DZYyremC9rFs7w==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
   '@openclaw/fs-safe-linux-x64-gnu@0.26.15':
     resolution: {integrity: sha512-OTB6W/PBHudoCdbrfV26F5vCRCjf5Yq/QrxRAb85Fk14RI/T/wJOrpAYkRcHb51DIZdSqjQQHxkAFNImwWKAFg==}
     engines: {node: '>=22'}
@@ -2198,6 +2238,13 @@ packages:
 
   '@openclaw/fs-safe-linux-x64-gnu@0.27.1':
     resolution: {integrity: sha512-HujRFeuQ8UWJzqp0utc2P4OKTasHicTNLjcjr8YKC2MqbHozSlktbDdICJbAhnPSFaQXdeVCN1spYVRS79J3Zg==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@openclaw/fs-safe-linux-x64-gnu@0.28.2':
+    resolution: {integrity: sha512-Pm2++pjV82WeRtE32gbkwW2kJeyB3a60nkv4XziP5aOy0Hqfwvx+w+2AwsRjLAeSNb9ryRr+q5rc776AerJiEA==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [linux]
@@ -2217,6 +2264,13 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@openclaw/fs-safe-linux-x64-musl@0.28.2':
+    resolution: {integrity: sha512-1n/i5QVvSG3jTH25BFWDO3hpKIbky9tlK4LFbKa3V41ylMYN9CsJm1ZYOejMDjnxzBxHNjeuLls0JsqEcD+IAA==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
   '@openclaw/fs-safe-win32-arm64-msvc@0.26.15':
     resolution: {integrity: sha512-Ry7aGopft+cD+TdkGGhjaO/1sfePN5mQ+IFdt8e0XRNGmhyjnKmboXQFD6gyB+lSN+7hnSbl2QAxvLApSRkwpw==}
     engines: {node: '>=22'}
@@ -2225,6 +2279,12 @@ packages:
 
   '@openclaw/fs-safe-win32-arm64-msvc@0.27.1':
     resolution: {integrity: sha512-bFfIB+FhscVaMtBoWJwb0Y/w4+rKHPJ7JuZD0KYBns0ldVqesRbYkYStxFw5bmUs+15X5JbELtDVPKzrVBK74A==}
+    engines: {node: '>=22'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@openclaw/fs-safe-win32-arm64-msvc@0.28.2':
+    resolution: {integrity: sha512-4CVsOI3/IuC+KTLD5hCvcvXxO/41CELyJAH4UE6NtPXpJnrED1yPLLd2UTBt93aU7oBi379y3KsbBtH5dSRKJA==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [win32]
@@ -2241,6 +2301,12 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@openclaw/fs-safe-win32-x64-msvc@0.28.2':
+    resolution: {integrity: sha512-h8H9VVfgPptVBXS/xyyINtab8aDbT0eSQND5s8zJImve37IQsjVKhEnsK1Z69/UetsbtLjzUKLZghhQBW4ZP2Q==}
+    engines: {node: '>=22'}
+    cpu: [x64]
+    os: [win32]
+
   '@openclaw/fs-safe@0.26.15':
     resolution: {integrity: sha512-6O0NiLjrEeY8H5wBUmBy5qbIW0qu5ICw5jYvcIswduYkxnqxf+SDzpJMIJVC5L5IXvRlMh8ZZHQYkmjWxVy9DQ==}
     engines: {node: '>=22'}
@@ -2249,72 +2315,76 @@ packages:
     resolution: {integrity: sha512-hoAe39XXycBbSMQO0nWRWwf/CDG1XspMo1p7mPcPme3xvqdgAUsTD+0FwchrVSZ7z6KkQDhaMkiJA/Wid/jEEw==}
     engines: {node: '>=22'}
 
-  '@openclaw/proc-safe-darwin-arm64@0.4.2':
-    resolution: {integrity: sha512-AYIYBUAvJv/p9dFNpluiannT49t7BkGb1MBioL7IG4sZlTHofk4/TsZQRxi0YpDOTdf9R6OGd/3oaF746erJJA==}
+  '@openclaw/fs-safe@0.28.2':
+    resolution: {integrity: sha512-E427wECKcxzy57PdDCaK4jAextCkmgq5RL8SF4osJZuSRSad/re2ES+t4toyWDpt652FsrGL/cGLmMOOmkPreg==}
+    engines: {node: '>=22'}
+
+  '@openclaw/proc-safe-darwin-arm64@0.6.0':
+    resolution: {integrity: sha512-hVJq53CQJnUoCcgGMT7AwfaHGUFt+yvTalqM4KPQn3Y2G4WdZp2gsSCtGavYCgxQoY8qzdtiqY5NvIVZvOl5Pg==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [darwin]
 
-  '@openclaw/proc-safe-darwin-x64@0.4.2':
-    resolution: {integrity: sha512-nWvGO6Rf15JBI2MzyevSBT1NN4oUeUAqP7P5OqBzwm3xQBjpmkezYHuofKAEaB7LniWCRVufA4NpWhsoCRBTeg==}
+  '@openclaw/proc-safe-darwin-x64@0.6.0':
+    resolution: {integrity: sha512-hgQbSewquHCEPUPw68YDmHEBSJPcLUZ0FiCnuIRM4L9mQCfMsEH9CmMLJJ4zX/EsFOLCVqYiYoYLqInMpABH6Q==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [darwin]
 
-  '@openclaw/proc-safe-freebsd-arm64@0.4.2':
-    resolution: {integrity: sha512-+MYuLmQcobvboR0OCXbdc5OA9Zm6w3trazWxXCj+8wvFk31Dn+QxxkLfaPlT7Ukobf7jhr4hFkujPOjyy/RKQw==}
+  '@openclaw/proc-safe-freebsd-arm64@0.6.0':
+    resolution: {integrity: sha512-eSZjEtt48ns4m3EVbzDcs1mnqzpXiRT2Fo4TMAxsV3schErUROFVCkkYBV0DTjnlo4Syk+egGHMXTUaI9fDsoA==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [freebsd]
 
-  '@openclaw/proc-safe-freebsd-x64@0.4.2':
-    resolution: {integrity: sha512-yDyYmAb/HlLgJR0O1DWxQgc3mVbVW2KN5B4mzWeZXXNgRQCzsbO9n8OTHjC/TX65iiVvxYWzAECN4awKNz4/7w==}
+  '@openclaw/proc-safe-freebsd-x64@0.6.0':
+    resolution: {integrity: sha512-TPxbVZVUDE9wsEj9eYAKYH9QwTv2pWEDbn6EYqXAX/8XaQ6Dsax0kfad4ZnvXuvAZ/HDxU74pUdo3UUJN0Sb/Q==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [freebsd]
 
-  '@openclaw/proc-safe-linux-arm64-gnu@0.4.2':
-    resolution: {integrity: sha512-SxBAYwvDhaBNfqcULabq4B7ejT+4HMHvAyg5EXaZ3AlTryT2563u/FKIHVxz+DsQ6HvkY79JcYdvt9e7076HlQ==}
+  '@openclaw/proc-safe-linux-arm64-gnu@0.6.0':
+    resolution: {integrity: sha512-9DKqemKWI2bTxNwwVmQXCI35QbNpObYFTxZIOQSb3QebplksRGmqQ2WVD1+1IUpCFfEdYUaXt9/iiqeLKxtIhQ==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@openclaw/proc-safe-linux-arm64-musl@0.4.2':
-    resolution: {integrity: sha512-ubUMbCGV+KhIuRpxPypQygea44w3F/Xr56p8y2Xe/s5Scxngeum3vAS5iVMy4lF3K4vm+5lv7k1prz92skXakA==}
+  '@openclaw/proc-safe-linux-arm64-musl@0.6.0':
+    resolution: {integrity: sha512-WVMlhEmT8h2PdtIPzIZec7Y6KhY3Kmd0dECCTf+oXeG1PaPCc4DrLQuBSgdDfk0qc/lEtXAC5gQMcY5TIaEPyg==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@openclaw/proc-safe-linux-x64-gnu@0.4.2':
-    resolution: {integrity: sha512-bQc6mqlccikVH1DIZ/iDJUW9hCkONmy5k6KvOKz2bxwUj928Rq1AtkNIqDLMitas7Nc7cJuFxYjHur2OL4uLjA==}
+  '@openclaw/proc-safe-linux-x64-gnu@0.6.0':
+    resolution: {integrity: sha512-exhQwqyeUTrFQijsUkDVN+kAcyfhX6h3l9IicBc/vUpNGQ+Yn0VlXHBbjwrQWCSDjzldQBvL53XHI16ijDXixA==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@openclaw/proc-safe-linux-x64-musl@0.4.2':
-    resolution: {integrity: sha512-wkeClXbFDjI7DAfZKcU04s2m3UKssD0p5xf93r6KdPO05rZ80R9F5O1gIGxIrgCFUcj8tykiiBofxdmh50T4Ww==}
+  '@openclaw/proc-safe-linux-x64-musl@0.6.0':
+    resolution: {integrity: sha512-bZcnPVZP7rG6yfoO6vcbtTpjhUn5LtXUXkLAkXCBcJr0qSQ6vG7sAsQRpiYB3JEhON+L+0OOUEUuxYH8+lJRcQ==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@openclaw/proc-safe-win32-arm64-msvc@0.4.2':
-    resolution: {integrity: sha512-i2BDBcX5nbRAjCeLlj7Z+Z9XBo0ZFwe5oyoC5M6aJIWJnO8eyvFixSh6GQJIm47+THYdqSuKoGruEprJt3MaMw==}
+  '@openclaw/proc-safe-win32-arm64-msvc@0.6.0':
+    resolution: {integrity: sha512-2GMBTeTQusN/KKi2uDPrVFQDu9NAj40ZB16HmNbwB5R8MaxurjbjPlpUnXkwDhUq9GQuKBJ4wPnyouhOMdAsNw==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [win32]
 
-  '@openclaw/proc-safe-win32-x64-msvc@0.4.2':
-    resolution: {integrity: sha512-K9b/tXmWFl7LDyAnC9j2kldyFs1dH3ZTbMaotQXn3BmNlY7vnzUUl5RE+AvwwzXNQo4TfCznxfU8uYWvlgdZtw==}
+  '@openclaw/proc-safe-win32-x64-msvc@0.6.0':
+    resolution: {integrity: sha512-FAapRHqiC2h5GpFXIjRpmT08Qai3sCsm6GipOUeYaOLgb0wZ7yblxbiK4V1UMtWmbzODzGe6D6//1X6H7HVw9g==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [win32]
 
-  '@openclaw/proc-safe@0.4.2':
-    resolution: {integrity: sha512-Q2yXwYp7i5SlYhXOB62//EJCIGNwH4r8Sbs8QjAMugl7DXTW2/F6qHp9YpIorNLSi88bEKG5lLX48ktaYwwxFA==}
+  '@openclaw/proc-safe@0.6.0':
+    resolution: {integrity: sha512-kzchOmtyJ9Tj0wyW5lk5OXZPQiZiJOCFHMwOfpRGJtQGdhAu4rg9U7jnY7uzcpFa3608Q2Js0FDT9F8aMmDjSw==}
     engines: {node: '>=22'}
 
   '@openclaw/proxyline@0.4.1':
@@ -4018,10 +4088,6 @@ packages:
   character-reference-invalid@2.0.1:
     resolution: {integrity: sha512-iBZ4F4wRbyORVsu0jPV7gXkOsGYjGHPmAyv+HiHG8gi5PtC9KI2j1+v8/tlibRvjoWX027ypmG/n0HtO5t7unw==}
 
-  chownr@3.0.0:
-    resolution: {integrity: sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==}
-    engines: {node: '>=18'}
-
   chrome-devtools-mcp@1.12.0:
     resolution: {integrity: sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==}
     engines: {node: ^20.19.0 || ^22.12.0 || >=23}
@@ -4116,8 +4182,8 @@ packages:
     resolution: {integrity: sha512-ixNtAJndqh173VQ4KodSdJEI6nuioBWI0V1ITNKhZZsO0pEMoDxz539T4FTTbSZ/xIOSuDnzxLVRqBVSvPNE2g==}
     engines: {node: '>=18.0'}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
   css-functions-list@3.3.3:
@@ -6310,9 +6376,9 @@ packages:
   tar-stream@3.2.2:
     resolution: {integrity: sha512-+8NeqHRjQWH9nYlwo2gamAMImZCVzI4UoEgDpWorBt9OEfppiZn+uSkskzQKPWIZyji/C8fpWO7u69G0DX0tbg==}
 
-  tar@7.5.22:
-    resolution: {integrity: sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==}
-    engines: {node: '>=18'}
+  tar@8.0.5:
+    resolution: {integrity: sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w==}
+    engines: {node: '>=22'}
 
   teex@1.0.1:
     resolution: {integrity: sha512-eYE6iEI62Ni1H8oIa7KlDU6uQBtqr4Eajni3wX7rpfXD8ysFx8z0+dri+KWEPWpBsxXfxu58x/0jvTVT1ekOSg==}
@@ -6503,8 +6569,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.12.3:
-    resolution: {integrity: sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   unicorn-magic@0.3.0:
@@ -6773,10 +6839,6 @@ packages:
   yallist@4.0.0:
     resolution: {integrity: sha512-3wdGidZyq5PB084XLES5TpOSRA3wjXAlIWMhum2kRcv/41Sn2emQ0dycQW4uZXLejwKvg6EsvbdlVL+FYEct7A==}
 
-  yallist@5.0.0:
-    resolution: {integrity: sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==}
-    engines: {node: '>=18'}
-
   yaml@2.9.1:
     resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
     engines: {node: '>= 14.6'}
@@ -6813,18 +6875,22 @@ packages:
   yuku-ast@0.19.0:
     resolution: {integrity: sha512-PyCsiScaelhxBGzL8dyeJkLqvRZycoh78R31Vrt/WqYrm0hMFoKwIw/X7Dx5mBKLWAMlV9I9HEyBOHnj2gZVyw==}
     engines: {node: '>=14.18.0'}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-codegen@0.19.0:
     resolution: {integrity: sha512-uymAKHjDuaP4BEpkXC/BSLz4DUEF5oArZ5AuD3888nb2miChjWSgpPdojEJxm3pjpXkgUaCRJQyNAbnMN33wHg==}
     engines: {node: '>=14.18.0'}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-core@0.19.0:
     resolution: {integrity: sha512-kYK9e1XdfirNhkipzW0wmMcSWcVF/CWnuugodfVYRCUwvoBefweL9HzB96OiKEhsx78V5WbUxbJqlizMX869Qg==}
     engines: {node: '>=14.18.0'}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   yuku-parser@0.19.0:
     resolution: {integrity: sha512-XrBh9ZiQK5mJVRxZBAvD6LwRyAYrK3MFtH3+onyuxFL5hFD44EC3QOmIC1FjTj6H2MMwq46/NAI+NZxLZPZgxg==}
     engines: {node: '>=14.18.0'}
+    deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
   zod-to-json-schema@3.25.2:
     resolution: {integrity: sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA==}
@@ -7394,7 +7460,7 @@ snapshots:
 
   '@copilotkit/aimock@1.47.0(vitest@5.0.5)':
     optionalDependencies:
-      vitest: 5.0.5(patch_hash=a2a78abe9470cc2ceb0d4eeb81acfc62d6180e9990bc866a7771ba60b1320ea6)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   '@csstools/color-helpers@6.1.2': {}
 
@@ -7615,10 +7681,6 @@ snapshots:
     dependencies:
       hono: 4.13.13
 
-  '@isaacs/fs-minipass@4.0.1':
-    dependencies:
-      minipass: 7.1.3
-
   '@jridgewell/gen-mapping@0.4.0-beta.0':
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
@@ -7745,7 +7807,7 @@ snapshots:
   '@modelcontextprotocol/client@2.4.0':
     dependencies:
       '@modelcontextprotocol/core': 2.4.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
       jose: 6.2.14
@@ -7769,7 +7831,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
       cors: 2.8.6
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
       express: 5.3.0(supports-color@10.2.2)
@@ -7838,31 +7900,31 @@ snapshots:
 
   '@npmcli/redact@5.0.0': {}
 
-  '@openai/codex@0.174.0':
+  '@openai/codex@0.175.0':
     optionalDependencies:
-      '@openai/codex-darwin-arm64': '@openai/codex@0.174.0-darwin-arm64'
-      '@openai/codex-darwin-x64': '@openai/codex@0.174.0-darwin-x64'
-      '@openai/codex-linux-arm64': '@openai/codex@0.174.0-linux-arm64'
-      '@openai/codex-linux-x64': '@openai/codex@0.174.0-linux-x64'
-      '@openai/codex-win32-arm64': '@openai/codex@0.174.0-win32-arm64'
-      '@openai/codex-win32-x64': '@openai/codex@0.174.0-win32-x64'
+      '@openai/codex-darwin-arm64': '@openai/codex@0.175.0-darwin-arm64'
+      '@openai/codex-darwin-x64': '@openai/codex@0.175.0-darwin-x64'
+      '@openai/codex-linux-arm64': '@openai/codex@0.175.0-linux-arm64'
+      '@openai/codex-linux-x64': '@openai/codex@0.175.0-linux-x64'
+      '@openai/codex-win32-arm64': '@openai/codex@0.175.0-win32-arm64'
+      '@openai/codex-win32-x64': '@openai/codex@0.175.0-win32-x64'
 
-  '@openai/codex@0.174.0-darwin-arm64':
+  '@openai/codex@0.175.0-darwin-arm64':
     optional: true
 
-  '@openai/codex@0.174.0-darwin-x64':
+  '@openai/codex@0.175.0-darwin-x64':
     optional: true
 
-  '@openai/codex@0.174.0-linux-arm64':
+  '@openai/codex@0.175.0-linux-arm64':
     optional: true
 
-  '@openai/codex@0.174.0-linux-x64':
+  '@openai/codex@0.175.0-linux-x64':
     optional: true
 
-  '@openai/codex@0.174.0-win32-arm64':
+  '@openai/codex@0.175.0-win32-arm64':
     optional: true
 
-  '@openai/codex@0.174.0-win32-x64':
+  '@openai/codex@0.175.0-win32-x64':
     optional: true
 
   '@openclaw/crabline@0.2.0(patch_hash=87093d75728e71110a39bd4729df86642a7974ebbbd2155fec2e074ce9a90f3d)':
@@ -7888,10 +7950,16 @@ snapshots:
   '@openclaw/fs-safe-darwin-arm64@0.27.1':
     optional: true
 
+  '@openclaw/fs-safe-darwin-arm64@0.28.2':
+    optional: true
+
   '@openclaw/fs-safe-darwin-x64@0.26.15':
     optional: true
 
   '@openclaw/fs-safe-darwin-x64@0.27.1':
+    optional: true
+
+  '@openclaw/fs-safe-darwin-x64@0.28.2':
     optional: true
 
   '@openclaw/fs-safe-freebsd-arm64@0.26.15':
@@ -7900,10 +7968,16 @@ snapshots:
   '@openclaw/fs-safe-freebsd-arm64@0.27.1':
     optional: true
 
+  '@openclaw/fs-safe-freebsd-arm64@0.28.2':
+    optional: true
+
   '@openclaw/fs-safe-freebsd-x64@0.26.15':
     optional: true
 
   '@openclaw/fs-safe-freebsd-x64@0.27.1':
+    optional: true
+
+  '@openclaw/fs-safe-freebsd-x64@0.28.2':
     optional: true
 
   '@openclaw/fs-safe-linux-arm64-gnu@0.26.15':
@@ -7912,10 +7986,16 @@ snapshots:
   '@openclaw/fs-safe-linux-arm64-gnu@0.27.1':
     optional: true
 
+  '@openclaw/fs-safe-linux-arm64-gnu@0.28.2':
+    optional: true
+
   '@openclaw/fs-safe-linux-arm64-musl@0.26.15':
     optional: true
 
   '@openclaw/fs-safe-linux-arm64-musl@0.27.1':
+    optional: true
+
+  '@openclaw/fs-safe-linux-arm64-musl@0.28.2':
     optional: true
 
   '@openclaw/fs-safe-linux-x64-gnu@0.26.15':
@@ -7924,10 +8004,16 @@ snapshots:
   '@openclaw/fs-safe-linux-x64-gnu@0.27.1':
     optional: true
 
+  '@openclaw/fs-safe-linux-x64-gnu@0.28.2':
+    optional: true
+
   '@openclaw/fs-safe-linux-x64-musl@0.26.15':
     optional: true
 
   '@openclaw/fs-safe-linux-x64-musl@0.27.1':
+    optional: true
+
+  '@openclaw/fs-safe-linux-x64-musl@0.28.2':
     optional: true
 
   '@openclaw/fs-safe-win32-arm64-msvc@0.26.15':
@@ -7936,10 +8022,16 @@ snapshots:
   '@openclaw/fs-safe-win32-arm64-msvc@0.27.1':
     optional: true
 
+  '@openclaw/fs-safe-win32-arm64-msvc@0.28.2':
+    optional: true
+
   '@openclaw/fs-safe-win32-x64-msvc@0.26.15':
     optional: true
 
   '@openclaw/fs-safe-win32-x64-msvc@0.27.1':
+    optional: true
+
+  '@openclaw/fs-safe-win32-x64-msvc@0.28.2':
     optional: true
 
   '@openclaw/fs-safe@0.26.15':
@@ -7970,52 +8062,66 @@ snapshots:
       '@openclaw/fs-safe-win32-x64-msvc': 0.27.1
       jszip: 3.10.2
 
-  '@openclaw/proc-safe-darwin-arm64@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-darwin-x64@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-freebsd-arm64@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-freebsd-x64@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-linux-arm64-gnu@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-linux-arm64-musl@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-linux-x64-gnu@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-linux-x64-musl@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-win32-arm64-msvc@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe-win32-x64-msvc@0.4.2':
-    optional: true
-
-  '@openclaw/proc-safe@0.4.2':
+  '@openclaw/fs-safe@0.28.2':
     optionalDependencies:
-      '@openclaw/proc-safe-darwin-arm64': 0.4.2
-      '@openclaw/proc-safe-darwin-x64': 0.4.2
-      '@openclaw/proc-safe-freebsd-arm64': 0.4.2
-      '@openclaw/proc-safe-freebsd-x64': 0.4.2
-      '@openclaw/proc-safe-linux-arm64-gnu': 0.4.2
-      '@openclaw/proc-safe-linux-arm64-musl': 0.4.2
-      '@openclaw/proc-safe-linux-x64-gnu': 0.4.2
-      '@openclaw/proc-safe-linux-x64-musl': 0.4.2
-      '@openclaw/proc-safe-win32-arm64-msvc': 0.4.2
-      '@openclaw/proc-safe-win32-x64-msvc': 0.4.2
+      '@openclaw/fs-safe-darwin-arm64': 0.28.2
+      '@openclaw/fs-safe-darwin-x64': 0.28.2
+      '@openclaw/fs-safe-freebsd-arm64': 0.28.2
+      '@openclaw/fs-safe-freebsd-x64': 0.28.2
+      '@openclaw/fs-safe-linux-arm64-gnu': 0.28.2
+      '@openclaw/fs-safe-linux-arm64-musl': 0.28.2
+      '@openclaw/fs-safe-linux-x64-gnu': 0.28.2
+      '@openclaw/fs-safe-linux-x64-musl': 0.28.2
+      '@openclaw/fs-safe-win32-arm64-msvc': 0.28.2
+      '@openclaw/fs-safe-win32-x64-msvc': 0.28.2
+      jszip: 3.10.2
 
-  '@openclaw/proxyline@0.4.1(undici@8.12.3)':
+  '@openclaw/proc-safe-darwin-arm64@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-darwin-x64@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-freebsd-arm64@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-freebsd-x64@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-linux-arm64-gnu@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-linux-arm64-musl@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-linux-x64-gnu@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-linux-x64-musl@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-win32-arm64-msvc@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe-win32-x64-msvc@0.6.0':
+    optional: true
+
+  '@openclaw/proc-safe@0.6.0':
+    optionalDependencies:
+      '@openclaw/proc-safe-darwin-arm64': 0.6.0
+      '@openclaw/proc-safe-darwin-x64': 0.6.0
+      '@openclaw/proc-safe-freebsd-arm64': 0.6.0
+      '@openclaw/proc-safe-freebsd-x64': 0.6.0
+      '@openclaw/proc-safe-linux-arm64-gnu': 0.6.0
+      '@openclaw/proc-safe-linux-arm64-musl': 0.6.0
+      '@openclaw/proc-safe-linux-x64-gnu': 0.6.0
+      '@openclaw/proc-safe-linux-x64-musl': 0.6.0
+      '@openclaw/proc-safe-win32-arm64-msvc': 0.6.0
+      '@openclaw/proc-safe-win32-x64-msvc': 0.6.0
+
+  '@openclaw/proxyline@0.4.1(undici@8.14.1)':
     dependencies:
-      undici: 8.12.3
+      undici: 8.14.1
 
   '@opentelemetry/api-logs@0.220.0':
     dependencies:
@@ -9148,7 +9254,7 @@ snapshots:
       '@vitest/mocker': 5.0.5(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       playwright: 1.64.1
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=a2a78abe9470cc2ceb0d4eeb81acfc62d6180e9990bc866a7771ba60b1320ea6)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     transitivePeerDependencies:
       - bufferutil
       - msw
@@ -9165,7 +9271,7 @@ snapshots:
       pngjs: 7.0.0
       sirv: 3.0.2
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=a2a78abe9470cc2ceb0d4eeb81acfc62d6180e9990bc866a7771ba60b1320ea6)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       ws: 8.22.0
     transitivePeerDependencies:
       - bufferutil
@@ -9183,7 +9289,7 @@ snapshots:
       obug: 3.0.0
       std-env: 4.3.0
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=a2a78abe9470cc2ceb0d4eeb81acfc62d6180e9990bc866a7771ba60b1320ea6)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     optionalDependencies:
       '@vitest/browser': 5.0.5(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
 
@@ -9216,7 +9322,7 @@ snapshots:
       pathe: 2.0.3
       sirv: 3.0.2
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=a2a78abe9470cc2ceb0d4eeb81acfc62d6180e9990bc866a7771ba60b1320ea6)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   '@vitest/utils@5.0.5':
     dependencies:
@@ -9547,8 +9653,6 @@ snapshots:
 
   character-reference-invalid@2.0.1: {}
 
-  chownr@3.0.0: {}
-
   chrome-devtools-mcp@1.12.0(patch_hash=1512760e206b35bf417387b18d4c1a5d0f68e2ffeef994cb733c9e02ba4eba92): {}
 
   cjs-module-lexer@2.3.0: {}
@@ -9614,7 +9718,7 @@ snapshots:
 
   croner@10.0.1: {}
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -10490,7 +10594,7 @@ snapshots:
       parse5: 8.0.1
       saxes: 6.0.0
       tough-cookie: 6.0.2
-      undici: 8.12.3
+      undici: 8.14.1
       w3c-xmlserializer: 6.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
@@ -11262,13 +11366,13 @@ snapshots:
       wsl-utils: 1.0.1
     optional: true
 
-  openai@7.47.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.12.3)(ws@8.22.0)(zod@4.6.7):
+  openai@7.47.0(@aws-sdk/credential-provider-node@3.972.92)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1(supports-color@10.2.2))(undici@8.14.1)(ws@8.22.0)(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.92
       '@smithy/hash-node': 4.5.2
       '@smithy/signature-v4': 5.7.4
       google-auth-library: 10.9.1(supports-color@10.2.2)
-      undici: 8.12.3
+      undici: 8.14.1
       ws: 8.22.0
       zod: 4.6.7
 
@@ -12119,13 +12223,7 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  tar@7.5.22(patch_hash=fd38a2350a01d3eec80c7c393b88647baea164251683cffc481cb3aa5df2a75c):
-    dependencies:
-      '@isaacs/fs-minipass': 4.0.1
-      chownr: 3.0.0
-      minipass: 7.1.3
-      minizlib: 3.1.0(patch_hash=9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c)
-      yallist: 5.0.0
+  tar@8.0.5: {}
 
   teex@1.0.1:
     dependencies:
@@ -12150,7 +12248,7 @@ snapshots:
 
   tinyexec@1.3.1: {}
 
-  tinyglobby@0.2.17:
+  tinyglobby@0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7):
     dependencies:
       fdir: 6.5.0(picomatch@4.0.7)
       picomatch: 4.0.7
@@ -12214,7 +12312,7 @@ snapshots:
       rolldown: 1.2.15
       rolldown-plugin-dts: 0.28.8(rolldown@1.2.15)(typescript@7.1.0-dev.20261028.1)
       tinyexec: 1.3.1
-      tinyglobby: 0.2.17
+      tinyglobby: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
       tinyps: 0.5.1
       unconfig-core: 7.5.0
       verkit: 0.5.0
@@ -12300,7 +12398,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.12.3: {}
+  undici@8.14.1: {}
 
   unicorn-magic@0.3.0: {}
 
@@ -12375,7 +12473,7 @@ snapshots:
       picomatch: 4.0.7
       postcss: 8.5.32
       rolldown: 1.2.14
-      tinyglobby: 0.2.17
+      tinyglobby: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
     optionalDependencies:
       '@types/node': 26.6.6
       esbuild: 0.28.2
@@ -12384,7 +12482,7 @@ snapshots:
       tsx: 4.23.15
       yaml: 2.9.1
 
-  vitest@5.0.5(patch_hash=a2a78abe9470cc2ceb0d4eeb81acfc62d6180e9990bc866a7771ba60b1320ea6)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)):
+  vitest@5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.0.5(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
@@ -12397,7 +12495,7 @@ snapshots:
       std-env: 4.3.0
       tinybench: 6.2.2
       tinyexec: 1.3.1
-      tinyglobby: 0.2.17
+      tinyglobby: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
       vite: 8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
       why-is-node-running: 3.2.1
     optionalDependencies:
@@ -12515,8 +12613,6 @@ snapshots:
   y18n@5.0.8: {}
 
   yallist@4.0.0: {}
-
-  yallist@5.0.0: {}
 
   yaml@2.9.1: {}
 

@@ -168,51 +168,68 @@ const carrierMessage = (text: string) => ({
   runtimeContext: {},
 });
 
-it.each([
-  ["provider", convertProviderResponsesMessages],
-  ["transport", convertResponsesMessages],
-] as const)("%s keeps a steering carrier after the tool round it followed", (_name, convert) => {
-  const sent = [user("look up"), carrierMessage("turn facts"), ...toolRound("a")];
-  const first = convert(model, { messages: sent }, new Set(["openai"]));
-  const next = convert(
-    model,
-    {
-      messages: [...sent, carrierMessage("steering facts"), user("steering"), ...toolRound("b")],
-    },
-    new Set(["openai"]),
-  );
-  expect(next.slice(0, first.length)).toEqual(first);
-  expectTypes(next, [
-    "message",
-    "message",
-    "function_call",
-    "function_call_output",
-    "message",
-    "message",
-    "function_call",
-    "function_call_output",
-  ]);
-});
-
-it.each([
-  ["provider", convertProviderResponsesMessages],
-  ["transport", convertResponsesMessages],
-] as const)(
-  "%s keeps a tail turn carrier with its user when steering follows",
-  (_name, convert) => {
-    // Routes without retained carriers move the current turn's carrier to the tail.
-    const turn = [user("look up"), ...toolRound("a"), carrierMessage("turn facts")];
-    const first = convert(model, { messages: turn }, new Set(["openai"]));
-    const next = convert(model, { messages: [...turn, user("steering")] }, new Set(["openai"]));
+it.each(
+  [
+    ["provider", convertProviderResponsesMessages] as const,
+    ["transport", convertResponsesMessages] as const,
+  ].flatMap(([name, convert]) =>
+    [false, true].map((promptUpdate) => ({ name, convert, promptUpdate })),
+  ),
+)(
+  "$name keeps a retained steering carrier after the tool round it followed (prompt update: $promptUpdate)",
+  ({ convert, promptUpdate }) => {
+    const sent = [
+      user("look up"),
+      { ...carrierMessage("turn facts"), runtimeContext: { retained: true } },
+      ...(promptUpdate ? [user("Tools changed")] : []),
+      ...toolRound("a"),
+    ];
+    const first = convert(model, { messages: sent }, new Set(["openai"]));
+    const next = convert(
+      model,
+      {
+        messages: [
+          ...sent,
+          { ...carrierMessage("steering facts"), runtimeContext: { retained: true } },
+          user("steering"),
+          ...toolRound("b"),
+        ],
+      },
+      new Set(["openai"]),
+    );
     expect(next.slice(0, first.length)).toEqual(first);
-    expectTypes(first, ["message", "message", "function_call", "function_call_output"]);
+    expectTypes(next, [
+      "message",
+      "message",
+      ...(promptUpdate ? ["message"] : []),
+      "function_call",
+      "function_call_output",
+      "message",
+      "message",
+      "function_call",
+      "function_call_output",
+    ]);
   },
 );
 
 it.each([
   ["provider", convertProviderResponsesMessages],
   ["transport", convertResponsesMessages],
-] as const)("%s anchors mixed-media shipped carriers before async replay", (_name, convert) => {
+] as const)(
+  "%s keeps a tail carrier at its stored position when steering follows",
+  (_name, convert) => {
+    const turn = [user("look up"), ...toolRound("a"), carrierMessage("turn facts")];
+    const first = convert(model, { messages: turn }, new Set(["openai"]));
+    const next = convert(model, { messages: [...turn, user("steering")] }, new Set(["openai"]));
+    expect(next.slice(0, first.length)).toEqual(first);
+    expectTypes(first, ["message", "function_call", "function_call_output", "message"]);
+  },
+);
+
+it.each([
+  ["provider", convertProviderResponsesMessages],
+  ["transport", convertResponsesMessages],
+] as const)("%s preserves mixed-media shipped carriers during async replay", (_name, convert) => {
   const prefix = asyncPrefix("resp_async");
   const tail = answer("answer", "resp_async", "msg_tail");
   const carrier = {
@@ -233,13 +250,13 @@ it.each([
 
   expectTypes(replay, [
     "message",
-    "message",
     "function_call",
+    "message",
     "message",
     "function_call_output",
     "message",
   ]);
-  expect(replay[1]).toMatchObject({
+  expect(replay[2]).toMatchObject({
     role: "user",
     content: [
       { type: "input_text", text: "runtime facts" },

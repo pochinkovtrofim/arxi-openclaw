@@ -2,6 +2,7 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -13,7 +14,7 @@ import type { RestoredGatewayOperatorAuthority } from "../gateway/operator-run-r
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { prepareAutomationSystemEvents } from "../infra/system-events.js";
 import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { resolveCronSourceDeliveryPlan } from "./isolated-agent/source-delivery-plan.js";
@@ -134,12 +135,10 @@ function input(): Parameters<typeof runCronSessionTurn>[0] {
 
 function restoredSource(): RestoredGatewayOperatorAuthority {
   return {
-    authority: {
+    authority: createTestOperatorAuthority({
       profileId: "requester",
       scopes: ["operator.read"],
-      assertCurrent: vi.fn(() => {}),
-    },
-    assertPolicyCurrent: vi.fn(),
+    }),
     authenticatedUserProfile: {
       profileId: "requester",
       displayName: null,
@@ -147,8 +146,6 @@ function restoredSource(): RestoredGatewayOperatorAuthority {
       hasAvatar: false,
       updatedAt: 0,
     },
-    automationAdmin: true,
-    controlUiAdmin: false,
     release: vi.fn(),
   };
 }
@@ -210,10 +207,15 @@ describe("scheduled session prompts", () => {
   ] as const)(
     "rechecks queued announcement delivery: %s",
     async (_label, admitted, current, allowed) => {
-      const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
-        pluginId: "discord",
-        artifactBasename: "api.ts",
-      });
+      const discordPlugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({ id: "discord" }),
+        threading: {
+          isThreadAddressedByTarget: ({ to, threadId }) => {
+            const normalized = String(threadId).trim();
+            return /^\d+$/.test(normalized) && to === `channel:${normalized}`;
+          },
+        },
+      };
       function context({
         requested = true,
         ...route
@@ -382,11 +384,10 @@ describe("scheduled session prompts", () => {
           expect(prompt).not.toContain("Use the message tool");
           expect(prompt).not.toContain("Message delivery destination metadata");
         }
-      } else if (messageToolAvailable) {
-        expect(prompt).toContain("Message-only channel formatting");
-        expect(prompt).not.toContain("delivered automatically");
       } else {
-        expect(prompt).toBe(candidatePrompt);
+        expect(prompt).toBe(
+          `${candidatePrompt}\n\nYour final reply appears in this conversation. No separate notification is sent.${messageToolAvailable ? "\n\nMessage-only channel formatting" : ""}`,
+        );
       }
     },
   );
@@ -527,7 +528,6 @@ describe("scheduled session execution custody", () => {
     await accepted.promise;
     expect(source.release).not.toHaveBeenCalled();
     expect(options.scheduledAutomation?.operatorAuthority).toBe(source.authority);
-    expect(options.scheduledAutomation?.automationAdmin).toBe(true);
     expect(options.scheduledAutomation?.admissionSource).toBe("requester-schedule");
     options.scheduledAutomation?.onExecutionStarted?.({
       runId: "scheduled-run",
@@ -565,7 +565,7 @@ describe("scheduled session execution custody", () => {
     },
   );
 
-  it("refuses a source revoked while restoration was awaited", async () => {
+  it("refuses an occurrence stopped while source restoration was awaited", async () => {
     const source = restoredSource();
     const restoring = createDeferred();
     const restored = createDeferred<RestoredGatewayOperatorAuthority>();
@@ -573,13 +573,14 @@ describe("scheduled session execution custody", () => {
       restoring.resolve();
       return restored.promise;
     });
-    const run = runCronSessionTurn(input());
+    const params = input();
+    const run = runCronSessionTurn(params);
     await awaitGateBeforeSettlement(restoring.promise, run, "settled before restoring source");
-    vi.mocked(source.authority.assertCurrent).mockImplementation(() => {
-      throw new Error("original requester revoked");
+    vi.mocked(params.assertCurrent).mockImplementation(() => {
+      throw new Error("scheduled occurrence stopped");
     });
     restored.resolve(source);
-    await expect(run).rejects.toThrow("original requester revoked");
+    await expect(run).rejects.toThrow("scheduled occurrence stopped");
     expect(fixture.enqueue).not.toHaveBeenCalled();
     expect(source.release).toHaveBeenCalledOnce();
   });

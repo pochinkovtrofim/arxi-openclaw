@@ -633,12 +633,13 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     chunkCount = 1_100,
     terminal: "done" | "error" = "done",
   ): void {
-    const chunk = "x".repeat(40);
+    // Keep each chunk 40 bytes without triggering repetitive-output protection.
+    const chunks = Array.from({ length: chunkCount }, (_, i) => sha256(String(i)).slice(0, 40));
     this.sendTurn(
       output,
       [
         { type: "text_start", contentIndex: 0 },
-        ...Array.from({ length: chunkCount }, () => ({
+        ...chunks.map((chunk) => ({
           type: "text_delta" as const,
           contentIndex: 0,
           delta: chunk,
@@ -653,7 +654,7 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
             }
           : {
               type: "done",
-              message: assistantMessage([{ type: "text", text: chunk.repeat(chunkCount) }], "stop"),
+              message: assistantMessage([{ type: "text", text: chunks.join("") }], "stop"),
             },
     );
   }
@@ -1329,13 +1330,13 @@ it("fails closed when a heartbeat is rejected without fencing", async () => {
 });
 
 it.each(["oversized-text", "oversized-error"] as const)(
-  "turns %s output into a persistable failed turn",
+  "preserves %s output above the control-frame budget",
   async (plan) => {
     const { gateway, launch } = await setup({ inferencePlans: [plan] });
 
     await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({
-      status: "failed",
-      reason: "turn-failed",
+      status: plan === "oversized-text" ? "completed" : "failed",
+      ...(plan === "oversized-error" ? { reason: "turn-failed" } : {}),
       transcriptLeafId: expect.any(String),
       transcriptNextSeq: expect.any(Number),
     });
@@ -1343,15 +1344,19 @@ it.each(["oversized-text", "oversized-error"] as const)(
       .flatMap((request) => request.messages)
       .toReversed()
       .find((message) => message.role === "assistant");
-    expect(assistant).toMatchObject({ role: "assistant", stopReason: "error", content: [] });
+    const text = Array.from({ length: 1_700 }, (_, i) => sha256(String(i)).slice(0, 40)).join("");
+    expect(assistant).toMatchObject({
+      role: "assistant",
+      stopReason: plan === "oversized-text" ? "stop" : "error",
+      content: [{ type: "text", text }],
+    });
     if (plan === "oversized-text") {
       expect(assistant).toMatchObject({
-        errorMessage: "Worker inference result exceeds the transcript message limit.",
         usage: USAGE,
       });
     }
     for (const request of gateway.transcriptRequests) {
-      expect(Buffer.byteLength(JSON.stringify(request), "utf8")).toBeLessThan(64 * 1024);
+      expect(Buffer.byteLength(JSON.stringify(request), "utf8")).toBeLessThan(25 * 1024 * 1024);
     }
   },
 );
@@ -1440,9 +1445,9 @@ it.skipIf(process.platform === "win32")(
         'printf "%s" "$GH_TOKEN" | if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi | cut -d " " -f1',
         'printf "github-token=%s\\n" "$GITHUB_TOKEN"',
         'printf "helpers-start\\n"',
-        "git config --get-all credential.helper",
+        "git config --get-all credential.https://github.com.helper",
         'printf "helpers-end\\n"',
-        "git config --show-scope --get-all credential.helper",
+        "git config --show-scope --get-all credential.https://github.com.helper",
         "git symbolic-ref HEAD",
         "git remote get-url origin",
         'printf "profile=%s\\n" "$GH_CONFIG_DIR"',
@@ -1730,4 +1735,3 @@ describe("worker reconnect clients", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

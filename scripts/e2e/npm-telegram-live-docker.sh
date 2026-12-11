@@ -226,8 +226,8 @@ docker_e2e_build_or_reuse "$IMAGE_NAME" npm-telegram-live "$ROOT_DIR/scripts/e2e
 mkdir -p "$ROOT_DIR/.artifacts/qa-e2e"
 mkdir -p "$OUTPUT_DIR_HOST"
 npm_prefix_host="$(mktemp -d "$ROOT_DIR/.artifacts/qa-e2e/npm-telegram-live-prefix.XXXXXX")"
-# Both host-created mounts are shared with the container's non-root appuser.
-chmod a+rwx "$npm_prefix_host" "$OUTPUT_DIR_HOST"
+# The disposable package prefix is shared with the container's non-root appuser.
+chmod a+rwx "$npm_prefix_host"
 harness_root="$(mktemp -d "$ROOT_DIR/.artifacts/qa-e2e/npm-telegram-live-harness.XXXXXX")"
 harness_package_json="$harness_root/package.json"
 cp "$ROOT_DIR/package.json" "$harness_package_json"
@@ -235,22 +235,39 @@ node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.m
 cleanup() {
   local rc=$?
   trap - EXIT
-  # QA intentionally creates private (0700/0600) artifacts. Return only these
-  # two owned mounts to the host UID before reading evidence or removing npm.
-  # Keep their modes private; do not grant other users access to live evidence.
-  if ! docker_e2e_docker_with_timeout 60s run --rm --network none --user 0:0 \
-    --entrypoint chown \
-    -v "$npm_prefix_host:/npm-global" -v "$OUTPUT_DIR_HOST:/qa-output" \
-    "$IMAGE_NAME" -hR "$(id -u):$(id -g)" /npm-global /qa-output; then
-    echo "Could not return Telegram package artifacts to the host owner" >&2
-    if [ "$rc" -eq 0 ]; then rc=1; fi
+  # The appuser owns entries in both mounts. Return them to the host uploader
+  # and cleanup without widening modes or following links outside this run.
+  if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
+    -v "$OUTPUT_DIR_HOST:/output" -v "$npm_prefix_host:/npm-global" "$IMAGE_NAME" \
+    find -P /output /npm-global -exec chown -h "$(id -u):$(id -g)" '{}' +; then
+    echo "Could not return Telegram artifacts and npm prefix to the host user." >&2
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+    fi
   fi
-  printf 'schema=1\nexit_code=%s\nlive_output=job_log\n' "$rc" > "$OUTPUT_DIR_HOST/run-metadata.txt"
-  rm -rf "$npm_prefix_host"
-  rm -rf "$harness_root"
+  if ! rm -rf -- "$npm_prefix_host" "$harness_root" 2>/dev/null; then
+    echo "Could not fully remove Telegram npm prefix or harness scratch directory." >&2
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+    fi
+  fi
+  if ! printf 'schema=1\nexit_code=%s\nlive_output=job_log\n' "$rc" > "$OUTPUT_DIR_HOST/run-metadata.txt"; then
+    echo "Could not write Telegram run metadata." >&2
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+    fi
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
+
+# Hand only the output mount root to the image's non-root user. Preserve its
+# mode; the EXIT trap returns the output to the host uploader.
+if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
+  -v "$OUTPUT_DIR_HOST:/output" "$IMAGE_NAME" chown -h appuser:appuser /output; then
+  echo "Could not prepare Telegram artifacts for the container user." >&2
+  exit 1
+fi
 
 docker_env=(
   -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -458,6 +475,13 @@ if [ -n "${OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO:-}" ]; then
     exit 1
   fi
   command_scenario_mount_args=(-v "$OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO:/app/qa/scenarios/channels/telegram-repeated-command-authorization.yaml:ro")
+fi
+if [ -n "${OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO:-}" ]; then
+  if [ ! -f "$OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO" ]; then
+    echo "Frozen Telegram context scenario is missing" >&2
+    exit 1
+  fi
+  command_scenario_mount_args+=(-v "$OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO:/app/qa/scenarios/channels/telegram-context-command.yaml:ro")
 fi
 run_logged_print_heartbeat "npm-telegram-live-suite" 60 docker_e2e_run_with_harness \
   "${docker_env[@]}" \

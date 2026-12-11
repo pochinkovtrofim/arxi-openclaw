@@ -1,6 +1,5 @@
 // Plans grouped targeted Docker lane matrix entries without installed dependencies.
 import { fileURLToPath } from "node:url";
-import { expandInstalledRecoveryLanes } from "./e2e/lib/upgrade-survivor/installed-recovery-cases.mjs";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { compareReleaseVersions, parseReleaseVersion } from "./lib/release-version.mjs";
 import { expandUpdateFirstHopCompatLanes } from "./lib/update-first-hop-lanes.mjs";
@@ -80,9 +79,7 @@ export function planTargetedDockerLaneGroups({
   upgradeSurvivorScenarios = "",
 } = {}) {
   // Each recorded first-hop source becomes its own job.
-  const selectedLanes = expandInstalledRecoveryLanes(
-    expandUpdateFirstHopCompatLanes(splitTokens(lanes)),
-  );
+  const selectedLanes = expandUpdateFirstHopCompatLanes(splitTokens(lanes));
   if (selectedLanes.length === 0) {
     throw new Error("docker_lanes is required when planning targeted Docker lane groups.");
   }
@@ -226,13 +223,8 @@ export function planTargetedDockerLaneGroups({
     if (BASELINE_SHARDED_LANES.has(lane) && requestedScenarios.length > 1) {
       flushPending();
       for (const baselineSpec of baselineSpecs.length > 0 ? baselineSpecs : [undefined]) {
-        // Filter at the policy owner before partitioning so old baselines cannot
-        // receive a shard containing only scenarios they never supported.
-        const scenarios = survivorScenarios.filter((scenario) =>
-          supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
-        );
         const label = [lane, baselineSpec].filter(Boolean).map(sanitizeLabel).join("-");
-        for (const [index, scenario] of scenarios.entries()) {
+        for (const [index, scenario] of survivorScenarios.entries()) {
           addGroup({
             docker_lanes: lane,
             label: `${label}-scenarios-${index + 1}`,

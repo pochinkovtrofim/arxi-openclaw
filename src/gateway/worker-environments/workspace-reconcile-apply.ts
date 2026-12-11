@@ -158,17 +158,33 @@ export async function applyStagedWorkerWorkspace(
         buildCacheInputs && [...buildCacheInputs],
       ),
     );
-    // Git workspaces must keep the eligibility boundary established at dispatch.
-    // Local-only ignored files are outside both manifests and must never enter the accepted state.
-    const includePaths =
-      preparedPaths && params.additionalPaths?.size
-        ? new Set([...preparedPaths, ...params.additionalPaths])
-        : preparedPaths;
     const inspectPaths = () => {
       params.onPhase?.("preflight");
       return preflightWorkspaceApply({ root, ...preflightInput });
     };
     const preflight = await inspectPaths();
+    const includePaths =
+      preparedPaths && new Set([...preparedPaths, ...(params.additionalPaths ?? [])]);
+    if (includePaths) {
+      // Worker-selected names cannot enroll preexisting Gateway-only bytes, even
+      // when both sides contain the same value. The pre-apply plan owns new paths.
+      for (const entryPath of currentNodes.keys()) {
+        if (
+          !baseNodes.has(entryPath) &&
+          !params.additionalPaths?.has(entryPath) &&
+          !preflight.applyPaths.has(entryPath)
+        ) {
+          includePaths.delete(entryPath);
+        }
+      }
+      // An existing local directory can contain a newly applied worker file.
+      for (const entryPath of includePaths) {
+        const separator = entryPath.lastIndexOf("/");
+        if (separator !== -1) {
+          includePaths.add(entryPath.slice(0, separator));
+        }
+      }
+    }
     const acceptReconciled = async (
       reconcile: Extract<typeof acceptance, { kind: "reconcile" | "checkpoint" }>,
       preparedPreflight?: Awaited<ReturnType<typeof inspectPaths>>,
@@ -251,7 +267,8 @@ export async function applyStagedWorkerWorkspace(
       stagingRoot: params.stagingRoot,
       baseEntries,
       appliedEntries,
-      publicationCopy: acceptance.kind === "checkpoint",
+      publicationCopy:
+        acceptance.kind === "checkpoint" && typeof params.journal.begin === "function",
     });
     // Preparation may run beside guest writes; fence them before confirming the plan.
     await params.freezeTarget?.();
@@ -275,7 +292,7 @@ export async function applyStagedWorkerWorkspace(
       basePack: snapshot.basePack,
     };
     params.assertCurrent?.();
-    await params.journal.begin(journal, snapshot.publicationPack);
+    await params.journal.begin?.(journal, snapshot.publicationPack);
     try {
       params.onPhase?.("apply");
       const temporary = await prepareWorkspaceTemporaryDirectory("openclaw-workspace-apply-input-");
@@ -292,7 +309,12 @@ export async function applyStagedWorkerWorkspace(
                 currentNodes,
                 applyPaths: preflight.applyPaths,
               }),
-              appliedEntries,
+              // Confirmed preflight already established existing file/symlink types.
+              // Only new paths or replaced directories can need derived-child cleanup.
+              appliedEntries: appliedEntries.filter((entry) => {
+                const base = baseNodes.get(entry.path);
+                return !base || base.type === "directory";
+              }),
               buildCacheInputs,
               patchPath,
             },

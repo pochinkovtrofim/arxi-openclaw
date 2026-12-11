@@ -19,10 +19,12 @@ import * as sessionReads from "../config/sessions/session-entry-read-runtime.js"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
+import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -33,10 +35,8 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import {
-  createAdmittedRunOperatorAuthority,
-  readAdmittedRunOperatorAuthority,
-} from "./admitted-run-context.js";
+import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
@@ -80,6 +80,7 @@ let config: OpenClawConfig;
 const receipts: sessionEvents.SessionEventReceipt[] = [];
 const cronInvocation = () => new Map([["nightly", { nextCheckEnabled: false }]]);
 const enqueue = sessionEvents.enqueueSessionEventForHost;
+const WAKE_WAIT = { timeout: 5_000 };
 
 beforeAll(async () => {
   const { default: autoreview } = await loadBundledPluginFacade<{
@@ -124,6 +125,7 @@ afterEach(async () => {
   }
   await Promise.all(receipts.map((receipt) => receipt.settled));
   receipts.length = 0;
+  checkedReceipts = 0;
   vi.restoreAllMocks();
   resetProcessRegistryForTests();
   resetSystemEventsForTest();
@@ -145,7 +147,12 @@ async function seedOrigin(sessionKey: string, spawnedBy?: string) {
   );
 }
 
+let checkedReceipts = 0;
+
 async function completion(signal: AbortSignal) {
+  // A completion waits about a second for others to share its turn.
+  await vi.waitFor(() => expect(receipts.length).toBeGreaterThan(checkedReceipts), WAKE_WAIT);
+  checkedReceipts = receipts.length;
   const receipt = expectDefined(receipts.at(-1), "ordinary completion receipt");
   expect(await withinTest(receipt.accepted, signal)).toEqual({ ok: true });
   const outcome = await withinTest(receipt.settled, signal);
@@ -521,6 +528,12 @@ test.for([
 test.for([
   { label: "share the next turn", runIds: ["run-0", "run-0", "run-0"], turns: [[1], [2, 3]] },
   {
+    label: "share their live output when the owed store is unavailable",
+    runIds: ["live", "live", "live"],
+    turns: [[1], [2, 3]],
+    storeUnavailable: true,
+  },
+  {
     label: "keep separate launch runs apart",
     runIds: ["run-0", "run-0", "run-1"],
     turns: [[1], [2], [3]],
@@ -534,6 +547,11 @@ test.for([
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
+  if (testCase.storeUnavailable) {
+    const unavailable = new Error("Owed result store is unavailable");
+    vi.spyOn(owedResults, "owe").mockRejectedValue(unavailable);
+    vi.spyOn(owedResults, "fold").mockRejectedValue(unavailable);
+  }
   const sessionKey = `agent:main:dashboard:batched-${runIds.join("-")}`;
   await seedOrigin(sessionKey);
   const gate = createDeferredCore();
@@ -747,7 +765,7 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   const calls = wakes.mock.calls.length;
   await fs.writeFile(release, "release");
   await withinTest(waitForExecScope(sessionKey), signal);
-  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
 });
 
 test("does not promise a hidden subagent without sessions_yield an exit wake", async ({
@@ -804,9 +822,13 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
     // A run that ended without yielding gets a passive notice; a yielded run gets a wake turn.
-    expect(
-      wakes.mock.calls.filter(([, options]) => options.sessionKey === sessionKey),
-    ).toHaveLength(yielded ? 1 : 0);
+    await vi.waitFor(
+      () =>
+        expect(
+          wakes.mock.calls.filter(([, options]) => options.sessionKey === sessionKey),
+        ).toHaveLength(yielded ? 1 : 0),
+      WAKE_WAIT,
+    );
   }
   expect(wakes.mock.calls.at(-1)?.[1]).toMatchObject({ source: "exec", sourceRunId: "hidden-run" });
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
@@ -918,23 +940,21 @@ test("reports manual collection after destination capture fails, then recovers o
   }
 });
 
-test.for(["completed", "revoked", "missing"] as const)(
+test.for(["completed", "retry", "revoked", "missing"] as const)(
   "keeps the original guest review authority through exec completion: %s",
   async (scenario, { signal }) => {
     const sessionKey = `agent:main:guest-review-${scenario}`;
     await seedOrigin(sessionKey);
     const revoked = new AbortController();
     let references = 1;
-    const authority = createAdmittedRunOperatorAuthority({
+    const authority = createTestOperatorAuthority({
       profileId: "original-guest",
       scopes: ["operator.write"],
       signal: revoked.signal,
-      assertCurrent() {
-        if (!references) {
-          throw new Error("original source released");
-        }
-      },
       retain() {
+        if (references === 0) {
+          throw new Error("Guest requester was already released");
+        }
         references++;
         return () => {
           references--;
@@ -945,16 +965,25 @@ test.for(["completed", "revoked", "missing"] as const)(
         allows: (ref) => ref.provider === "mock-openai" && ref.model === "gpt-5.6-luna",
       },
     });
-    const admin = createAdmittedRunOperatorAuthority({
+    const admin = createTestOperatorAuthority({
       profileId: "another-admin",
       scopes: ["operator.admin"],
-      assertCurrent() {},
     });
     const enqueueFromAdmin = await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey, operatorAuthority: admin },
       () =>
         AsyncLocalStorage.bind((...args: Parameters<typeof enqueue>) => {
-          const receipt = enqueue(...args);
+          const [text, options] = args;
+          const interruptFirstWake = scenario === "retry" && receipts.length === 0;
+          const receipt = enqueue(text, {
+            ...options,
+            assertAcceptanceCurrent: () => {
+              options.assertAcceptanceCurrent?.();
+              if (interruptFirstWake && receipts.length > 0) {
+                throw new GatewayOperatorAccessUnavailableError();
+              }
+            },
+          });
           receipts.push(receipt);
           return receipt;
         }),
@@ -1038,7 +1067,8 @@ test.for(["completed", "revoked", "missing"] as const)(
       } else {
         await completion(signal);
       }
-      expect(references).toBe(0);
+      // The stored retry releases its requester after reconciling the last settled receipt.
+      await vi.waitFor(() => expect(references).toBe(0));
     } finally {
       proceed.resolve();
       await withinTest(waitForExecScope(sessionKey), signal);

@@ -9,6 +9,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
+import { normalizeBaseUrl } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -93,6 +94,21 @@ type MediaEntryRunParams = {
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
 };
+
+export function resolveImageRequestEndpoint(
+  config: MediaUnderstandingConfig | undefined,
+  entry: MediaUnderstandingModelConfig | undefined,
+) {
+  const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
+  const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
+  if (!baseUrl) {
+    return undefined;
+  }
+  return {
+    baseUrl,
+    headers: { ...(baseUrl === imageBaseUrl ? config?.headers : undefined), ...entry?.headers },
+  };
+}
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {
   const { capability, entry, cfg } = params;
@@ -197,6 +213,7 @@ export function resolveModelEntries(params: {
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
   modelOverride?: ProviderModelRef;
+  defaultModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -231,13 +248,22 @@ export function resolveModelEntries(params: {
     // configured descriptor (credential owner, transport) only for the same provider/model.
     const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
     const model = params.modelOverride.model.trim();
-    const exact = entries.find(
+    const candidates = entries.filter(
       ({ entry }) =>
         (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
-        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider &&
-        entry.model?.trim() === model,
+        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
     );
-    return [exact ?? { entry: { provider, model } }];
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    if (exact) {
+      return [exact];
+    }
+    if (params.defaultModel === model) {
+      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
+      if (implicit) {
+        return [{ ...implicit, entry: { ...implicit.entry, model } }];
+      }
+    }
+    return [{ entry: { provider, model } }];
   }
   return entries;
 }

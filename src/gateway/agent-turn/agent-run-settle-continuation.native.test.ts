@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -18,8 +19,8 @@ import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
 import {
   ensureCanonicalUserProfileForEmail,
   setCanonicalUserProfileDisplayName,
@@ -47,7 +48,7 @@ function makeTurnParams(
   runId: string,
   overrides: Partial<Omit<TurnParams, "request">> & {
     request?: Partial<TurnParams["request"]>;
-  } = {},
+  },
 ): TurnParams {
   return {
     assertCurrent: () => {},
@@ -65,6 +66,7 @@ function makeTurnParams(
     offloadedRefs: [],
     runId,
     client: null,
+    senderIsOwner: false,
     context: createAgentTurnTestContext(),
     ...overrides,
     request: { message, idempotencyKey: runId, ...overrides.request },
@@ -319,32 +321,22 @@ describe("requester-settle processing survives later user turns", () => {
     },
   );
 
-  it.each([false, true])("reopens interrupted completion input (direct=%s)", async (direct) => {
-    const prepareCompletion = (overrides: Partial<TurnParams> = {}) =>
-      prepare({
-        ...(direct
-          ? {
-              settleWakeReplay: undefined,
-              subagentCompletions: [{ runId: "child", sessionKey: sourceSessionKey }],
-            }
-          : {}),
-        ...overrides,
-      });
+  it("reopens the same consumed settle input after the shutdown owner interrupts it", async () => {
     const controller = new AbortController();
-    const original = await prepareCompletion({ abortSignal: controller.signal });
+    const original = await prepare({ abortSignal: controller.signal });
     await original.recorder!.persistApproved();
     controller.abort(createAgentRunRestartAbortError());
     await original.recorder!.waitForPendingInputSettlement!();
     expect(completion(original)).toMatchObject({ reason: "cancelled", stopReason: "restart" });
     await release(original, "interrupted");
     rotateAgentEventLifecycleGeneration();
-    const replay = await prepareCompletion();
+    const replay = await prepare();
     expectNoReconciliation(replay);
     await replay.recorder!.persistApproved();
     await expectUserInputs(scope(), 1);
     await complete(replay);
     await release(replay);
-    await expectCompletedReplay(await loadTranscriptEvents(scope()), prepareCompletion);
+    await expectCompletedReplay(await loadTranscriptEvents(scope()));
   });
 
   it("cannot publish a cancellation after losing completion authority", async () => {
@@ -460,6 +452,34 @@ describe("requester-settle processing survives later user turns", () => {
     await expectCompletedReplay(before, preparePeer);
     expect(reads.command).not.toHaveBeenCalled();
   });
+
+  it("persists hidden returned peer-delivery notices with display=false", async () => {
+    const delivery: Parameters<typeof withSessionSendDelivery>[0]["delivery"] = {
+      version: 1,
+      runId,
+      source: { agentId: "main", sessionId: "peer-source", sessionKey: sourceSessionKey },
+      target: { agentId: "main", sessionId, sessionKey },
+      sandboxed: false,
+      message: "sessions_send delivery failed",
+      returnedResult: { extraSystemPrompt: "Report the failure.", hideInput: true },
+    };
+    const hidden = await withSessionSendDelivery({ delivery }, () =>
+      prepare({
+        settleWakeReplay: undefined,
+        inputProvenance: { kind: "inter_session", sourceSessionKey, sourceTool: "sessions_send" },
+      }),
+    );
+    expect(hidden.recorder!.getPendingInputMessage!()).toMatchObject({ display: false });
+    await hidden.recorder!.persistApproved();
+    await complete(hidden);
+    await release(hidden);
+    expect(await loadTranscriptEvents(scope())).toContainEqual(
+      expect.objectContaining({
+        type: "message",
+        message: expect.objectContaining({ role: "user", display: false }),
+      }),
+    );
+  });
 });
 
 it("keeps the committed child target and later owner metadata through input persistence", async () => {
@@ -563,11 +583,22 @@ it.each([
     const { profile: original } = await rename(originalName);
     const clientFor = (displayName: string | null, profileId = profile.id, resumed = false) =>
       createSyntheticPluginRuntimeClient({
-        agentToolCaller: {
-          agentId: "main",
-          sessionKey,
-          requesterOrigin: { sessionKey, operatorProfileId: profileId },
-        },
+        operatorRunAuthority: resumed
+          ? createTestOperatorAuthority({ profileId, scopes: [] })
+          : undefined,
+        agentToolCaller: resumed
+          ? undefined
+          : {
+              agentId: "main",
+              sessionKey,
+              requesterOrigin: {
+                sessionKey,
+                operatorProfileId: profileId,
+                messageProvider: "webchat",
+                chatType: "direct",
+                senderId: profileId,
+              },
+            },
         authenticatedUserProfile: resumed
           ? undefined
           : {
@@ -612,7 +643,7 @@ it.each([
       await expect(prepareAndRelease(retryParams)).rejects.toThrow("already admitted");
       for (const mismatch of [
         { message: "Changed result", effectiveTranscriptInputText: "Changed result" },
-        { client: clientFor(original.displayName, "different-profile") },
+        { client: clientFor(original.displayName, "different-profile", restored) },
       ]) {
         await expect(prepareAndRelease({ ...retryParams, ...mismatch })).rejects.toThrow(
           "conflicts with the accepted input",

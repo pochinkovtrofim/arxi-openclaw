@@ -8,10 +8,7 @@ import {
   splitTelegramHtmlChunks,
   telegramHtmlToPlainTextFallback,
 } from "./format.js";
-import type {
-  InputRichBlock,
-  TelegramRichBlocksDegradationReason,
-} from "./rich-block-model.js";
+import type { InputRichBlock, TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
 import {
   buildTelegramRichMarkdownPlan,
   splitTelegramRichMessageTextChunks,
@@ -61,7 +58,9 @@ function htmlPage(
   plainText = telegramHtmlToPlainTextFallback(htmlText),
 ): TelegramTextDeliveryPage {
   const literalOnly =
-    /^<pre><code(?: class="language-[^"]*")?>[^<]*<\/code><\/pre>$|^<pre>[^<]*<\/pre>$/u.test(htmlText)
+    /^<pre><code(?: class="language-[^"]*")?>[^<]*<\/code><\/pre>$|^<pre>[^<]*<\/pre>$/u.test(
+      htmlText,
+    )
       ? "pre"
       : /^<code>[^<]*<\/code>\n?$/u.test(htmlText)
         ? "code"

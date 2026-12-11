@@ -30,7 +30,7 @@ afterEach(async () => {
 const catalogs: Array<ReturnType<typeof createCodeModeHarness>["ctx"]> = [];
 
 function sessionStoreHarness(
-  executor: "node" | "quickjs" = "node",
+  executor: "node" = "node",
   manager = SessionManager.inMemory(),
   targets: AnyAgentTool[] = [],
 ) {
@@ -48,7 +48,8 @@ function sessionStoreHarness(
   };
 }
 
-describe.each(["node", "quickjs"] as const)("%s session store bridge", (executor) => {
+// extensions/code-mode-quickjs is pruned in this fork; Ro runs code mode on "node" only.
+describe.each(["node"] as const)("%s session store bridge", (executor) => {
   it("keeps detached JSON across cells, deletes keys, and rejects invalid keys", async () => {
     const h = sessionStoreHarness(executor);
     const saved = resultDetails(

@@ -7,12 +7,14 @@ import { deriveSessionMetaPatch } from "../config/sessions/metadata.js";
 import { patchSessionEntryCore, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveChatSendCallerContext } from "../gateway/server-methods/gateway-client-identity.js";
 import { createSessionMutationTestClient } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
+import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import { createAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
   applyCodeModeCatalog,
@@ -23,6 +25,7 @@ import { prepareConversationCapabilityProfile } from "./conversation-capability-
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
+import { withCronManagementCaller } from "./tools/cron-tool.management.test-support.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 vi.mock("./openclaw-plugin-tools.js", async (importOriginal) => ({
@@ -109,7 +112,7 @@ async function webchatSession(clientKind: "browser" | "cli" | "acp" = "browser")
       sourceTool: "subagent_announce",
     },
   };
-  return { sessionKey, operator, wake, update, callerContext };
+  return { sessionKey, sessionConfig, operator, wake, update, callerContext };
 }
 
 it.each(["browser", "cli", "acp"] as const)(
@@ -132,16 +135,16 @@ it.each(["browser", "cli", "acp"] as const)(
         prompt: buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []),
       };
     };
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
+    const operatorAuthority = createTestOperatorAuthority({
       profileId: "prefix-operator",
       scopes: ["operator.write"],
       signal: new AbortController().signal,
-      assertCurrent: () => {},
     });
     const expected = await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey, operatorAuthority },
       () => render(operator),
     );
+    expect(expected.names).toContain("message");
     expect(expected.names).toContain("sessions_create");
     expect(expected.names.includes("ask_user")).toBe(clientKind !== "acp");
     expect(createOpenClawCodingTools(operator).some((tool) => tool.name === "screen")).toBe(
@@ -169,6 +172,74 @@ it.each(["browser", "cli", "acp"] as const)(
   },
 );
 
+it("retains WebChat prompt reactions independently of an external delivery route", async () => {
+  const { operator, wake, update, callerContext } = await webchatSession();
+  const external = {
+    Provider: "telegram",
+    Surface: "telegram",
+    OriginatingChannel: "telegram",
+    To: "telegram:owner",
+    ChatType: "direct",
+  } as const;
+  await update(external);
+  // A WebChat operator declaration must not replace the configured external route.
+  await update({ ...callerContext, OriginatingChannel: "telegram" });
+  const render = (options: ToolOptions) => {
+    const message = createOpenClawCodingTools(options).find((tool) => tool.name === "message")!;
+    expect(message.parameters).toHaveProperty(
+      "properties.action.enum",
+      expect.arrayContaining(["react"]),
+    );
+    return JSON.stringify({ parameters: message.parameters, description: message.description });
+  };
+  const normal = render(operator);
+  await update({ Provider: "webchat", InputProvenance: wake.inputProvenance });
+  expect(render({ ...wake, sourceReplyDeliveryMode: "message_tool_only" })).toBe(normal);
+  expect(render(operator)).toBe(normal);
+});
+
+it("keeps the message definition when a channel turn or outbound send follows WebChat", async () => {
+  const { sessionKey, sessionConfig, operator, update, callerContext } = await webchatSession();
+  const external = {
+    Provider: "telegram",
+    Surface: "telegram",
+    OriginatingChannel: "telegram",
+    To: "telegram:owner",
+    ChatType: "direct",
+  } as const;
+  await update(external);
+  await update({ ...callerContext, OriginatingChannel: "telegram" });
+  const channelTurn: ToolOptions = {
+    ...operator,
+    messageProvider: "telegram",
+    messageChannel: "telegram",
+    messageTo: "telegram:owner",
+    clientCaps: undefined,
+  };
+  const render = (options: ToolOptions) =>
+    surface(createOpenClawCodingTools(options).filter((tool) => tool.name === "message"));
+  const expected = render(operator);
+  expect(expected).toHaveLength(1);
+  // Telegram delivers the next prompt on the same session.
+  await update(external);
+  expect(render(channelTurn)).toEqual(expected);
+  // The agent's own Telegram send records the route through outbound bookkeeping.
+  await ensureOutboundSessionEntry({
+    cfg: sessionConfig,
+    channel: "telegram",
+    route: {
+      sessionKey,
+      baseSessionKey: sessionKey,
+      peer: { kind: "direct", id: "owner" },
+      chatType: "direct",
+      from: "telegram:owner",
+      to: "telegram:owner",
+    },
+  });
+  expect(render(channelTurn)).toEqual(expected);
+  expect(render(operator)).toEqual(expected);
+});
+
 it.each([true, false])(
   "keeps GitHub definitions and the catalog across operator and wake turns (publication=%s)",
   async (githubPublicationAvailable) => {
@@ -190,10 +261,9 @@ it.each([true, false])(
         prompt: buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []),
       };
     };
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
+    const operatorAuthority = createTestOperatorAuthority({
       profileId: "prefix-operator",
       scopes: ["operator.write"],
-      assertCurrent: () => {},
     });
     const expected = await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey: session.sessionKey!, operatorAuthority },
@@ -220,10 +290,29 @@ it("refuses a wake-turn screen call without a requesting UI through the executio
     expect(result.details).toMatchObject({ gated: true });
     expect(JSON.stringify(result.content)).toContain("open Control UI");
     expect(JSON.stringify(result.content)).toContain(
-      senderIsOwner ? "requires a connected requesting client" : "needs the owner's authority",
+      senderIsOwner
+        ? "requires a connected requesting client"
+        : "needs the Gateway owner's authority",
     );
   }
 });
+
+it.each(["channel-owner", "unknown"] as const)(
+  "offers one automations definition with and without a %s cron management grant",
+  async (origin) => {
+    const turn = { ...userTurn, sessionKey: "agent:main:control-ui" };
+    const runId = `run-cron-manager-${origin}`;
+    const granted = await withCronManagementCaller(
+      runId,
+      async () => surface(createOpenClawCodingTools({ ...turn, runId, sessionId: "granted" })),
+      origin,
+    );
+    expect(granted.some((tool) => tool.includes('"name":"automations"'))).toBe(true);
+    // Another session id leaves nothing in process memory to carry the granted listing.
+    const ungranted = { ...turn, runId: "run-no-grant", sessionId: "fresh" };
+    expect(surface(createOpenClawCodingTools(ungranted))).toEqual(granted);
+  },
+);
 
 beforeEach(() => {
   setRuntimeConfigSnapshot(config);
@@ -311,10 +400,25 @@ it("offers the same message definition on a source-bound completion turn", () =>
 it.each(["agent:main:operator-task", "agent:main:telegram:direct:owner"])(
   "keeps message definitions stable across CLI, recovery, and announce sources in %s",
   (sessionKey) => {
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "telegram" }),
+            actions: { describeMessageTool: () => ({ actions: ["send"] }) },
+          },
+        },
+      ]),
+    );
     const messageDefinition = (options: ToolOptions) => {
-      const tool = createOpenClawCodingTools({ ...session, ...options, sessionKey }).find(
-        (entry) => entry.name === "message",
-      )!;
+      const tool = createOpenClawCodingTools({
+        ...session,
+        ...options,
+        sessionKey,
+      }).find((entry) => entry.name === "message")!;
+      expect(tool).toBeDefined();
       return JSON.stringify({ description: tool.description, parameters: tool.parameters });
     };
     const cli = messageDefinition({ messageProvider: undefined, messageTo: undefined });

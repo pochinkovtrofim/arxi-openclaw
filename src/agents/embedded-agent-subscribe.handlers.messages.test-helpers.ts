@@ -34,7 +34,9 @@ export function updateMessage(
 
 export function endMessage(context: Context, event: { message: unknown }) {
   // Message-end coverage includes malformed content and partial provider usage.
-  return handleMessageEnd(context, { type: "message_end", ...event } as MessageEvent);
+  return handleMessageEnd(context, { type: "message_end", ...event } as Parameters<
+    typeof handleMessageEnd
+  >[1]);
 }
 
 export function createMessageUpdateContext(
@@ -60,6 +62,7 @@ export function createMessageUpdateContext(
       directives.consume(text, options),
     ),
     getPartialReplySourceText: () => directives.sourceText,
+    getPartialReplySourceAppend: () => directives.sourceAppend,
     emitReasoningStream: params.emitReasoningStream ?? vi.fn(),
     flushBlockReplyBuffer: params.flushBlockReplyBuffer ?? vi.fn(),
     flushAssistantStream: vi.fn(),

@@ -420,6 +420,14 @@
           "sonnet": { "type": "string", "pattern": "^claude-" }
         }
       },
+      "defaultContextWindow": {
+        "type": "string",
+        "enum": ["200k", "1m"]
+      },
+      "contextTokenBudget": {
+        "type": "integer",
+        "minimum": 1
+      },
       "deferredTools": {
         "type": "array",
         "uniqueItems": true,
@@ -478,6 +486,14 @@
       "label": "Claude CLI History Recovery",
       "help": "Controls whether a fresh Claude CLI session that runs on the native Claude login can receive the conversation's saved OpenClaw history."
     },
+    "defaultContextWindow": {
+      "label": "Default Claude Context Window",
+      "help": "Default selectable context window (200k or 1m) for Claude CLI runs when a session has not chosen one explicitly."
+    },
+    "contextTokenBudget": {
+      "label": "Claude CLI Context Token Budget",
+      "help": "Optional upper bound (in tokens) on Claude CLI context budgeting and auto-compaction (for example 300000 or 400000 inside a 1m window)."
+    },
     "deferredTools": {
       "label": "OpenClaw Tools Loaded on Demand",
       "help": "Off by default. OpenClaw tool names, or prefixes ending in *, that Claude Code keeps behind its tool search on claude-cli turns instead of sending their schemas with every request. They stay callable once Claude loads them. Takes effect only on runs that keep managed native tools, which then also keep Claude Code's ToolSearch. Suits large, rarely used tools; needs Claude Code 2.1.285 or later."
@@ -500,7 +516,7 @@
     },
     "subagentModels": {
       "label": "Claude Code Subagent Models",
-      "help": "With turnModelOnly: full Claude model ids for the haiku and sonnet aliases. A subagent that names one of them then runs on that model; one that names no model stays on the turn's model."
+      "help": "With turnModelOnly: full Claude model ids for the haiku and sonnet aliases. A subagent that names one of them runs on that model, and Claude Code's small fast utility calls use haiku (or sonnet if haiku is unset); a subagent that names no model stays on the turn's model."
     },
     "historyRecovery.attestNativeLogin": {
       "label": "Attest Native Claude Login",

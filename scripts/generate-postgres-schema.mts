@@ -7,18 +7,6 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import {
-  LOGBOOK_SCHEMA_VERSION,
-  SCHEMA as LOGBOOK_SCHEMA_SQL,
-} from "../extensions/logbook/src/store-schema.ts";
-import {
-  TEAM_REPORTS_SCHEMA_SQL,
-  TEAM_REPORTS_SCHEMA_VERSION,
-} from "../extensions/team-reports/src/store-schema.ts";
-import {
-  SCHEMA_VERSION,
-  WORKBOARD_SCHEMA_SQL,
-} from "../extensions/workboard/src/workboard-schema.ts";
 import { MEMORY_PATH_POSTGRES_INDEXES } from "../packages/memory-host-sdk/src/host/memory-path-postgres.ts";
 import { CLIENT_CREDENTIAL_LEGACY_TABLES_SQL } from "../src/infra/client-credential-schema.ts";
 import {
@@ -192,7 +180,9 @@ async function generatePluginPostgresSchema(source: {
   }
 }
 
-export function generateWorkboardPostgresSchema() {
+export async function generateWorkboardPostgresSchema() {
+  const { SCHEMA_VERSION, WORKBOARD_SCHEMA_SQL } =
+    await import("../extensions/workboard/src/workboard-schema.ts");
   return generatePluginPostgresSchema({
     id: "workboard",
     label: "Workboard",
@@ -201,7 +191,9 @@ export function generateWorkboardPostgresSchema() {
   });
 }
 
-export function generateLogbookPostgresSchema() {
+export async function generateLogbookPostgresSchema() {
+  const { LOGBOOK_SCHEMA_VERSION, SCHEMA: LOGBOOK_SCHEMA_SQL } =
+    await import("../extensions/logbook/src/store-schema.ts");
   return generatePluginPostgresSchema({
     id: "logbook",
     label: "Logbook",
@@ -667,6 +659,8 @@ async function checkPostgresCatalog(connection: string): Promise<void> {
 }
 
 async function generateTeamReportsPostgresSchema(verify: boolean) {
+  const { TEAM_REPORTS_SCHEMA_SQL, TEAM_REPORTS_SCHEMA_VERSION } =
+    await import("../extensions/team-reports/src/store-schema.ts");
   const { DatabaseSync } = await import("node:sqlite");
   using db = new DatabaseSync(":memory:");
   db.exec(TEAM_REPORTS_SCHEMA_SQL);
@@ -853,7 +847,10 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       }
     }
     console.log(JSON.stringify(result.report.summary, null, 2));
-    if (!values.out) {
+    if (
+      !values.out &&
+      fs.existsSync(path.join(ROOT, "extensions/team-reports/src/store-schema.ts"))
+    ) {
       await generateTeamReportsPostgresSchema(Boolean(values.verify));
     }
     if (values["verify-psql"]) {

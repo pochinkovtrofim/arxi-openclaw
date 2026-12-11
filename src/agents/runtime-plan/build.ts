@@ -172,7 +172,6 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       runtimeHandle: providerRuntimeHandleForPlugins,
       modelApi: overrides?.modelApi ?? modelApi,
       model: asProviderRuntimeModel(overrides?.model) ?? model,
-      directApiKey: overrides?.directApiKey,
     });
   const resolveTransportExtraParams = (
     overrides: Parameters<AgentRuntimePlan["transport"]["resolveExtraParams"]>[0] = {},
@@ -204,6 +203,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       modelId: params.modelId,
       runtimeId: params.harnessRuntime ?? params.harnessId ?? "openclaw",
       route: auth.modelRoute,
+      advertised: params.cyberAccessPrograms,
     });
     return cyber === undefined ? extraParams : { ...extraParams, accessPrograms: { cyber } };
   };

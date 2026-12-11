@@ -91,6 +91,8 @@ export function normalizeCronScheduledMcpToolBindings(
 export type CronScheduledToolCallerOrigin =
   | { kind: "external"; channel: string }
   | { kind: "local" }
+  /** Stored read origin only; never a local-host or native channel grant. */
+  | { kind: "control-ui" }
   | { kind: "unknown" };
 
 /** Invalid, legacy, or incomplete origin facts stay explicitly unknown. */
@@ -104,6 +106,9 @@ export function normalizeCronScheduledToolCallerOrigin(
   const keys = Object.keys(input);
   if (input.kind === "local" && keys.every((key) => key === "kind")) {
     return { kind: "local" };
+  }
+  if (input.kind === "control-ui" && keys.length === 1) {
+    return { kind: "control-ui" };
   }
   if (input.kind === "unknown" && keys.every((key) => key === "kind")) {
     return { kind: "unknown" };

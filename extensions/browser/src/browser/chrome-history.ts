@@ -1,5 +1,6 @@
 /** Read recent visits from an OpenClaw-managed Chromium profile. */
 import path from "node:path";
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import {
   openNodeSqliteDatabase,
   prepareSqliteReadOnlyLocationSync,
@@ -106,12 +107,14 @@ function normalizeLiveNavigation(entry: CdpNavigationEntry): BrowserHistoryEntry
 export async function readManagedChromeLiveHistory(params: {
   profileCtx: ProfileContext;
   pw: PwAiModule;
+  cdpPolicy: SsrFPolicy;
 }): Promise<BrowserHistoryEntry[]> {
   const tabs = await params.profileCtx.listTabs();
   const histories = await Promise.allSettled(
     tabs.slice(0, MAX_HISTORY_LIMIT).map(async (tab) => {
       const page = await params.pw.getPageForTargetId({
         cdpUrl: params.profileCtx.profile.cdpUrl,
+        cdpPolicy: params.cdpPolicy,
         targetId: tab.targetId,
       });
       const result = (await params.pw.withPageScopedCdpClient({

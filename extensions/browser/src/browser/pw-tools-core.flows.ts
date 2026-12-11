@@ -1,3 +1,4 @@
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { readFlowCapture } from "./flow-capture.js";
 import { sanitizeExchange, siteOf, type FlowExchange } from "./flows.js";
 import { ensurePageState, getPageForTargetId } from "./pw-session.js";
@@ -5,6 +6,7 @@ import { ensurePageState, getPageForTargetId } from "./pw-session.js";
 /** The tab's recent data exchanges with cookies and credentials removed. */
 export async function getFlowCaptureViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
 }): Promise<{ exchanges: FlowExchange[]; pageUrl: string }> {
   const page = await getPageForTargetId(opts);
@@ -21,6 +23,7 @@ const PAGE_FETCH_MAX_CHARS = 1024 * 1024;
  */
 export async function flowPageFetchViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   url: string;
   method: string;
