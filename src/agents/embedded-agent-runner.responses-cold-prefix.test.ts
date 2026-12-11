@@ -24,6 +24,7 @@ import { bindSessionMcpRuntimeTestScheduler } from "./agent-bundle-mcp-manager.t
 import { upsertAuthProfileAsync } from "./auth-profiles/profiles.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wire.test-support.js";
+import { resolveSessionBoundaryPromptCacheKey } from "./embedded-agent-runner/run/session-boundary-prompt-cache-key.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
 import { prepareInternalSessionEffectsSession } from "./internal-session-effects.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
@@ -529,9 +530,18 @@ it.each([
             admission.close();
           }
         }
-        // ChatGPT sign-in keys its cache by session. An Azure host is not a native OpenAI
+        // ChatGPT sign-in keys its cache by agent and model (#194). An Azure host is not a native OpenAI
         // endpoint, so it sends no prompt_cache_key unless compat.supportsPromptCacheKey is set.
-        const cacheKey = api === "azure-openai-responses" ? undefined : `${sessionId}:0`;
+        const cacheKey =
+          api === "azure-openai-responses"
+            ? undefined
+            : resolveSessionBoundaryPromptCacheKey({
+                api,
+                boundaryCount: 0,
+                sessionId,
+                agentId: "main",
+                modelId: model,
+              });
         expect(requests.map((request) => request.prompt_cache_key)).toEqual([cacheKey, cacheKey]);
         assertStableProviderPrefix(prefixes[0]!, prefixes[1]!, { label: `${api} turn 2` });
       } finally {

@@ -68,7 +68,29 @@ it("rejects invalid thinking before preparing a model", async () => {
 
 it("names the selected model's row levels for invalid thinking", async () => {
   const plan = await planFor({
-    cfg: configFor({ subagents: { model: "moonshot/kimi-k3" } }),
+    cfg: {
+      ...configFor({ subagents: { model: "custom-row/max-only" } }),
+      models: {
+        providers: {
+          "custom-row": {
+            baseUrl: "https://api.example.com/v1",
+            api: "openai-completions",
+            models: [
+              {
+                id: "max-only",
+                name: "Max Only",
+                reasoning: true,
+                input: ["text"],
+                contextWindow: 128_000,
+                maxTokens: 16_384,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                compat: { thinkingLevels: ["max"] },
+              },
+            ],
+          },
+        },
+      },
+    },
     thinkingOverrideRaw: "banana",
   });
   expect(plan).toMatchObject({

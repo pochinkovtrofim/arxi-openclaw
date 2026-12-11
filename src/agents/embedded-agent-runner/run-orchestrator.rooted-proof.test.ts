@@ -48,7 +48,7 @@ it.each([false, true])(
   async (admitted) => {
     const taskWorkspace = state.statePath("cron-task");
     await state.writeText("cron-task/task.txt", "task fixture");
-    const toolsAllow = ["read", "write", "session_status", "llm-task", "memory-core"];
+    const toolsAllow = ["read", "write", "session_status", "skill_workshop", "memory-core"];
     const config: OpenClawConfig = {
       ...configFor("proof", "http://127.0.0.1:1/v1", {
         apiKey: "synthetic-proof-key",
@@ -67,9 +67,9 @@ it.each([false, true])(
         },
       },
       plugins: {
-        allow: ["llm-task", "memory-core"],
+        allow: ["skill-workshop", "memory-core"],
         // The memory slot keeps memory-core's selected tools disabled: a settled generation outcome.
-        entries: { "llm-task": { enabled: true }, "memory-core": { enabled: true } },
+        entries: { "skill-workshop": { enabled: true }, "memory-core": { enabled: true } },
         slots: { memory: "none" },
       },
       skills: { load: { watch: false } },
@@ -119,7 +119,7 @@ it.each([false, true])(
         "admitted plugin generation",
       );
       expect(getPreparedModelRuntimeBorrowedSnapshot(generation)).toBeDefined();
-      expect(toolBase.toolsRaw.some((tool) => tool.name === "llm-task")).toBe(true);
+      expect(toolBase.toolsRaw.some((tool) => tool.name === "skill_workshop")).toBe(true);
       const read = expectDefined(
         toolBase.toolsRaw.find((tool) => tool.name === "read"),
         "rooted read tool",

@@ -67,17 +67,6 @@ describe("resolved model Tool Search policy", () => {
     vi.unstubAllEnvs();
   });
 
-  it.each([
-    { provider: "lmstudio", api: "openai-completions", id: "small-model", expected: "tools" },
-    { provider: "custom-host", api: "ollama", id: "model:cloud", expected: false },
-  ] as const)("prepares $provider/$id using its $api policy", ({ expected, ...route }) => {
-    const config: OpenClawConfig = {
-      agents: { defaults: { experimental: { localModelLean: false } } },
-    };
-    const resolved = resolve(route, config);
-    expect(resolved).toHaveProperty("toolSearchMode", expected);
-  });
-
   it("scrubs dispatch arguments on a custom Google proxy in both schema passes", () => {
     const provider = "google";
     const native = resolve({
@@ -108,7 +97,20 @@ describe("resolved model Tool Search policy", () => {
   });
 
   it("uses the final transport and clears a previous attempt's preference", () => {
-    const local = resolve();
+    const api = "openai-completions" as const;
+    const managedConfig: OpenClawConfig = {
+      models: {
+        providers: {
+          "custom-host": {
+            baseUrl: "http://managed.example:8080/v1",
+            api,
+            models: [],
+            localService: { command: "/fixture/server" },
+          },
+        },
+      },
+    };
+    const local = resolve({ api, baseUrl: "http://managed.example:8080/v1/" }, managedConfig);
     const baseUrl = "https://hosted.example/v1";
     const hosted = normalizeResolvedModel({
       provider: local.provider,

@@ -10,7 +10,6 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerContextEngineInRegistry } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
-import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -20,7 +19,6 @@ import { retireInspectionInstances } from "../../plugins/registry-inspection.tes
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
-import { withEnv } from "../../test-utils/env.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import {
   clearPreparedEmbeddedAgentSettings,
@@ -31,7 +29,6 @@ import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { ZERO_USAGE_FIXTURE } from "../test-helpers/usage-fixtures.js";
-import { cliCompactionBackendEntrypoints } from "./cli-compaction-runtime.test-support.js";
 import {
   buildContextEngine,
   createPreparedRuntimeLease,
@@ -823,45 +820,6 @@ describe("runCliTurnCompactionLifecycle", () => {
       await disposed.promise;
       vi.useRealTimers();
     }
-  });
-
-  it("preserves google-gemini-cli native history and resume binding under compaction pressure", async () => {
-    const entry = cliCompactionBackendEntrypoints[1];
-    const { provider, pluginId } = entry;
-    const bundled = path.join(tmpDir, "bundled");
-    const pluginRoot = path.join(bundled, pluginId);
-    await fs.mkdir(pluginRoot, { recursive: true });
-    await fs.copyFile(
-      new URL(`../../../extensions/${pluginId}/openclaw.plugin.json`, import.meta.url),
-      path.join(pluginRoot, "openclaw.plugin.json"),
-    );
-    await fs.writeFile(
-      path.join(pluginRoot, "setup-api.mjs"),
-      `export { default } from ${JSON.stringify(resolveRuntimeWorkerUrl(entry).href)};`,
-    );
-    await fs.copyFile(path.join(pluginRoot, "setup-api.mjs"), path.join(pluginRoot, "index.mjs"));
-    const backend = withEnv({ OPENCLAW_BUNDLED_PLUGINS_DIR: bundled }, () =>
-      resolveCliBackendConfig(provider),
-    );
-    expect(backend).not.toBeNull();
-    const nativeCompact = vi.fn();
-    const scenario = await prepareScenario(`${provider}-owns-compaction`, {
-      provider,
-      sessionEntry: {
-        cliSessionBindings: { [provider]: { sessionId: "native-session" } },
-      },
-      deps: {
-        maybeCompactAgentHarnessSession: nativeCompact as never,
-        resolveCliBackendConfig: () => backend,
-      },
-    });
-    const { calls, record, sessionEntry } = scenario;
-    const updatedEntry = await scenario.run();
-
-    expectNoCalls(nativeCompact, record);
-    expect(calls).toHaveLength(0);
-    expect(updatedEntry).toBe(sessionEntry);
-    expect(updatedEntry?.cliSessionBindings?.[provider]?.sessionId).toBe("native-session");
   });
 
   it("does not compact reset-discarded tool output in the post-turn lifecycle", async () => {

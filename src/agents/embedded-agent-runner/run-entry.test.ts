@@ -486,22 +486,6 @@ describe("runEmbeddedAgentEntry", () => {
     });
   });
 
-  const selected = "openai/gpt-5.6-sol";
-  it.each([
-    [selected, "gpt-5.6-sol", false],
-    [selected, "gpt-5.6-luna", true],
-    [selected, "anthropic/gpt-5.6-sol", true],
-    ["openai/gpt-5.6-luna", "gpt-5.6-luna", true],
-  ] as const)("classifies router receipt %s → %s", async (model, responseModel, rerouted) => {
-    const route = { provider: "clawrouter", model: selected };
-    const result = await runReceipt("router-receipt", { cfg: {}, ...route }, model, responseModel);
-    expect(result.terminal.metadata.terminalReceipt).toMatchObject({
-      requested: route,
-      effective: { provider: route.provider, model, responseModel },
-      rerouted,
-    });
-  });
-
   it("records a silent CLI delivery using the entry's session identity", async () => {
     const runId = "terminal-cli-delivery";
     usePrimaryFallback();

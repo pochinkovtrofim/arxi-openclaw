@@ -9,6 +9,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import {
   drainSessionStateForTest,
@@ -68,9 +70,28 @@ describe("sessions_spawn tool", () => {
   });
 
   afterEach(async () => {
+    resetPluginRuntimeStateForTest();
     await drainSessionStateForTest();
     clearRuntimeConfigSnapshot();
   });
+
+  function registerBindingChatPlugin() {
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "binding-chat",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "binding-chat", label: "Binding chat" }),
+            conversationBindings: {
+              defaultTopLevelPlacement: "child",
+              supportsCurrentConversationBinding: true,
+            },
+          },
+        },
+      ]),
+    );
+  }
 
   function registerAcpBackendForTest(healthy = true) {
     acpRuntimeRegistry.registerAcpRuntimeBackend({
@@ -178,14 +199,15 @@ describe("sessions_spawn tool", () => {
     });
     expect(makeTool({ config }).parameters).toBe(acp.parameters);
 
-    const threaded = makeTool({ config, agentChannel: "discord" });
+    registerBindingChatPlugin();
+    const threaded = makeTool({ config, agentChannel: "binding-chat" });
     expect(threaded.parameters).not.toBe(acp.parameters);
     expect(threaded.parameters).toMatchObject({
       properties: { mode: { enum: ["run", "session"] }, thread: { type: "boolean" } },
     });
     const disabledThreads = makeTool({
       config: { ...config, session: { threadBindings: { enabled: false } } },
-      agentChannel: "discord",
+      agentChannel: "binding-chat",
     });
     expect(disabledThreads.parameters).toBe(acp.parameters);
 
@@ -829,11 +851,12 @@ describe("sessions_spawn tool", () => {
 
   it("dispatches ACP with the caller's identity, policy, resume, and completion context", async () => {
     registerAcpBackendForTest();
+    registerBindingChatPlugin();
     const caller: SpawnOptions = {
       agentSessionKey: "agent:main:telegram:default:direct:456",
       completionOwnerKey: "agent:main:main",
       requesterAgentIdOverride: "main",
-      agentChannel: "discord",
+      agentChannel: "binding-chat",
       agentAccountId: "default",
       agentTo: "channel:123",
       agentThreadId: "456",

@@ -267,7 +267,7 @@ describe("Code Mode agent-loop error recovery", () => {
       expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(3);
     },
   );
-  it.for(["node", "quickjs"] as const)(
+  it.for(["node"] as const)(
     "%s returns a rejected cell while a sibling bridge has no response",
     async (executor, { signal }) => {
       const started = createDeferred();

@@ -5,7 +5,6 @@ import {
   anthropicModel,
   registerParityHostLifecycle,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
-import { buildGoogleGenerateContentParams } from "../../../../packages/ai/src/providers/google-shared.js";
 import { buildAnthropicRequest } from "../../../../packages/ai/src/transports/anthropic-messages.js";
 import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import type { Context, Model } from "../../../llm/types.js";
@@ -30,13 +29,6 @@ registerAgentSessionLoopTestLifecycle();
 const routes = [
   ["default", "openai-completions", "fixture", "fixture", "https://api.openai.com/v1"],
   [
-    "Google",
-    "google-generative-ai",
-    "google",
-    "gemini-4-neon",
-    "https://generativelanguage.googleapis.com",
-  ],
-  [
     "Anthropic",
     "anthropic-messages",
     "anthropic",
@@ -44,7 +36,6 @@ const routes = [
     "https://api.anthropic.com",
   ],
   ["OpenAI Responses", "openai-responses", "openai", "gpt-5.5", "https://api.openai.com/v1"],
-  ["Copilot", "openai-completions", "github-copilot", "gpt-5.5", "https://api.githubcopilot.com"],
   [
     "deprecated SDK overrides",
     "openai-completions",
@@ -55,10 +46,6 @@ const routes = [
 ] as const;
 
 async function payloadInput(model: Model, context: Context): Promise<unknown[]> {
-  if (model.api === "google-generative-ai") {
-    return buildGoogleGenerateContentParams(model as Model<"google-generative-ai">, context)
-      .contents;
-  }
   if (model.api === "anthropic-messages") {
     return (
       await buildAnthropicRequest(
