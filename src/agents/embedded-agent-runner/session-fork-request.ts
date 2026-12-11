@@ -288,6 +288,197 @@ export function applySessionForkRequest(
   }
 }
 
+function readTrailingIncompleteToolCallCut(key: string, items: unknown[]): number | undefined {
+  if (key === "input") {
+    const answeredCallIds = new Set<string>();
+    for (const item of items) {
+      if (isRecord(item) && item.type === "function_call_output" && typeof item.call_id === "string") {
+        answeredCallIds.add(item.call_id);
+      }
+    }
+    let cutIndex: number | undefined;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (!isRecord(item)) {
+        break;
+      }
+      if (item.type === "function_call" && typeof item.call_id === "string") {
+        if (!answeredCallIds.has(item.call_id)) {
+          cutIndex = i;
+          continue;
+        }
+        break;
+      }
+      if (item.type === "reasoning" || item.type === "function_call_output") {
+        continue;
+      }
+      break;
+    }
+    if (cutIndex !== undefined) {
+      while (cutIndex > 0) {
+        const prev = items[cutIndex - 1];
+        if (!isRecord(prev) || prev.type !== "reasoning") {
+          break;
+        }
+        cutIndex -= 1;
+      }
+    }
+    return cutIndex;
+  }
+
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (!isRecord(item) || item.role !== "assistant") {
+      continue;
+    }
+    const requiredIds = new Set<string>();
+    if (Array.isArray(item.content)) {
+      for (const block of item.content) {
+        if (isRecord(block) && block.type === "tool_use" && typeof block.id === "string") {
+          requiredIds.add(block.id);
+        }
+      }
+    }
+    if (Array.isArray(item.tool_calls)) {
+      for (const call of item.tool_calls) {
+        if (isRecord(call) && typeof call.id === "string") {
+          requiredIds.add(call.id);
+        }
+      }
+    }
+    if (requiredIds.size === 0) {
+      return undefined;
+    }
+    const answeredIds = new Set<string>();
+    for (let j = i + 1; j < items.length; j++) {
+      const later = items[j];
+      if (!isRecord(later)) {
+        continue;
+      }
+      if (later.role === "tool" && typeof later.tool_call_id === "string") {
+        answeredIds.add(later.tool_call_id);
+      } else if (later.role === "user" && Array.isArray(later.content)) {
+        for (const block of later.content) {
+          if (
+            isRecord(block) &&
+            block.type === "tool_result" &&
+            typeof block.tool_use_id === "string"
+          ) {
+            answeredIds.add(block.tool_use_id);
+          }
+        }
+      }
+    }
+    for (const id of requiredIds) {
+      if (!answeredIds.has(id)) {
+        return i;
+      }
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function trimPreparedItemsForBtw(key: string, sentItems: unknown[]): unknown[] {
+  const cutIndex = readTrailingIncompleteToolCallCut(key, sentItems);
+  return cutIndex === undefined ? sentItems : sentItems.slice(0, cutIndex);
+}
+
+/** True when a `/btw` side question can disable tools without dropping provider-hosted safety. */
+export function canDisableToolsForBtw(
+  tools: readonly unknown[] | undefined,
+  api: Model["api"],
+): boolean {
+  if (!tools || tools.length === 0) {
+    return true;
+  }
+  return TOOL_CHOICE_NONE.has(api);
+}
+
+/** Applies `tool_choice: none` while preserving declared `tools[]` for KV-cache parity. */
+export function applyToolChoiceNoneForBtw(
+  payload: Record<string, unknown>,
+  api: Model["api"],
+): boolean {
+  const shape = TOOL_CHOICE_NONE.get(api);
+  const hasTools = Array.isArray(payload.tools) && payload.tools.length > 0;
+  if (!hasTools) {
+    delete payload.tool_choice;
+    return true;
+  }
+  if (!shape) {
+    return false;
+  }
+  payload.tool_choice = shape === "object" ? { type: "none" } : "none";
+  return true;
+}
+
+/** Whether a live parent prepared request can be replayed with cache parity for `/btw`. */
+export function canApplyBtwLiveRequest(
+  prepared: Record<string, unknown>,
+  api: Model["api"],
+): boolean {
+  if (prepared.previous_response_id != null) {
+    return false;
+  }
+  const key = ["input", "messages"].find((name) => Array.isArray(prepared[name]));
+  if (!key) {
+    return false;
+  }
+  const sentItems = trimPreparedItemsForBtw(key, prepared[key] as unknown[]);
+  if (sentItems.length === 0) {
+    return false;
+  }
+  return TOOL_CHOICE_NONE.has(api) || requestTools(prepared).every(isClientTool);
+}
+
+/**
+ * Replays the live parent request verbatim up to its latest completed items, appends only
+ * the formatted `/btw` user message, and disables tools via `tool_choice` without altering `tools[]`.
+ */
+export function applyBtwLiveRequest(
+  payload: Record<string, unknown>,
+  prepared: Record<string, unknown>,
+  api: Model["api"],
+): boolean {
+  if (!canApplyBtwLiveRequest(prepared, api)) {
+    return false;
+  }
+  const key = ["input", "messages"].find(
+    (name) => Array.isArray(payload[name]) && Array.isArray(prepared[name]),
+  );
+  if (!key) {
+    return false;
+  }
+  const ownItems = payload[key] as unknown[];
+  const btwItem = ownItems.at(-1);
+  if (!btwItem) {
+    return false;
+  }
+  const sentItems = trimPreparedItemsForBtw(key, prepared[key] as unknown[]);
+  if (sentItems.length === 0) {
+    return false;
+  }
+  sendPreparedItems(
+    payload,
+    { prepared, key, sentItems },
+    [serializeItem(btwItem, (value) => value)],
+  );
+  const shape = TOOL_CHOICE_NONE.get(api);
+  if (Array.isArray(payload.tools) && payload.tools.length > 0) {
+    if (shape) {
+      payload.tool_choice = shape === "object" ? { type: "none" } : "none";
+    } else if (!requestTools(payload).every(isClientTool)) {
+      throw new Error(
+        `BTW cannot disable provider-hosted tools on provider API ${api}.`,
+      );
+    }
+  } else {
+    delete payload.tool_choice;
+  }
+  return true;
+}
+
 /**
  * Makes the NO_REPLY recovery request the settled turn's last request plus the recovery's own
  * items after that request's last item, so it reads the turn's cached prefix and its reply is

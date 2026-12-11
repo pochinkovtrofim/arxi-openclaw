@@ -12,11 +12,20 @@ export function buildBtwSystemPrompt(): string {
   ].join("\n");
 }
 
-export function buildBtwQuestionPrompt(question: string, inFlightPrompt?: string): string {
+export function buildBtwQuestionPrompt(
+  question: string,
+  inFlightPrompt?: string,
+  options?: { cacheParity?: boolean },
+): string {
   const lines = [
     "Answer this side question only.",
     "Ignore any unfinished task in the conversation while answering it.",
   ];
+  if (options?.cacheParity) {
+    lines.push(
+      "Do not call any tools, emit pseudo-tool calls, or continue the main task; answer only this side question directly.",
+    );
+  }
   const trimmedPrompt = inFlightPrompt?.trim();
   if (trimmedPrompt) {
     lines.push(

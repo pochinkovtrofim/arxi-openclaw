@@ -16,7 +16,11 @@ import {
   startQueuedSubagentRun,
 } from "../registry/subagent-registry.js";
 import type { SubagentRegistrationScope } from "../registry/subagent-registry.types.js";
-import type { holdQueuedSwarmRun, activateSwarmRun } from "../swarm/swarm-scheduler.js";
+import {
+  aliasSwarmRunId,
+  type activateSwarmRun,
+  type holdQueuedSwarmRun,
+} from "../swarm/swarm-scheduler.js";
 import {
   type bindSubagentSpawnCleanup,
   type cleanupFailedSpawnBeforeAgentStart,
@@ -159,6 +163,7 @@ export function createCollectorLaunchCallbacks(params: {
       // Queued registration already owns the task row before either dispatch route starts.
       // Out-of-process Gateway tracking finds that exact runId and suppresses its CLI row.
       const gatewayRunId = readGatewayRunId(launch.response) ?? childRunId;
+      aliasSwarmRunId(childRunId, gatewayRunId);
       if (registrationScope?.canAcceptLaunch() === false) {
         await terminateAcceptedCollectorRun({
           childSessionKey,

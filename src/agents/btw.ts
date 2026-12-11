@@ -548,7 +548,8 @@ export async function runBtwSideQuestion(
       );
     }
 
-    const { imageLimits, messages, inFlightPrompt } = await prepareSideQuestionContext();
+    const { imageLimits, messages, rawMessages, promptPin, inFlightPrompt } =
+      await prepareSideQuestionContext();
 
     const fallbackPolicy = resolveAvailableAgentHarnessPolicy({
       provider: params.provider,
@@ -718,6 +719,8 @@ export async function runBtwSideQuestion(
       workspaceDir,
       imageLimits,
       messages,
+      rawMessages,
+      promptPin,
       inFlightPrompt,
       agentId: sessionAgentId,
     });

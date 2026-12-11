@@ -48,6 +48,7 @@ import {
 } from "./embedded-agent-utils.js";
 import type { AgentEvent, AgentMessage } from "./runtime/index.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { notifySwarmRunResponseStarted } from "./subagents/swarm/swarm-scheduler.js";
 
 function isRegisteredToolName(
   toolName: string | undefined,
@@ -83,6 +84,7 @@ export function handleMessageStart(
   ctx.state.assistantReplyToId = sourceMessageId;
   // Use assistant message_start as the earliest "writing" signal for typing.
   emitAssistantMessageStart(ctx);
+  notifySwarmRunResponseStarted(ctx.params.runId);
 }
 
 export function handleMessageEnd(

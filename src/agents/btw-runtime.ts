@@ -3,6 +3,8 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { GetReplyOptions } from "../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
+import { convertToLlm } from "../../packages/agent-core/src/harness/messages.js";
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { SessionEntry as StoredSessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ImageContent, Message, Model, TextContent } from "../llm/types.js";
@@ -24,7 +26,11 @@ import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { reconcileAuthProfileQuotaBlocks } from "./auth-profiles/usage.js";
 import { buildBtwCliPrompt, buildBtwQuestionPrompt, buildBtwSystemPrompt } from "./btw-prompts.js";
-import { normalizeBtwContentBlocks, readBtwTranscriptMessages } from "./btw-transcript.js";
+import {
+  normalizeBtwContentBlocks,
+  readBtwTranscriptContext,
+  type BtwPromptPin,
+} from "./btw-transcript.js";
 import { executePreparedCliRun } from "./cli-runner/execute.runtime.js";
 import { createCliModelRequestGate } from "./cli-runner/model-request-hook.js";
 import { prepareCliRunContext } from "./cli-runner/prepare.runtime.js";
@@ -224,6 +230,8 @@ export async function loadBtwSideQuestionContext(params: {
   const activeRunSnapshot = getActiveEmbeddedRunSnapshot(params.sessionFile);
   const imageLimits = resolveImageSanitizationLimits(params.cfg);
   let messages: Message[] = [];
+  let rawMessages: Message[] | undefined;
+  let promptPin: BtwPromptPin | undefined;
   const inFlightPrompt = activeRunSnapshot?.inFlightPrompt;
   if (!params.sessionFork) {
     if (activeRunSnapshot?.messages?.length) {
@@ -232,16 +240,27 @@ export async function loadBtwSideQuestionContext(params: {
         imageLimits,
       });
     }
-    if (messages.length === 0) {
-      messages = await toSimpleContextMessages({
-        messages: await readBtwTranscriptMessages({
+    const needTranscript = messages.length === 0;
+    const transcriptContext = needTranscript
+      ? await readBtwTranscriptContext({
           agentId: params.agentId,
           sessionFile: params.sessionFile,
           sessionId: params.sessionId,
           sessionKey: params.sessionKey,
           storePath: params.storePath,
           snapshotLeafId: activeRunSnapshot?.transcriptLeafId,
-        }),
+        })
+      : undefined;
+    promptPin = transcriptContext?.promptPin;
+    if (messages.length === 0 && transcriptContext) {
+      messages = await toSimpleContextMessages({
+        messages: transcriptContext.messages,
+        imageLimits,
+      });
+    }
+    if (promptPin && transcriptContext?.messages.length) {
+      rawMessages = await toCacheParityBtwMessages({
+        messages: transcriptContext.messages as AgentMessage[],
         imageLimits,
       });
     }
@@ -250,7 +269,7 @@ export async function loadBtwSideQuestionContext(params: {
   if (!params.sessionFork && messages.length === 0 && !inFlightPrompt?.trim()) {
     throw new Error("No active session context.");
   }
-  return { messages, inFlightPrompt, imageLimits };
+  return { messages, rawMessages, promptPin, inFlightPrompt, imageLimits };
 }
 
 export function createBtwNativeRequestGate(input: {
@@ -331,6 +350,86 @@ async function toSimpleContextMessages(params: {
     }
   }
   return contextMessages;
+}
+
+async function sanitizeBtwToolResultMessage(params: {
+  message: Extract<Message, { role: "toolResult" }>;
+  imageLimits: ImageSanitizationLimits;
+}): Promise<Extract<Message, { role: "toolResult" }>> {
+  const blocks = normalizeBtwContentBlocks(params.message.content);
+  if (!blocks) {
+    return params.message;
+  }
+  const content: Array<TextContent | ImageContent> = [];
+  for (const block of blocks) {
+    if (isBtwTextBlock(block)) {
+      content.push({ type: "text", text: block.text });
+    } else if (isBtwImageBlock(block)) {
+      const { images } = await sanitizeImageBlocks([block], "btw:context", params.imageLimits);
+      if (images[0]) {
+        content.push(images[0]);
+      }
+    }
+  }
+  return {
+    ...params.message,
+    content: content.length > 0 ? content : [{ type: "text", text: "" }],
+  };
+}
+
+function trimTrailingIncompleteToolCallMessages(messages: Message[]): Message[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role !== "assistant") {
+      continue;
+    }
+    const callIds = new Set<string>();
+    if (Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        if (isRecord(block) && block.type === "toolCall" && typeof block.id === "string") {
+          callIds.add(block.id);
+        }
+      }
+    }
+    if (callIds.size === 0) {
+      return messages;
+    }
+    const answeredIds = new Set<string>();
+    for (let j = i + 1; j < messages.length; j++) {
+      const later = messages[j];
+      if (later?.role === "toolResult" && typeof later.toolCallId === "string") {
+        answeredIds.add(later.toolCallId);
+      }
+    }
+    for (const id of callIds) {
+      if (!answeredIds.has(id)) {
+        return messages.slice(0, i);
+      }
+    }
+    return messages;
+  }
+  return messages;
+}
+
+async function toCacheParityBtwMessages(params: {
+  messages: AgentMessage[];
+  imageLimits: ImageSanitizationLimits;
+}): Promise<Message[]> {
+  const llmMessages = convertToLlm(params.messages);
+  const sanitized: Message[] = [];
+  for (const message of llmMessages) {
+    if (message.role === "user") {
+      const clean = await sanitizeBtwUserMessage({ message, imageLimits: params.imageLimits });
+      if (clean) {
+        sanitized.push(clean);
+      }
+    } else if (message.role === "toolResult") {
+      sanitized.push(await sanitizeBtwToolResultMessage({ message, imageLimits: params.imageLimits }));
+    } else if (message.role === "assistant") {
+      sanitized.push(message);
+    }
+  }
+  return trimTrailingIncompleteToolCallMessages(sanitized);
 }
 
 type BtwRuntimeAuthPreparation = ReturnType<typeof prepareAgentRuntimeAuth>;

@@ -430,6 +430,7 @@ export function setupBtwTestHooks() {
       routeRequirement: undefined,
     });
     mocks.getActiveEmbeddedRunSnapshotMock.mockReturnValue(undefined);
+    mocks.resolveActiveEmbeddedRunBySessionFileMock.mockReturnValue(undefined);
     mocks.resolveSessionAgentIdMock.mockReturnValue("main");
     mocks.resolveSessionAgentIdsMock.mockReturnValue({
       defaultAgentId: "main",

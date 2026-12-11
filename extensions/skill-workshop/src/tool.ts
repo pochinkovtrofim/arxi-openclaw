@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { ToolInputError } from "openclaw/plugin-sdk/code-mode-executor-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
@@ -61,6 +62,36 @@ const GUARDED_ACTIONS = new Set(["patch", "write_file", "remove_file", "archive"
 const MAX_TRACKED_RUNS = 256;
 // Retries and fallbacks rebuild tools within one run; reads must survive that.
 const viewedSkillsByRun = new Map<string, Set<string>>();
+const MAX_VIEW_DEDUP_SESSIONS = 64;
+const MAX_VIEW_DEDUP_ENTRIES = 200;
+const viewedSkillDigestsBySession = new Map<string, Map<string, string>>();
+
+export function resetSkillWorkshopViewDedup(sessionKey?: string): void {
+  const normalized = sessionKey?.trim();
+  if (!normalized) {
+    viewedSkillDigestsBySession.clear();
+    return;
+  }
+  viewedSkillDigestsBySession.delete(normalized);
+}
+
+function dropSkillFromSessionDedup(sessionKey: string | undefined, skillName: string, filePath?: string): void {
+  const sessionCache = sessionKey ? viewedSkillDigestsBySession.get(sessionKey) : undefined;
+  if (!sessionCache) {
+    return;
+  }
+  const exactKey = filePath ? `${skillName}\0${filePath}` : undefined;
+  if (exactKey) {
+    sessionCache.delete(exactKey);
+    return;
+  }
+  const prefix = `${skillName}\0`;
+  for (const key of sessionCache.keys()) {
+    if (key.startsWith(prefix)) {
+      sessionCache.delete(key);
+    }
+  }
+}
 
 export type SkillWorkshopToolOptions = {
   config: OpenClawConfig;
@@ -205,8 +236,37 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         });
       }
       const others = view.files.filter((file) => file !== view.filePath);
+      const renderedText =
+        others.length > 0 ? `${view.content}\n\n[Other files: ${others.join(", ")}]` : view.content;
+      const dedupSessionKey = options.sessionKey?.trim();
+      if (dedupSessionKey && !options.reviewOf && !version) {
+        const digest = createHash("sha256").update(renderedText).digest("hex");
+        const entryKey = `${name}\0${view.filePath}`;
+        let sessionCache = viewedSkillDigestsBySession.get(dedupSessionKey);
+        if (!sessionCache) {
+          sessionCache = new Map();
+          viewedSkillDigestsBySession.set(dedupSessionKey, sessionCache);
+          pruneMapToMaxSize(viewedSkillDigestsBySession, MAX_VIEW_DEDUP_SESSIONS);
+        }
+        const existingDigest = sessionCache.get(entryKey);
+        sessionCache.delete(entryKey);
+        sessionCache.set(entryKey, digest);
+        pruneMapToMaxSize(sessionCache, MAX_VIEW_DEDUP_ENTRIES);
+        if (existingDigest === digest) {
+          return textResult(
+            `[Unchanged: "${name}" (${view.filePath}) matches what was already viewed earlier in this session; refer to the earlier view output in this conversation.]`,
+            {
+              name,
+              filePath: view.filePath,
+              files: view.files,
+              unchanged: true,
+              dedup: true,
+            },
+          );
+        }
+      }
       return textResult(
-        others.length > 0 ? `${view.content}\n\n[Other files: ${others.join(", ")}]` : view.content,
+        renderedText,
         { name, filePath: view.filePath, files: view.files, ...(version ? { version } : {}) },
       );
     }
@@ -296,16 +356,19 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         verb = "Updated";
         break;
       }
-      case "remove_file":
+      case "remove_file": {
+        const removedPath = readToolStringParam(params, "file_path", { required: true });
         change = await runMutation(() =>
           removeWorkshopSkillFile(ctx, {
             name,
-            filePath: readToolStringParam(params, "file_path", { required: true }),
+            filePath: removedPath,
             ...(reason ? { summary: reason } : {}),
           }),
         );
+        dropSkillFromSessionDedup(options.sessionKey?.trim(), name, removedPath);
         verb = "Updated";
         break;
+      }
       case "archive": {
         const absorbedInto = readToolStringParam(params, "absorbed_into");
         if (options.reviewOf && !absorbedInto && !reason) {
@@ -320,6 +383,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
             ...(reason ? { reason } : {}),
           }),
         );
+        dropSkillFromSessionDedup(options.sessionKey?.trim(), name);
         verb = "Archived";
         break;
       }

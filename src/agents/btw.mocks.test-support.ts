@@ -22,6 +22,7 @@ const getApiKeyForModelMock = vi.fn();
 const requireApiKeyMock = vi.fn();
 const resolveSessionAuthSelectionMock = vi.fn();
 const getActiveEmbeddedRunSnapshotMock = vi.fn();
+const resolveActiveEmbeddedRunBySessionFileMock = vi.fn();
 const resolveSessionAgentIdMock = vi.fn();
 const resolveSessionAgentIdsMock = vi.fn();
 const resolveAgentWorkspaceDirMock = vi.fn();
@@ -249,6 +250,8 @@ vi.mock("./harness/host-capability.js", () => {
 
 vi.mock("./embedded-agent-runner/runs.js", () => ({
   getActiveEmbeddedRunSnapshot: (...args: unknown[]) => getActiveEmbeddedRunSnapshotMock(...args),
+  resolveActiveEmbeddedRunBySessionFile: (...args: unknown[]) =>
+    resolveActiveEmbeddedRunBySessionFileMock(...args),
 }));
 
 vi.mock("./agent-scope.js", () => ({
@@ -365,6 +368,7 @@ export {
   requireApiKeyMock,
   resolveSessionAuthSelectionMock,
   getActiveEmbeddedRunSnapshotMock,
+  resolveActiveEmbeddedRunBySessionFileMock,
   resolveSessionAgentIdMock,
   resolveSessionAgentIdsMock,
   resolveAgentWorkspaceDirMock,

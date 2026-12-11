@@ -20,6 +20,10 @@ type SwarmLaunch = {
   onRemoved?: (reason: SwarmRemovalReason) => Promise<void>;
   lifecycleOwner?: object;
   signal?: AbortSignal;
+  /** Optional prefix-cache grouping key; siblings wait until the leader's first response starts. */
+  prefixCacheKey?: string;
+  /** Maximum time siblings wait on the leader before launching anyway (defaults to 15s). */
+  prefixGateMaxWaitMs?: number;
 };
 
 type SwarmPreparation = {
@@ -42,12 +46,21 @@ type QueuedSwarmRun = {
   holds: number;
 };
 
+type PrefixLeaderEntry = {
+  runId: string;
+  warmed: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+const DEFAULT_PREFIX_GATE_MAX_WAIT_MS = 15_000;
+
 type SwarmGroupLane = {
   groupId: string;
   limit: number;
   active: Set<string>;
   queue: QueuedSwarmRun[];
   pumpScheduled: boolean;
+  prefixLeaders: Map<string, PrefixLeaderEntry>;
 };
 
 function bindSwarmLaunchWork<Args extends unknown[], Result>(
@@ -89,7 +102,55 @@ const runLocations = new Map<
   | { lane: SwarmGroupLane; state: "active"; item?: QueuedSwarmRun }
   | { lane: SwarmGroupLane; state: "queued"; item: QueuedSwarmRun }
 >();
+const runIdAliases = new Map<string, string>();
 let reservationRevision = 0;
+
+function clearPrefixLeaderTimer(entry: PrefixLeaderEntry): void {
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+  }
+}
+
+function clearLanePrefixTimers(lane: SwarmGroupLane): void {
+  for (const leader of lane.prefixLeaders.values()) {
+    clearPrefixLeaderTimer(leader);
+  }
+  lane.prefixLeaders.clear();
+}
+
+function clearAliasesForSlot(slotRunId: string): void {
+  for (const [alias, target] of runIdAliases) {
+    if (target === slotRunId) {
+      runIdAliases.delete(alias);
+    }
+  }
+}
+
+function markPrefixLeaderWarmed(
+  lane: SwarmGroupLane,
+  prefixKey: string,
+  expectedRunId?: string,
+): void {
+  const leader = lane.prefixLeaders.get(prefixKey);
+  if (!leader || (expectedRunId !== undefined && leader.runId !== expectedRunId)) {
+    return;
+  }
+  clearPrefixLeaderTimer(leader);
+  if (!leader.warmed) {
+    leader.warmed = true;
+    pumpLane(lane);
+  }
+}
+
+function deleteUnwarmedLeaderForRun(lane: SwarmGroupLane, runId: string): void {
+  for (const [key, leader] of lane.prefixLeaders) {
+    if (leader.runId === runId && !leader.warmed) {
+      clearPrefixLeaderTimer(leader);
+      lane.prefixLeaders.delete(key);
+    }
+  }
+}
 
 function publishCapacityChange(item: QueuedSwarmRun) {
   if (!item.owner) {
@@ -165,6 +226,8 @@ async function startQueuedRun(lane: SwarmGroupLane, item: QueuedSwarmRun, launch
     // Acquiring capacity and invoking launch are one synchronous dispatch boundary.
     await launch.start();
   } catch (error) {
+    // Leader failure before streaming must let the next sibling become the new leader.
+    deleteUnwarmedLeaderForRun(lane, item.runId);
     let failurePersisted = false;
     try {
       failurePersisted = await launch.onStartFailure(error);
@@ -218,6 +281,28 @@ function pumpLane(lane: SwarmGroupLane) {
       if (!next?.launch || next.holds > 0) {
         return;
       }
+      const prefixKey = next.launch.prefixCacheKey;
+      if (prefixKey) {
+        const existing = lane.prefixLeaders.get(prefixKey);
+        if (existing && !existing.warmed && lane.active.has(existing.runId)) {
+          return;
+        }
+        if (!existing || (!existing.warmed && !lane.active.has(existing.runId))) {
+          if (existing) {
+            clearPrefixLeaderTimer(existing);
+          }
+          const waitMs = Math.max(
+            1,
+            next.launch.prefixGateMaxWaitMs ?? DEFAULT_PREFIX_GATE_MAX_WAIT_MS,
+          );
+          const leader: PrefixLeaderEntry = { runId: next.runId, warmed: false };
+          leader.timer = setTimeout(() => {
+            markPrefixLeaderWarmed(lane, prefixKey, next.runId);
+          }, waitMs);
+          leader.timer.unref?.();
+          lane.prefixLeaders.set(prefixKey, leader);
+        }
+      }
       lane.queue.shift();
       const completion = createDeferredCore();
       next.pendingLaunch = completion.promise;
@@ -236,6 +321,7 @@ function ensureLane(params: Parameters<typeof reserveSwarmRun>[0]): SwarmGroupLa
     active: new Set<string>(),
     queue: [],
     pumpScheduled: false,
+    prefixLeaders: new Map(),
   };
   const previouslyFull = lane.active.size >= lane.limit;
   lanes.set(params.groupId, lane);
@@ -255,7 +341,32 @@ function ensureLane(params: Parameters<typeof reserveSwarmRun>[0]): SwarmGroupLa
 
 function deleteLaneIfIdle(lane: SwarmGroupLane): void {
   if (lanes.get(lane.groupId) === lane && lane.active.size === 0 && lane.queue.length === 0) {
+    clearLanePrefixTimers(lane);
     lanes.delete(lane.groupId);
+  }
+}
+
+/** Records a child's gateway runId alongside its scheduler slot id for stream notifications. */
+export function aliasSwarmRunId(slotRunId: string, activeRunId: string): void {
+  if (slotRunId && activeRunId && activeRunId !== slotRunId && runLocations.has(slotRunId)) {
+    runIdAliases.set(activeRunId, slotRunId);
+  }
+}
+
+/** Releases waiting prefix-cache siblings as soon as the leader's first response starts streaming. */
+export function notifySwarmRunResponseStarted(runId: string): void {
+  if (!runId) {
+    return;
+  }
+  const slotRunId = runIdAliases.get(runId) ?? runId;
+  const location = runLocations.get(slotRunId);
+  if (!location) {
+    return;
+  }
+  for (const [key, leader] of location.lane.prefixLeaders) {
+    if (leader.runId === slotRunId && !leader.warmed) {
+      markPrefixLeaderWarmed(location.lane, key, slotRunId);
+    }
   }
 }
 
@@ -331,14 +442,24 @@ export function activateSwarmRun(
     throw new Error(`swarm scheduler reservation missing for run ${params.runId}`);
   }
   const { lane, item } = location;
-  const onRemoved = params.onRemoved;
+  const {
+    start,
+    onStartFailure,
+    onRemoved,
+    lifecycleOwner,
+    signal,
+    prefixCacheKey,
+    prefixGateMaxWaitMs,
+  } = params;
   // Capacity can be released by another run or Stop; callbacks keep their activation owner.
   item.launch = {
-    start: bindSwarmLaunchWork(params.start, item),
-    onStartFailure: bindSwarmLaunchWork(params.onStartFailure, item),
+    start: bindSwarmLaunchWork(start, item),
+    onStartFailure: bindSwarmLaunchWork(onStartFailure, item),
     onRemoved: onRemoved && bindSwarmLaunchWork(onRemoved),
-    lifecycleOwner: params.lifecycleOwner,
-    signal: params.signal,
+    lifecycleOwner,
+    signal,
+    ...(prefixCacheKey ? { prefixCacheKey } : {}),
+    ...(prefixGateMaxWaitMs !== undefined ? { prefixGateMaxWaitMs } : {}),
   };
   bindSwarmLaunchSignal(item, params.signal);
   publishCapacityChange(item);
@@ -346,6 +467,7 @@ export function activateSwarmRun(
 }
 
 export function releaseSwarmRun(runId: string): boolean {
+  clearAliasesForSlot(runId);
   const location = runLocations.get(runId);
   if (!location || location.state !== "active") {
     return false;
@@ -353,6 +475,12 @@ export function releaseSwarmRun(runId: string): boolean {
   const previouslyFull = location.lane.active.size >= location.lane.limit;
   location.lane.active.delete(runId);
   runLocations.delete(runId);
+  for (const leader of location.lane.prefixLeaders.values()) {
+    if (leader.runId === runId && !leader.warmed) {
+      clearPrefixLeaderTimer(leader);
+      leader.warmed = true;
+    }
+  }
   if (location.item?.owner !== undefined) {
     reservationRevision++;
   }
@@ -364,6 +492,7 @@ export function releaseSwarmRun(runId: string): boolean {
 }
 
 function removeQueuedSwarmRun(runId: string): boolean {
+  clearAliasesForSlot(runId);
   const location = runLocations.get(runId);
   if (!location || location.state !== "queued") {
     return false;

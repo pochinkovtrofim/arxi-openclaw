@@ -14,6 +14,29 @@ import { runSpawnPipeline, type SpawnBackendAdapter } from "../../spawn-pipeline
 import { withGatewayToolOperatorContinuation } from "../../tools/gateway-caller-context.js";
 import { cleanupMaterializedSubagentAttachments } from "../subagent-attachment-cleanup.js";
 import { activateSwarmRun } from "../swarm/swarm-scheduler.js";
+
+const PREFIX_CACHE_ELIGIBLE_PROVIDERS = new Set([
+  "anthropic",
+  "openai",
+  "openai-codex",
+  "google",
+  "google-gemini",
+  "google-vertex",
+  "amazon-bedrock",
+  "github-copilot",
+]);
+
+function resolveSwarmPrefixCacheKey(
+  metadata: { resolvedProvider?: string; resolvedModel?: string },
+  targetAgentId: string,
+): string | undefined {
+  const provider = metadata.resolvedProvider?.trim().toLowerCase();
+  const model = metadata.resolvedModel?.trim();
+  if (!provider || !model || !PREFIX_CACHE_ELIGIBLE_PROVIDERS.has(provider)) {
+    return undefined;
+  }
+  return JSON.stringify([provider, model, targetAgentId]);
+}
 import { readParentExecutionIdentity } from "./execution-identity-spawn-context.js";
 import { materializeSubagentAttachments } from "./subagent-attachments.js";
 import { resolveSubagentChildPlan } from "./subagent-spawn-child-plan.js";
@@ -620,6 +643,9 @@ export async function spawnSubagentDirect(
       const canLaunch = pipelineResult.registrationScope?.canLaunch() !== false;
       if (swarmReservation?.isCurrent() !== false) {
         const selection = { operatorAuthority, requesterOrigin: requester?.requesterOrigin };
+        const prefixCacheKey = gatewayContextResolver
+          ? resolveSwarmPrefixCacheKey(resolvedModelMetadata, targetAgentId)
+          : undefined;
         // The scheduler also settles registrations that have lost launch authority.
         withGatewayToolOperatorContinuation(selection, () =>
           activateSwarmRun({
@@ -628,6 +654,7 @@ export async function spawnSubagentDirect(
             lifecycleOwner: gatewayContextResolver
               ? getCanonicalGatewayContextResolver(gatewayContextResolver)
               : undefined,
+            ...(prefixCacheKey ? { prefixCacheKey } : {}),
             ...createCollectorLaunchCallbacks({
               childRunId,
               childSessionKey,

@@ -166,6 +166,17 @@ async function startInvitedGuestGateway(
   };
   const certPath = await state.writeText("tls/cert.pem", TEST_TLS_CERT_PEM);
   const keyPath = await state.writeText("tls/key.pem", TEST_TLS_KEY_PEM);
+  const fixtureSkillsDir = state.statePath("fixture-skills");
+  await state.writeText(
+    "fixture-skills/participation-fixture/SKILL.md",
+    [
+      "---",
+      "name: participation-fixture",
+      "description: Minimal installed skill fixture for participation tool-ceiling tests.",
+      "---",
+      "Read-only fixture skill.",
+    ].join("\n"),
+  );
   const tlsFingerprint = new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256;
   const headers = (email: string) => ({
     "x-forwarded-user": email,
@@ -211,6 +222,12 @@ async function startInvitedGuestGateway(
         },
       },
       plugins: plugins ?? { slots: { memory: "none" } },
+      skills: {
+        load: {
+          extraDirs: [fixtureSkillsDir],
+          watch: false,
+        },
+      },
       ...(options.approvalOwnership ? { session: { dmScope: "main" as const } } : {}),
       tools: options.tools ?? {
         profile: "minimal",

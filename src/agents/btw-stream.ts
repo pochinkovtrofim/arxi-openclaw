@@ -1,26 +1,38 @@
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import {
   buildReplyUsageState,
   recordReplyUsageState,
 } from "../auto-reply/reply/reply-usage-state.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
-import type { AssistantMessageEvent, Message, Model } from "../llm/types.js";
+import type { AssistantMessageEvent, Message, Model, Tool } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../plugins/hook-agent-context.js";
+import { isContractToolCallBlock } from "../shared/tool-block-contract.js";
 import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
 import { assertOperatorModelAllowed } from "./admitted-run-context.js";
 import { buildBtwQuestionPrompt, buildBtwSystemPrompt } from "./btw-prompts.js";
 import type { RunBtwSideQuestionParams } from "./btw-runtime.js";
+import type { BtwPromptPin } from "./btw-transcript.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { EmbeddedBlockChunker } from "./embedded-agent-block-chunker.js";
 import { wrapStreamFnWithModelRequestGate } from "./embedded-agent-runner/model-request-hook.js";
 import { wrapStreamFnSanitizeMalformedToolCalls } from "./embedded-agent-runner/run/attempt-tool-call-replay-sanitization.js";
+import { resolveSessionBoundaryPromptCacheKey } from "./embedded-agent-runner/run/session-boundary-prompt-cache-key.js";
+import {
+  applyBtwLiveRequest,
+  applyToolChoiceNoneForBtw,
+  canApplyBtwLiveRequest,
+  canDisableToolsForBtw,
+  readLiveSessionForkRequest,
+} from "./embedded-agent-runner/session-fork-request.js";
 import { resolveEmbeddedAgentStream } from "./embedded-agent-runner/stream-resolution.js";
+import { mapThinkingLevel, mapThinkingLevelForProvider } from "./embedded-agent-runner/utils.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { registerProviderStreamForModel } from "./provider-stream.js";
 import { getModelRegistryRuntime } from "./sessions/model-registry-runtime.js";
@@ -44,6 +56,7 @@ type SideQuestionStreamInput = {
   resolvedAuthProfileId?: string;
   sessionId: string;
   workspaceDir: string;
+  promptCacheKey?: string;
 };
 
 export async function recordBtwUsage(
@@ -132,6 +145,7 @@ async function resolveSideQuestionStream(input: SideQuestionStreamInput & { agen
     model: runtimeModel,
     resolvedApiKey: apiKey,
     authProfileId: resolvedAuthProfileId,
+    ...(input.promptCacheKey ? { promptCacheKey: input.promptCacheKey } : {}),
   });
   return wrapStreamFnWithModelRequestGate(
     resolved.streamFn,
@@ -154,13 +168,62 @@ export async function runLightweightBtwStream(
   input: SideQuestionStreamInput & {
     imageLimits: ImageSanitizationLimits;
     messages: Message[];
+    rawMessages?: Message[];
+    promptPin?: BtwPromptPin;
     inFlightPrompt?: string;
     agentId: string;
   },
 ): Promise<ReplyPayload | undefined> {
   const { params, runtimeModel, apiKey, imageLimits, messages, inFlightPrompt } = input;
+  const liveFork = params.sessionKey
+    ? readLiveSessionForkRequest({
+        sessionKey: params.sessionKey,
+        model: { provider: runtimeModel.provider, model: runtimeModel.id },
+      })
+    : undefined;
+  const livePrepared = liveFork?.preparedRequest;
+  const useLivePrepared = Boolean(
+    livePrepared && canApplyBtwLiveRequest(livePrepared, runtimeModel.api),
+  );
+  const matchedPin =
+    !useLivePrepared &&
+    input.promptPin &&
+    input.promptPin.provider === runtimeModel.provider &&
+    input.promptPin.model === runtimeModel.id &&
+    canDisableToolsForBtw(input.promptPin.tools, runtimeModel.api)
+      ? input.promptPin
+      : undefined;
+  const cacheParity = useLivePrepared || Boolean(matchedPin);
+  const promptCacheKey = useLivePrepared
+    ? liveFork?.promptCacheKey
+    : matchedPin
+      ? resolveSessionBoundaryPromptCacheKey({
+          api: runtimeModel.api,
+          boundaryCount: matchedPin.boundaryCount ?? 0,
+          sessionId: input.sessionId,
+          agentId: input.agentId,
+          modelId: runtimeModel.id,
+        })
+      : undefined;
+  const rawThink = matchedPin ? normalizeThinkLevel(params.sessionEntry?.thinkingLevel) : undefined;
+  const mappedReasoning =
+    rawThink && rawThink !== "off"
+      ? mapThinkingLevel(mapThinkingLevelForProvider(rawThink, runtimeModel))
+      : undefined;
+  const reasoning = mappedReasoning && mappedReasoning !== "off" ? mappedReasoning : undefined;
+  const contextTools: Tool[] | undefined =
+    matchedPin && matchedPin.tools.length > 0
+      ? matchedPin.tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters as Tool["parameters"],
+        }))
+      : undefined;
+  const contextMessages = matchedPin ? (input.rawMessages ?? messages) : messages;
+  const systemPrompt = matchedPin ? matchedPin.systemPrompt : buildBtwSystemPrompt();
+
   const streamFn = wrapStreamFnSanitizeMalformedToolCalls(
-    await resolveSideQuestionStream(input),
+    await resolveSideQuestionStream({ ...input, promptCacheKey }),
     undefined,
     resolveTranscriptPolicy({
       provider: runtimeModel.provider,
@@ -209,30 +272,38 @@ export async function runLightweightBtwStream(
     streamFn,
     runtimeModel,
     {
-      systemPrompt: buildBtwSystemPrompt(),
+      systemPrompt,
       messages: [
-        ...messages,
+        ...contextMessages,
         {
           role: "user",
           content: [
             {
               type: "text",
-              text: buildBtwQuestionPrompt(params.question, inFlightPrompt),
+              text: buildBtwQuestionPrompt(params.question, inFlightPrompt, { cacheParity }),
             },
             ...images,
           ],
           timestamp: Date.now(),
         },
       ],
+      ...(contextTools ? { tools: contextTools } : {}),
     },
     {
       apiKey,
-      // BTW is intentionally a lightweight side question path. Keep provider
-      // reasoning off so we reliably receive answer text instead of thinking-only output.
-      reasoning: undefined,
+      reasoning,
+      ...(promptCacheKey ? { promptCacheKey } : {}),
       signal: params.opts?.abortSignal,
     },
     (payloadObj) => {
+      if (useLivePrepared && livePrepared) {
+        applyBtwLiveRequest(payloadObj, livePrepared, runtimeModel.api);
+        return;
+      }
+      if (matchedPin) {
+        applyToolChoiceNoneForBtw(payloadObj, runtimeModel.api);
+        return;
+      }
       // BTW is intentionally tool-less. Some OpenAI-compatible providers reject
       // the empty tools arrays injected for generic tool-history replay.
       if (Array.isArray(payloadObj.tools) && payloadObj.tools.length === 0) {
@@ -297,12 +368,16 @@ export async function runLightweightBtwStream(
   }
 
   const finalMessage = finalEvent?.type === "done" ? finalEvent.message : undefined;
+  const hasToolCalls = Boolean(finalMessage?.content.some((block) => isContractToolCallBlock(block)));
   if (finalMessage && !sawTextEvent) {
     answerText = collectTextContentBlocks(finalMessage.content).join("");
   }
 
   const answer = answerText.trim();
   if (!answer) {
+    if (hasToolCalls) {
+      throw new Error("BTW side question attempted a tool call without an answer.");
+    }
     throw new Error("No BTW response generated.");
   }
 

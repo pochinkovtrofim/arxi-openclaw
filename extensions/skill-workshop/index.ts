@@ -5,6 +5,7 @@ import { workshopLearnContribution } from "./src/learn-contribution.js";
 import { registerSkillWorkshopReview } from "./src/review-service.js";
 import { setWorkshopRuntime } from "./src/runtime.js";
 import { registerSkillWorkshopTool } from "./src/tool-factory.js";
+import { resetSkillWorkshopViewDedup } from "./src/tool.js";
 
 // Skill Workshop: the per-agent learned skills folder (manifest `agentSkillsDir`), the
 // skill_workshop tool, background review and daily maintenance, /learn skills guidance, the
@@ -20,5 +21,20 @@ export default definePluginEntry({
     api.registerLearnContribution(workshopLearnContribution);
     registerSkillWorkshopCli(api);
     registerSkillWorkshopGatewayMethods(api);
+    api.on("after_compaction", (_event, ctx) => {
+      if (ctx.sessionKey?.trim()) {
+        resetSkillWorkshopViewDedup(ctx.sessionKey);
+      }
+    });
+    api.on("before_reset", (_event, ctx) => {
+      if (ctx.sessionKey?.trim()) {
+        resetSkillWorkshopViewDedup(ctx.sessionKey);
+      }
+    });
+    api.on("session_end", (_event, ctx) => {
+      if (ctx.sessionKey?.trim()) {
+        resetSkillWorkshopViewDedup(ctx.sessionKey);
+      }
+    });
   },
 });

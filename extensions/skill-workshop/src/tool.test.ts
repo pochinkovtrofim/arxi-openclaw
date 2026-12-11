@@ -8,7 +8,11 @@ import * as library from "./library.js";
 import { setWorkshopRuntime } from "./runtime.js";
 import * as skillsRoot from "./skills-root.js";
 import { useWorkshopPluginScope } from "./test-support.js";
-import { createSkillWorkshopTool, type SkillWorkshopToolOptions } from "./tool.js";
+import {
+  createSkillWorkshopTool,
+  resetSkillWorkshopViewDedup,
+  type SkillWorkshopToolOptions,
+} from "./tool.js";
 
 const { run, scoped } = useWorkshopPluginScope();
 const { listWorkshopArchive } = scoped(library);
@@ -25,6 +29,7 @@ const workshopPluginConfig = (settings: Record<string, unknown>): OpenClawConfig
 let state: OpenClawTestState;
 
 beforeEach(async () => {
+  resetSkillWorkshopViewDedup();
   state = await createOpenClawTestState({ layout: "state-only" });
   setRuntimeConfigSnapshot({});
   recordUsed.mockClear();
@@ -196,5 +201,36 @@ describe("skill_workshop", () => {
     expect(result).toContain('Created "staging-deploy"');
     expect(result).toContain("- deploy: Deploy staging");
     expect(result).not.toContain("- staging-deploy:");
+  });
+
+  it("deduplicates identical skill views within a session and invalidates on edits or resets", async () => {
+    const sessionKey = "agent:main:dedup-test";
+    const tool = workshop({ sessionKey });
+
+    const first = await tool("view");
+    expect(first).toContain("1. Run make deploy.");
+
+    const second = await tool("view");
+    expect(second).toContain("[Unchanged:");
+    expect(second).not.toContain("1. Run make deploy.");
+
+    // Versioned and background-review reads bypass dedup.
+    const review = workshop({ sessionKey, runId: "review-run", reviewOf: "agent:main:main" });
+    expect(await review("view")).toContain("1. Run make deploy.");
+
+    // Editing changes the file's SHA-256 digest, serving fresh content on the next view.
+    await tool("patch", patch);
+    const afterEdit = await tool("view");
+    expect(afterEdit).toContain("1. Run make ship.");
+    expect(afterEdit).not.toContain("[Unchanged:");
+
+    const afterEditRepeat = await tool("view");
+    expect(afterEditRepeat).toContain("[Unchanged:");
+
+    // Compaction/reset hook clears the session cache so full text returns again.
+    resetSkillWorkshopViewDedup(sessionKey);
+    const afterReset = await tool("view");
+    expect(afterReset).toContain("1. Run make ship.");
+    expect(afterReset).not.toContain("[Unchanged:");
   });
 });

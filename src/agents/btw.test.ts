@@ -1548,4 +1548,223 @@ describe("runBtwSideQuestion", () => {
 
     btw.expectNoAssistantMessages(context);
   });
+
+  it("reuses parent system prompt, tools, thinking, and sets tool_choice=none on settled system-prompt checkpoint", async () => {
+    const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+    const { buildSystemPromptRouteKey } = await import(
+      "./embedded-agent-runner/session-prompt-state.js"
+    );
+    const parentSystemPrompt = "Parent system prompt pinned for KV cache.";
+    const parentTools = [
+      {
+        name: "read",
+        description: "Read files",
+        parameters: { type: "object", properties: { path: { type: "string" } } },
+      },
+    ];
+    const routeKey = buildSystemPromptRouteKey({
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      api: "anthropic-messages",
+      surface: "telegram",
+    });
+    const transcriptEntries = [
+      {
+        type: "custom",
+        customType: "openclaw.system-prompt",
+        id: "cp-1",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        data: {
+          prefix: parentSystemPrompt,
+          hash: sha256Hex(parentSystemPrompt),
+          renderedPrefix: parentSystemPrompt,
+          routeKey,
+          historyId: null,
+          boundaryCount: 0,
+          tools: parentTools,
+        },
+      },
+      btw.createTranscriptEntry({
+        id: "user-1",
+        parentId: "cp-1",
+        message: btw.createUserTranscriptMessage("Investigate issue"),
+      }),
+      btw.createTranscriptEntry({
+        id: "assistant-1",
+        parentId: "user-1",
+        message: btw.createAssistantTranscriptMessage([
+          { type: "toolCall", id: "call_1", name: "read", arguments: { path: "README.md" } },
+        ]),
+      }),
+      btw.createTranscriptEntry({
+        id: "tool-1",
+        parentId: "assistant-1",
+        message: {
+          role: "toolResult",
+          toolCallId: "call_1",
+          toolName: "read",
+          content: [{ type: "text", text: "README body" }],
+          isError: false,
+          timestamp: 3,
+        },
+      }),
+      btw.createTranscriptEntry({
+        id: "assistant-2",
+        parentId: "tool-1",
+        message: btw.createAssistantTranscriptMessage("Checked README."),
+      }),
+    ];
+    btw.mockTranscriptEntries(transcriptEntries);
+    btw.mockDoneAnswer("42");
+
+    const result = await btw.runSideQuestion({
+      sessionEntry: {
+        sessionId: "session-1",
+        updatedAt: Date.now(),
+        thinkingLevel: "high",
+      },
+    });
+    expect(result).toEqual({ text: "42" });
+
+    const [, context, options] = btw.mockCall(btw.streamSimpleMock, 0) as [
+      unknown,
+      { systemPrompt?: string; tools?: unknown[]; messages: Array<{ role: string; content: unknown }> },
+      { reasoning?: string; onPayload?: (payload: Record<string, unknown>, model: unknown) => unknown },
+    ];
+    expect(context.systemPrompt).toBe(parentSystemPrompt);
+    expect(context.tools).toEqual(parentTools);
+    expect(options.reasoning).toBe("high");
+    expect(context.messages.map((msg) => msg.role)).toEqual([
+      "user",
+      "assistant",
+      "toolResult",
+      "assistant",
+      "user",
+    ]);
+
+    const payload: Record<string, unknown> = {
+      system: parentSystemPrompt,
+      tools: parentTools,
+      messages: context.messages,
+    };
+    await options.onPayload?.(payload, { provider: "anthropic", id: "claude-sonnet-4-6" });
+    expect(payload.tools).toEqual(parentTools);
+    expect(payload.tool_choice).toEqual({ type: "none" });
+  });
+
+  it("replays live parent preparedRequest and refuses tool-only answers at dispatch", async () => {
+    const runs = await vi.importActual<typeof import("./embedded-agent-runner/runs.js")>(
+      "./embedded-agent-runner/runs.js",
+    );
+    const { createReplyOperation } = await import("../sessions/session-controller.operation.js");
+    const { captureSessionTarget } = await import("../sessions/session-controller.target.js");
+    const preparedRequestBody = {
+      model: "claude-sonnet-4-6",
+      system: [{ type: "text", text: "Live parent system" }],
+      tools: [{ name: "exec", input_schema: { type: "object" } }],
+      thinking: { type: "enabled", budget_tokens: 4096 },
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Run build" }] },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "toolu_open", name: "exec", input: { cmd: "ls" } }],
+        },
+      ],
+    };
+    const sessionKey = "agent:main:live-btw";
+    const sessionId = "live-btw-session";
+    const operation = createReplyOperation({
+      sessionKey,
+      sessionId,
+      resetTriggered: false,
+      target: captureSessionTarget({
+        storeScope: "/tmp/store.json",
+        sessionKey,
+        incarnation: sessionId,
+        agentId: "main",
+      }),
+    });
+    const handle = {
+      kind: "embedded" as const,
+      runId: "parent-run-1",
+      queueMessage: async () => {},
+      isStreaming: () => true,
+      isCompacting: () => false,
+      abort: () => {},
+      readSessionForkContext: () => ({
+        model: { provider: "anthropic", id: "claude-sonnet-4-6", api: "anthropic-messages" },
+        promptCacheKey: "live-cache-key",
+        preparedRequest: {
+          model: { provider: "anthropic", id: "claude-sonnet-4-6", api: "anthropic-messages" },
+          body: preparedRequestBody,
+        },
+      }),
+    };
+    const attachment = runs.attachActiveEmbeddedRun(
+      sessionId,
+      handle as never,
+      sessionKey,
+      undefined,
+      "main",
+      operation,
+    );
+    btw.resolveActiveEmbeddedRunBySessionFileMock.mockImplementation((key: string) =>
+      key === sessionKey ? attachment : undefined,
+    );
+    btw.mockActiveTranscript([{ role: "user", content: "Run build", timestamp: 1 }]);
+    btw.mockDoneAnswer("Build still running.");
+    try {
+      const answer = await btw.runSideQuestion({ sessionKey });
+      expect(answer).toEqual({ text: "Build still running." });
+
+      const [, , options] = btw.mockCall(btw.streamSimpleMock, 0) as [
+        unknown,
+        unknown,
+        { promptCacheKey?: string; onPayload?: (payload: Record<string, unknown>, model: unknown) => unknown },
+      ];
+      expect(options.promptCacheKey).toBe("live-cache-key");
+      const outgoing: Record<string, unknown> = {
+        messages: [{ role: "user", content: "What's happening?" }],
+      };
+      await options.onPayload?.(outgoing, { provider: "anthropic", id: "claude-sonnet-4-6" });
+      expect(outgoing.system).toEqual(preparedRequestBody.system);
+      expect(outgoing.tools).toEqual(preparedRequestBody.tools);
+      expect(outgoing.thinking).toEqual(preparedRequestBody.thinking);
+      expect(outgoing.tool_choice).toEqual({ type: "none" });
+      // Incomplete trailing tool_use trimmed; btw user turn appended after last completed user message.
+      expect(outgoing.messages).toEqual([
+        preparedRequestBody.messages[0],
+        { role: "user", content: "What's happening?" },
+      ]);
+
+      btw.streamSimpleMock.mockImplementationOnce(async () => {
+        const { createAssistantMessageEventStream } = await import("../llm/utils/event-stream.js");
+        const stream = createAssistantMessageEventStream();
+        queueMicrotask(() => {
+          stream.push({
+            type: "done",
+            reason: "toolUse",
+            message: {
+              role: "assistant",
+              api: "anthropic-messages",
+              provider: "anthropic",
+              model: "claude-sonnet-4-6",
+              stopReason: "toolUse",
+              timestamp: Date.now(),
+              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              content: [{ type: "toolCall", id: "call_bad", name: "exec", arguments: {} }],
+            },
+          });
+        });
+        return stream;
+      });
+      await expect(btw.runSideQuestion({ sessionKey })).rejects.toThrow(
+        "BTW side question attempted a tool call without an answer.",
+      );
+    } finally {
+      runs.detachActiveEmbeddedRun(sessionId, handle as never, sessionKey, undefined, attachment);
+      operation.complete();
+    }
+  });
 });

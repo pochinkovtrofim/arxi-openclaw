@@ -2,7 +2,12 @@ import { expect, it } from "vitest";
 import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/computer-tool-schema.js";
-import { applySessionForkRequest, listSessionForkTools } from "./session-fork-request.js";
+import {
+  applyBtwLiveRequest,
+  applySessionForkRequest,
+  canApplyBtwLiveRequest,
+  listSessionForkTools,
+} from "./session-fork-request.js";
 import { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 const responses = { api: "openai-responses" as const, allowedTools: [] };
@@ -143,4 +148,29 @@ it("replays only the source tool definitions when discovery changes before a cac
     [missing, updated, extra].map(describeSessionToolDefinition),
   );
   expect(ordinary.map(isAgentToolExecutionAvailable)).toEqual([false, true, true]);
+});
+
+it("trims trailing unpaired OpenAI Responses reasoning/function_call items for /btw live replay", () => {
+  const prepared = {
+    model: "gpt-5",
+    instructions: "Parent instructions",
+    tools: [{ type: "function", name: "exec" }],
+    input: [
+      { role: "user", content: [{ type: "input_text", text: "Parent turn" }] },
+      { type: "reasoning", id: "rs_1" },
+      { type: "function_call", call_id: "call_pending", name: "exec", arguments: "{}" },
+    ],
+  };
+  expect(canApplyBtwLiveRequest(prepared, "openai-responses")).toBe(true);
+  const payload: Record<string, unknown> = {
+    input: [{ role: "user", content: [{ type: "input_text", text: "Side question" }] }],
+  };
+  expect(applyBtwLiveRequest(payload, prepared, "openai-responses")).toBe(true);
+  expect(payload.instructions).toBe("Parent instructions");
+  expect(payload.tools).toEqual(prepared.tools);
+  expect(payload.tool_choice).toBe("none");
+  expect(payload.input).toEqual([
+    prepared.input[0],
+    { role: "user", content: [{ type: "input_text", text: "Side question" }] },
+  ]);
 });

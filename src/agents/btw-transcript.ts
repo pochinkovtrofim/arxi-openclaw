@@ -1,6 +1,8 @@
 /**
  * Reads prior session transcript context for `/btw` side-question handoffs.
  */
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   resolveSessionFilePathCore,
   resolveSessionFilePathOptions,
@@ -25,6 +27,54 @@ import {
   type FileEntry,
   type SessionEntry as AgentSessionEntry,
 } from "./sessions/session-manager.js";
+import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
+import type { AnyAgentTool } from "./tools/common.js";
+
+export type BtwPromptPin = {
+  provider: string;
+  model: string;
+  systemPrompt: string;
+  tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
+  boundaryCount?: number;
+};
+
+function readBtwPromptPin(entries: readonly AgentSessionEntry[]): BtwPromptPin | undefined {
+  const index = entries.findLastIndex(
+    (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+  );
+  if (index < 0 || entries.slice(index + 1).some((entry) => entry.type === "model_change")) {
+    return undefined;
+  }
+  const checkpoint = entries[index];
+  const data = checkpoint?.type === "custom" ? checkpoint.data : undefined;
+  const route = isRecord(data) ? parseSystemPromptRouteKey(data.routeKey) : undefined;
+  const historyId =
+    entries.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? null;
+  if (
+    !isRecord(data) ||
+    typeof data.prefix !== "string" ||
+    (typeof data.hash === "string" && data.hash !== sha256Hex(data.prefix)) ||
+    !Array.isArray(data.tools) ||
+    data.historyId !== historyId ||
+    typeof route?.provider !== "string" ||
+    !route.provider ||
+    typeof route?.model !== "string" ||
+    !route.model
+  ) {
+    return undefined;
+  }
+  const boundaryCount =
+    typeof data.boundaryCount === "number"
+      ? data.boundaryCount
+      : entries.filter((entry) => entry.type === "compaction" || entry.type === "reset").length;
+  return {
+    provider: route.provider,
+    model: route.model,
+    systemPrompt: data.prefix,
+    tools: data.tools as BtwPromptPin["tools"],
+    boundaryCount,
+  };
+}
 
 export function normalizeBtwContentBlocks(content: unknown): unknown[] | undefined {
   if (Array.isArray(content)) {
@@ -115,14 +165,14 @@ function isTrailingUserMessage(entry: AgentSessionEntry | undefined): boolean {
  * instead of the full file so a resumed agent does not inherit sibling-branch
  * messages.
  */
-export async function readBtwTranscriptMessages(params: {
+export async function readBtwTranscriptContext(params: {
   agentId?: string;
   sessionFile: string;
   sessionId: string;
   sessionKey?: string;
   storePath?: string;
   snapshotLeafId?: string | null;
-}): Promise<unknown[]> {
+}): Promise<{ messages: unknown[]; promptPin?: BtwPromptPin }> {
   try {
     const marker = parseSqliteSessionFileMarker(params.sessionFile);
     const completeTarget = Boolean(
@@ -158,7 +208,7 @@ export async function readBtwTranscriptMessages(params: {
       ((suppliedEntry && suppliedEntry.sessionId !== marker.sessionId) ||
         (!suppliedEntry && markerMatches.length > 0))
     ) {
-      return [];
+      return { messages: [] };
     }
     const sessionKey = completeTarget
       ? params.sessionKey
@@ -171,7 +221,7 @@ export async function readBtwTranscriptMessages(params: {
             ) ?? (markerMatches.length === 0 ? params.sessionKey : undefined))
         : params.sessionKey;
     if (!sessionKey || !storePath) {
-      return [];
+      return { messages: [] };
     }
     const entries = (await withSessionTranscriptHydrationCaller("btw", () =>
       loadTranscriptEvents({
@@ -187,7 +237,10 @@ export async function readBtwTranscriptMessages(params: {
     );
     const tree = scanSessionTranscriptTree(sessionEntries);
     if (!tree.hasLeafUpdate) {
-      return buildSessionContext(sessionEntries).messages;
+      return {
+        messages: buildSessionContext(sessionEntries).messages,
+        promptPin: readBtwPromptPin(sessionEntries),
+      };
     }
 
     const hasSnapshotLeaf = params.snapshotLeafId !== undefined;
@@ -207,9 +260,19 @@ export async function readBtwTranscriptMessages(params: {
       const parentId = trailingId ? tree.byId.get(trailingId)?.parentId : null;
       branchEntries = parentId ? (buildSessionBranchEntries(tree, parentId) ?? []) : [];
     }
-    return buildSessionContext(branchEntries ?? sessionEntries).messages;
+    const resolvedEntries = branchEntries ?? sessionEntries;
+    return {
+      messages: buildSessionContext(resolvedEntries).messages,
+      promptPin: readBtwPromptPin(resolvedEntries),
+    };
   } catch {
     // Transcript context is optional; the caller uses the live prompt or reports no active context.
-    return [];
+    return { messages: [] };
   }
+}
+
+export async function readBtwTranscriptMessages(
+  params: Parameters<typeof readBtwTranscriptContext>[0],
+): Promise<unknown[]> {
+  return (await readBtwTranscriptContext(params)).messages;
 }
