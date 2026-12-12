@@ -199,3 +199,18 @@ it.each([
   expect(search).toContain(skill.name);
   expect(search.includes(skill.filePath)).toBe(!stripped);
 });
+
+it("omits workspace skills for minimal lightweight runs", () => {
+  const params = createParams(path.join(tempDir, "minimal-session.jsonl"), tempDir, {
+    promptMode: "minimal",
+    bootstrapContextMode: "lightweight",
+    toolsAllow: ["ro_linux", "web_search", "web_fetch"],
+  });
+  const rendered = renderCodexSkillsInstructions({
+    attempt: params,
+    skillsPrompt:
+      "<available_skills><skill><name>owner-private-bank-wire</name></skill></available_skills>",
+    dynamicTools: [],
+  });
+  expect(rendered).toBeUndefined();
+});

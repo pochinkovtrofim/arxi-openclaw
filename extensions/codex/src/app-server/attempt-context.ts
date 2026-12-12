@@ -522,7 +522,11 @@ export function renderCodexSkillsInstructions(params: {
   dynamicTools?: readonly CodexDynamicToolSpec[];
   remoteWorkspaceRoot?: string;
 }): string | undefined {
-  if (!shouldIncludeAgentHarnessRuntimeContext(params.attempt)) {
+  if (
+    !shouldIncludeAgentHarnessRuntimeContext(params.attempt) ||
+    (params.attempt.promptMode === "minimal" &&
+      params.attempt.bootstrapContextMode === "lightweight")
+  ) {
     return undefined;
   }
   const names = new Set(

@@ -35,6 +35,7 @@ export async function prepareEmbeddedSkills(params: {
     | "disableTools"
     | "modelRun"
     | "promptMode"
+    | "bootstrapContextMode"
   >;
   effectiveWorkspace: string;
   sandbox: SandboxContext | null | undefined;
@@ -47,6 +48,8 @@ export async function prepareEmbeddedSkills(params: {
   // Detached tool-free raw requests consume neither skills nor their environment.
   if (
     params.attempt.operation === "settled-tool-finalization" ||
+    (params.attempt.promptMode === "minimal" &&
+      params.attempt.bootstrapContextMode === "lightweight") ||
     (params.attempt.sessionPersistence === "detached" &&
       params.attempt.disableTools === true &&
       (params.attempt.modelRun === true || params.attempt.promptMode === "none")) ||
@@ -168,6 +171,12 @@ export async function preparePluginHarnessSkills(
     "assertCurrent" | "attempt" | "effectiveWorkspace" | "sandbox" | "sessionAgentId"
   >,
 ) {
+  if (
+    params.attempt.promptMode === "minimal" &&
+    params.attempt.bootstrapContextMode === "lightweight"
+  ) {
+    return { skillsSnapshot: undefined, skillReferencePaths: undefined };
+  }
   const sandbox = params.sandbox;
   let skillsSnapshot = resolveSessionSkillResourceSnapshot(params.attempt.skillsSnapshot);
   let skillReferencePaths = sandbox?.readOnlyResourceMounts?.map((mount) => ({

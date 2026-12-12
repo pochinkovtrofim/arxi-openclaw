@@ -114,43 +114,49 @@ export async function prepareEmbeddedSessionState(params: {
   }
 
   let sessionEntry = params.sessionEntry;
-  const skillFilter = resolveEffectiveAgentSkillFilter(params.cfg, params.sessionAgentId);
-  const currentSkillsSnapshot = sessionEntry?.skillsSnapshot;
-  const [
-    { getRemoteSkillEligibility, resolveReusableWorkspaceSkillSnapshot },
-    { resolveNodeExecEligibilityAsync },
-  ] = await Promise.all([loadSkillsRuntime(), loadExecDefaultsRuntime()]);
-  const nodeSkillsEligibility = await resolveNodeExecEligibilityAsync({
-    cfg: params.cfg,
-    sessionEntry: sessionEntry ?? null,
-    sessionKey: params.sessionKey,
-    agentId: params.sessionAgentId,
-  });
-  const skillSnapshotState = await resolveReusableWorkspaceSkillSnapshot({
-    workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.sessionAgentId),
-    ...resolveSessionSkillExecutionWorkspace(sessionEntry, params.executionWorkspaceDir),
-    config: params.cfg,
-    agentId: params.sessionAgentId,
-    existingSnapshot: params.isNewSession ? undefined : currentSkillsSnapshot,
-    librarySelections: sessionEntry?.skillLibrarySelections,
-    skillFilter,
-    assertCurrent: () => assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration),
-    resolveEligibility: () => ({
-      nodeSkills: nodeSkillsEligibility,
-      remote: getRemoteSkillEligibility({
-        advertiseExecNode: nodeSkillsEligibility.canExec,
+  const skipWorkspaceSkills =
+    params.opts.promptMode === "minimal" && params.opts.bootstrapContextMode === "lightweight";
+  let needsSkillsSnapshot = false;
+  let skillsSnapshot: SessionEntry["skillsSnapshot"];
+  if (!skipWorkspaceSkills) {
+    const skillFilter = resolveEffectiveAgentSkillFilter(params.cfg, params.sessionAgentId);
+    const currentSkillsSnapshot = sessionEntry?.skillsSnapshot;
+    const [
+      { getRemoteSkillEligibility, resolveReusableWorkspaceSkillSnapshot },
+      { resolveNodeExecEligibilityAsync },
+    ] = await Promise.all([loadSkillsRuntime(), loadExecDefaultsRuntime()]);
+    const nodeSkillsEligibility = await resolveNodeExecEligibilityAsync({
+      cfg: params.cfg,
+      sessionEntry: sessionEntry ?? null,
+      sessionKey: params.sessionKey,
+      agentId: params.sessionAgentId,
+    });
+    const skillSnapshotState = await resolveReusableWorkspaceSkillSnapshot({
+      workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.sessionAgentId),
+      ...resolveSessionSkillExecutionWorkspace(sessionEntry, params.executionWorkspaceDir),
+      config: params.cfg,
+      agentId: params.sessionAgentId,
+      existingSnapshot: params.isNewSession ? undefined : currentSkillsSnapshot,
+      librarySelections: sessionEntry?.skillLibrarySelections,
+      skillFilter,
+      assertCurrent: () => assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration),
+      resolveEligibility: () => ({
+        nodeSkills: nodeSkillsEligibility,
+        remote: getRemoteSkillEligibility({
+          advertiseExecNode: nodeSkillsEligibility.canExec,
+        }),
       }),
-    }),
-    // A one-shot caller has no later turn to consume invalidations; persistent
-    // watchers would keep its process alive after the reply has completed.
-    watch: params.watchSkills && params.opts.oneShotCliRun !== true,
-    ...(params.pluginMetadataSnapshot
-      ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
-      : {}),
-  });
-  const needsSkillsSnapshot =
-    params.isNewSession || !currentSkillsSnapshot || skillSnapshotState.shouldRefresh;
-  const skillsSnapshot = skillSnapshotState.snapshot;
+      // A one-shot caller has no later turn to consume invalidations; persistent
+      // watchers would keep its process alive after the reply has completed.
+      watch: params.watchSkills && params.opts.oneShotCliRun !== true,
+      ...(params.pluginMetadataSnapshot
+        ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
+        : {}),
+    });
+    needsSkillsSnapshot =
+      params.isNewSession || !currentSkillsSnapshot || skillSnapshotState.shouldRefresh;
+    skillsSnapshot = skillSnapshotState.snapshot;
+  }
 
   const { sessionStore, sessionKey } = params;
   const updateSkills = skillsSnapshot !== undefined && needsSkillsSnapshot;

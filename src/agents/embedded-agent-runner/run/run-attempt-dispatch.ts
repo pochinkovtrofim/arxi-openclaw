@@ -310,9 +310,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const { skillsSnapshot, skillReferencePaths } = await preparePluginHarnessSkills({
     assertCurrent: assertActiveRun,
     attempt: {
+      bootstrapContextMode: params.bootstrapContextMode,
       bootstrapWorkspaceDir,
       config: params.config,
       contextTokenBudget: runtime.contextTokenBudget,
+      promptMode: params.promptMode,
       skillsSnapshot: params.skillsSnapshot,
       toolExecutionAllow: params.toolExecutionAllow,
     },
