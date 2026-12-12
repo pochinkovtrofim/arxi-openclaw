@@ -242,10 +242,16 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
           expect(images.every((file) => fs.existsSync(file))).toBe(true);
           return;
         }
+        const listConvergenceCopies = () =>
+          fs
+            .readdirSync(state.statePath("state"))
+            .filter((name) => name.endsWith(".convergence"));
+        expect(listConvergenceCopies()).toEqual([]);
         fail.mockRestore();
         await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
           status: mode === "invalid" ? "current" : "upgraded",
         });
+        expect(listConvergenceCopies()).toEqual([]);
         expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
           "agents.defaults.model.primary",
           "openai/gpt-6-astra",

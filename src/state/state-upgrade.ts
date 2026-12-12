@@ -78,6 +78,7 @@ import {
 import {
   beginStateUpgradeRestore,
   captureStateUpgradeConvergenceRestore,
+  type ConvergenceRollback,
   pruneGenerations,
   publishStateUpgradeRestore,
   type StateUpgradeRestore,
@@ -535,7 +536,8 @@ export async function upgradeStateDirectory(params: {
               }
             }
             const beforeConvergence = upgraded;
-            let rollback: (() => Promise<void>) | undefined;
+            let rollback: ConvergenceRollback | undefined;
+            let keepConvergencePreimages = false;
             try {
               if (
                 convergenceNeeded &&
@@ -572,6 +574,7 @@ export async function upgradeStateDirectory(params: {
                 try {
                   await rollback();
                 } catch (restoreError) {
+                  keepConvergencePreimages = true;
                   bestEffortOnly = false;
                   return { status: "refused", reason: formatErrorMessage(restoreError) };
                 }
@@ -583,6 +586,9 @@ export async function upgradeStateDirectory(params: {
               );
             } finally {
               await closeOpenClawStateDatabaseAsync();
+              if (!keepConvergencePreimages) {
+                rollback?.cleanup?.();
+              }
             }
             if (restore) {
               await pruneGenerations(

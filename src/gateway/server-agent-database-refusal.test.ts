@@ -4,11 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { onceMessage } from "../../test/helpers/gateway-websocket.js";
-import { createAcpMeta } from "../acp/runtime/session-meta-lifecycle.test-support.js";
 import { writeAcpSessionMetaForMigration } from "../acp/runtime/session-meta.js";
 import { resolveStateDir } from "../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { SessionAcpMeta } from "../config/sessions/types.js";
 import {
   retireSqliteDatabaseAdmissionForPath,
   revokeSqliteDatabaseAdmissionsForPath,
@@ -42,6 +42,18 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
+
+function createAcpMeta(overrides: Partial<SessionAcpMeta> = {}): SessionAcpMeta {
+  return {
+    backend: "fixture",
+    agent: "main",
+    runtimeSessionName: "original-runtime",
+    mode: "persistent",
+    state: "idle",
+    lastActivityAt: 100,
+    ...overrides,
+  };
+}
 
 async function closeDatabases() {
   await closeOpenClawAgentDatabasesAsync();

@@ -315,13 +315,17 @@ export async function publishStateUpgradeRestore(
   return completeProspectiveFiles(restore, manifest, prospective);
 }
 
+export type ConvergenceRollback = (() => Promise<void>) & {
+  cleanup?: () => void;
+};
+
 /** One post-schema restore set for the complete optional convergence window. */
 export async function captureStateUpgradeConvergenceRestore(params: {
   stateDir: string;
   generation: string;
   targets: readonly { path: string; engine: DatabaseTarget["engine"] | "file" }[];
   config: OpenClawConfig;
-}): Promise<() => Promise<void>> {
+}): Promise<ConvergenceRollback> {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!maintenance?.ownsSchemaMaintenance) {
     throw new Error("Startup convergence backup requires exclusive maintenance ownership.");
@@ -337,7 +341,7 @@ export async function captureStateUpgradeConvergenceRestore(params: {
     existing: undefined,
   };
   await publishStateUpgradeRestore(restore, params);
-  return async () => {
+  const rollback: ConvergenceRollback = async () => {
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     const exclusions: Array<{ release: () => void }> = [];
@@ -357,13 +361,18 @@ export async function captureStateUpgradeConvergenceRestore(params: {
           fs.rmSync(file.live, { force: true });
         } else {
           const temporary = `${file.live}.restore-${process.pid}`;
-          await copySqliteFile(
-            file.preimage,
-            temporary,
-            fs.lstatSync(file.preimage, { bigint: true }),
-          );
-          fs.renameSync(temporary, file.live);
-          fsyncPath(path.dirname(file.live), true);
+          try {
+            await copySqliteFile(
+              file.preimage,
+              temporary,
+              fs.lstatSync(file.preimage, { bigint: true }),
+            );
+            fs.renameSync(temporary, file.live);
+            fsyncPath(path.dirname(file.live), true);
+          } catch (error) {
+            fs.rmSync(temporary, { force: true });
+            throw error;
+          }
         }
       }
     } finally {
@@ -372,6 +381,28 @@ export async function captureStateUpgradeConvergenceRestore(params: {
       }
     }
   };
+  rollback.cleanup = () => {
+    const directories = new Set<string>();
+    for (const file of restore.existing?.files ?? []) {
+      if (file.preimage === null) {
+        continue;
+      }
+      try {
+        fs.rmSync(file.preimage, { force: true });
+        directories.add(path.dirname(file.preimage));
+      } catch {
+        // Best-effort cleanup: leave convergence outcome intact if unlink fails.
+      }
+    }
+    for (const directory of directories) {
+      try {
+        fsyncPath(directory, true);
+      } catch {
+        // Best-effort directory sync after removing transient convergence preimages.
+      }
+    }
+  };
+  return rollback;
 }
 
 function fsyncPath(pathname: string, directory = false): void {
