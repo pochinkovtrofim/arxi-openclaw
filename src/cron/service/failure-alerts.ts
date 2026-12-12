@@ -625,6 +625,7 @@ function maybeEmitFailureAlert(
         kind: "auto-disabled",
         job,
         text: alert.payload.text ?? "",
+        ...(alert.productEvent ? { productEvent: alert.productEvent } : {}),
       });
       return;
     }

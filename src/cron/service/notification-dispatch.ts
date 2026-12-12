@@ -40,10 +40,13 @@ export async function dispatchCronNotification(
         );
   }
   if (notification.kind === "auto-disabled") {
+    const productText = notification.productEvent
+      ? resolveUserMessage(notification.productEvent)
+      : undefined;
     await enqueueCronNotification(
       state,
       notification.job,
-      notification.text,
+      productText ?? notification.text,
       notification.kind,
       routing,
     );

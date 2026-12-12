@@ -32,8 +32,9 @@ export function classifyClaudeCliErrorCode(message: string): string | undefined 
 
 const CLAUDE_CLI_SIGNED_OUT = [
   /^(?!\s*[{[])[^\n]{0,600}·\s*please run \/login\.?\s*$/i,
-  /^\s*failed to authenticate:\s*oauth session expired and could not be refreshed[^\n]{0,200}$/i,
-  /^\s*failed to authenticate\.\s*api error:\s*401\b[^\n{]{0,200}$/i,
+  /^\s*session expired\.\s*please run \/login(?:\s+to sign in again)?\.?\s*$/i,
+  /^\s*failed to authenticate:\s*(?:oauth session expired and could not be refreshed|oauth token revoked\b|this login reached its time limit\b|your claude\.ai login expired\b)[^\n]{0,400}$/i,
+  /^\s*failed to authenticate\.\s*api error:\s*401\b[^\n]{0,400}$/i,
 ];
 
 const RAW_INVOKE_TAG_RE = /<invoke(?=[ \t>])[^<>\r\n]*>/gu;

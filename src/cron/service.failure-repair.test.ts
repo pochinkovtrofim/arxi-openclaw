@@ -9,6 +9,7 @@ import {
   setupFailureAlertSuite,
 } from "./service.failure-alert.test-helpers.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
+import { dispatchCronNotification } from "./service/notification-dispatch.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./service/state.js";
 import { applyJobResult } from "./service/timer-outcomes.js";
 import type { CronJob } from "./types.js";
@@ -566,6 +567,81 @@ describe("CronService failure repair", () => {
           expect.objectContaining({ productCopy: true }),
         );
       });
+    } finally {
+      setUserMessageRenderer(undefined);
+    }
+  });
+
+  it("words sign-in failure notices with the product's own copy on the host", async () => {
+    const { deferredNotifications } = applyError(
+      { name: "cyprus-job-scan", state: { consecutiveErrors: 0 } },
+      {
+        error: "Failed to authenticate",
+        errorClassification: { kind: "reason", reason: "auth" },
+      },
+    );
+    expect(deferredNotifications).toEqual([
+      expect.objectContaining({
+        kind: "auto-disabled",
+        text: expect.stringContaining('Automation "cyprus-job-scan" failed'),
+        productEvent: {
+          code: "automation_failed",
+          jobName: "cyprus-job-scan",
+          count: 1,
+          reason: "auth",
+        },
+      }),
+    ]);
+
+    setUserMessageRenderer((event) =>
+      event.code === "automation_failed"
+        ? `«${event.jobName}» ×${event.count} (${event.reason ?? "none"})`
+        : undefined,
+    );
+    try {
+      const enqueueFromWorker = vi.fn();
+      await dispatchCronNotification(
+        {
+          deps: {
+            nowMs: () => runningAtMs,
+            log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+            enqueueSessionEvent: enqueueFromWorker,
+            requestHeartbeatNow: vi.fn(),
+          },
+          store: null,
+          timer: null,
+          running: false,
+          op: Promise.resolve(),
+          warnedDisabled: false,
+          lifecycleGeneration: 1,
+        } as unknown as Parameters<typeof dispatchCronNotification>[0],
+        deferredNotifications[0],
+      );
+      expect(enqueueFromWorker).toHaveBeenCalledTimes(1);
+      expect(enqueueFromWorker.mock.calls[0]?.[0]).toBe("«cyprus-job-scan» ×1 (auth)");
+
+      await withRepair(
+        async ({
+          cron,
+          runIsolatedAgentJob,
+          runCronFailureRepair,
+          sendCronFailureAlert,
+          enqueueSessionEvent,
+          addJob,
+        }) => {
+          runIsolatedAgentJob.mockResolvedValue({
+            status: "error",
+            error: "Failed to authenticate",
+            errorClassification: { kind: "reason", reason: "auth" },
+          });
+          const job = await addJob("cyprus-job-scan", owned);
+          await cron.run(job.id, "force");
+          await vi.waitFor(() => expect(enqueueSessionEvent).toHaveBeenCalledTimes(1));
+          expect(runCronFailureRepair).not.toHaveBeenCalled();
+          expect(sendCronFailureAlert).not.toHaveBeenCalled();
+          expect(enqueueSessionEvent.mock.calls[0]?.[0]).toBe("«cyprus-job-scan» ×1 (auth)");
+        },
+      );
     } finally {
       setUserMessageRenderer(undefined);
     }

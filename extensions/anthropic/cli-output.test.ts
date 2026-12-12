@@ -21,8 +21,13 @@ it("names Claude Code's own lost sign-in, and nothing broader, as signed out", (
   for (const message of [
     "Not logged in · Please run /login",
     "OAuth token revoked · Please run /login",
+    "Session expired. Please run /login to sign in again.",
     "Failed to authenticate: OAuth session expired and could not be refreshed",
+    "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+    "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs",
+    "Failed to authenticate: your claude.ai login expired. Claude Code tried Console instead, but it doesn't have enough credit.",
     "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+    'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}',
   ]) {
     expect(backend.classifyErrorCode?.(message)).toBe("claude_cli_signed_out");
   }

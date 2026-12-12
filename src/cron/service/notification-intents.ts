@@ -93,7 +93,13 @@ type CronFailureAlertNotification = {
 };
 
 export type CronNotificationIntent = { routing?: CronNotificationRouting } & (
-  | { kind: "auto-disabled"; job: CronNotificationJob; text: string }
+  | {
+      kind: "auto-disabled";
+      job: CronNotificationJob;
+      text: string;
+      /** Product copy event, rendered again on the host: a store worker has no renderer. */
+      productEvent?: UserMessageEvent;
+    }
   | {
       kind: "failure-repair";
       job: CronNotificationJob;
