@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>OpenClaw</title>
+    <link rel="stylesheet" href="shared.css" />
     <style>
       :root {
         color-scheme: light dark;
@@ -60,11 +61,6 @@
         font: inherit;
         cursor: pointer;
       }
-      #tabAction {
-        background: #ff5a36;
-        color: white;
-        font-weight: 600;
-      }
       #settings {
         background: transparent;
         color: #cbd2dc;
@@ -77,6 +73,9 @@
         margin: 9px 0 0;
         color: #ff9f8b;
       }
+      #error:empty {
+        margin: 0;
+      }
     </style>
   </head>
   <body>
@@ -85,12 +84,12 @@
       <h1>OpenClaw Browser</h1>
     </header>
     <main class="card">
-      <p id="status">Checking connection…</p>
+      <p id="status" role="status" aria-live="polite" aria-atomic="true">Checking connection…</p>
       <div id="pairedDetails" class="hidden">
         <div class="row"><span class="muted">Access</span><span id="accessMode">—</span></div>
-        <button id="tabAction" type="button" class="hidden"></button>
+        <button id="tabAction" type="button" class="primary hidden"></button>
       </div>
-      <p id="error" class="hidden"></p>
+      <p id="error" role="alert" aria-atomic="true"></p>
       <button id="settings" type="button">Settings</button>
     </main>
     <script type="module" src="popup.js"></script>
