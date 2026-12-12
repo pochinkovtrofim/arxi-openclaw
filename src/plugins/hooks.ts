@@ -20,7 +20,6 @@ import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
 import { readClaimingHookAdmission } from "./hook-claim-admission.js";
-import { isHookContextEligible } from "./hook-context-eligibility.js";
 import {
   createPluginCronHookInvocation,
   type PluginCoreCronReconciledContext,
@@ -31,6 +30,11 @@ import {
   type InputGateDecision,
   isHookDecision,
 } from "./hook-decision-types.js";
+import {
+  getIndexedHookCount,
+  hasIndexedAuthorizedPromptBuildHooks,
+  hasIndexedHooks,
+} from "./hook-dispatch-index.js";
 import { HOOK_REPLACED, HookDispatchSelection } from "./hook-dispatch-replacement.js";
 import {
   cloneHookIsolationValue,
@@ -837,7 +841,7 @@ export function createHookRunner(
     K extends PluginHookName,
     TResult extends { handled: boolean },
   >(
-    hooks: PluginHookRegistration<K>[],
+    hooks: readonly PluginHookRegistration<K>[],
     hookName: K,
     event: HookEvent<K>,
     ctx: HookContext<K>,
@@ -1209,12 +1213,7 @@ export function createHookRunner(
     runBeforePromptBuild,
     runAuthorizedPromptBuild,
     hasAuthorizedPromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
-      registry.typedHooks.some(
-        (hook) =>
-          hook.hookName === "before_prompt_build" &&
-          hook.requiresToolAuthority === true &&
-          (ctx === undefined || isHookContextEligible(hook, ctx)),
-      ),
+      hasIndexedAuthorizedPromptBuildHooks(registry, ctx),
     runBeforeAgentReply: bindClaimingHook("before_agent_reply"),
     ...createModelHookBindings(
       bindModifyingHook,
@@ -1350,12 +1349,8 @@ export function createHookRunner(
     }),
     runResolveExecEnv,
     hasHooks: <K extends PluginHookName>(hookName: K, ctx?: Partial<HookContext<K>>): boolean =>
-      registry.typedHooks.some(
-        (hook) =>
-          hook.hookName === hookName && (ctx === undefined || isHookContextEligible(hook, ctx)),
-      ),
-    getHookCount: (hookName: PluginHookName): number =>
-      registry.typedHooks.filter((h) => h.hookName === hookName).length,
+      hasIndexedHooks(registry, hookName, ctx),
+    getHookCount: (hookName: PluginHookName): number => getIndexedHookCount(registry, hookName),
   };
 }
 

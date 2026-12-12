@@ -6,6 +6,13 @@ export type PluginToolMatcherScope = {
   toolNames: readonly string[];
 };
 
+type CachedToolMatcherEntry = {
+  length: number;
+  toolNames: ReadonlySet<string>;
+};
+
+const normalizedMatcherSetCache = new WeakMap<readonly string[], CachedToolMatcherEntry>();
+
 // Reject known non-canonical spellings here without translating them.
 // Provider adapters own alias projection in both directions.
 const NON_CANONICAL_TOOL_MATCHER_NAMES = new Set([
@@ -58,15 +65,31 @@ export function normalizePluginToolMatcher(matcher: unknown): PluginToolMatcher 
   if (!firstToolName) {
     throw new TypeError("tool hook matcher entries must be non-empty strings");
   }
-  return [firstToolName, ...remainingToolNames];
+  const result: PluginToolMatcher = [firstToolName, ...remainingToolNames];
+  normalizedMatcherSetCache.set(result, { length: result.length, toolNames: normalized });
+  return result;
 }
 
 export function pluginToolMatcherCoversTool(matcher: unknown, toolName: string): boolean {
-  const normalizedMatcher = normalizePluginToolMatcher(matcher);
-  return (
-    normalizedMatcher === undefined ||
-    normalizedMatcher.includes(normalizeLowercaseStringOrEmpty(toolName))
-  );
+  if (matcher === undefined) {
+    return true;
+  }
+  if (Array.isArray(matcher)) {
+    const cached = normalizedMatcherSetCache.get(matcher);
+    if (cached && cached.length === matcher.length) {
+      return cached.toolNames.has(normalizeLowercaseStringOrEmpty(toolName));
+    }
+    const normalizedMatcher = normalizePluginToolMatcher(matcher);
+    if (normalizedMatcher === undefined) {
+      return true;
+    }
+    const normalizedEntry = normalizedMatcherSetCache.get(normalizedMatcher);
+    const toolNames = normalizedEntry?.toolNames ?? new Set(normalizedMatcher);
+    normalizedMatcherSetCache.set(matcher, { length: matcher.length, toolNames });
+    return toolNames.has(normalizeLowercaseStringOrEmpty(toolName));
+  }
+  normalizePluginToolMatcher(matcher);
+  return false;
 }
 
 export function createPluginToolMatcherScope(

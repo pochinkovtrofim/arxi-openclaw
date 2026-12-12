@@ -1,11 +1,7 @@
-import { isHookContextEligible } from "./hook-context-eligibility.js";
+import { getIndexedHooksForName } from "./hook-dispatch-index.js";
 import type { HookRunnerRegistry } from "./hook-registry.types.js";
 import type { PluginHookName, PluginHookRegistration } from "./hook-types.js";
-import {
-  createPluginToolMatcherScope,
-  pluginToolMatcherCoversTool,
-  type PluginToolMatcherScope,
-} from "./tool-hook-matcher.js";
+import { createPluginToolMatcherScope, type PluginToolMatcherScope } from "./tool-hook-matcher.js";
 
 /** Get hooks for a specific hook name, sorted by priority (higher first). */
 export function getHooksForName<K extends PluginHookName>(
@@ -13,12 +9,8 @@ export function getHooksForName<K extends PluginHookName>(
   hookName: K,
   ctx?: unknown,
   toolName?: string,
-): PluginHookRegistration<K>[] {
-  // SAFETY: the hookName filter below keeps only registrations for K.
-  return (registry.typedHooks as PluginHookRegistration<K>[])
-    .filter((hook) => hook.hookName === hookName && isHookContextEligible(hook, ctx))
-    .filter((hook) => toolName === undefined || pluginToolMatcherCoversTool(hook.matcher, toolName))
-    .toSorted((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+): readonly PluginHookRegistration<K>[] {
+  return getIndexedHooksForName(registry, hookName, ctx, toolName);
 }
 
 export function getToolHookMatcherScope(

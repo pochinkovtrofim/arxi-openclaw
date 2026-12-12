@@ -10,7 +10,7 @@ import { getPluginValueInstance } from "./plugin-instance-scope.js";
 
 /** Pre-storage policy uses the shared hook executor and retains its exact participant authority. */
 export function createChannelIngressHookRunner(options: {
-  getHooks: () => PluginHookRegistration<"before_channel_ingress">[];
+  getHooks: () => readonly PluginHookRegistration<"before_channel_ingress">[];
   run: (
     event: HookEvent<"before_channel_ingress">,
     context: HookContext<"before_channel_ingress">,

@@ -51,6 +51,63 @@ function resolveRootHookRegistry(
   return overlayHookRegistries(activeRegistry, initializedRegistry);
 }
 
+type OverlayCacheEntry = {
+  baseHooksRef: TrustedPolicyHookRunnerRegistry["hooks"];
+  baseHooksLength: number;
+  baseTypedHooksRef: TrustedPolicyHookRunnerRegistry["typedHooks"];
+  baseTypedHooksLength: number;
+  basePluginsRef: TrustedPolicyHookRunnerRegistry["plugins"];
+  basePluginsLength: number;
+  baseTrustedPoliciesRef: TrustedPolicyHookRunnerRegistry["trustedToolPolicies"];
+  baseTrustedPoliciesLength: number;
+  overlayHooksRef: TrustedPolicyHookRunnerRegistry["hooks"];
+  overlayHooksLength: number;
+  overlayTypedHooksRef: TrustedPolicyHookRunnerRegistry["typedHooks"];
+  overlayTypedHooksLength: number;
+  overlayPluginsRef: TrustedPolicyHookRunnerRegistry["plugins"];
+  overlayPluginsLength: number;
+  overlayTrustedPoliciesRef: TrustedPolicyHookRunnerRegistry["trustedToolPolicies"];
+  overlayTrustedPoliciesLength: number;
+  result: TrustedPolicyHookRunnerRegistry;
+};
+
+const overlayRegistryCache = new WeakMap<
+  TrustedPolicyHookRunnerRegistry,
+  WeakMap<TrustedPolicyHookRunnerRegistry, OverlayCacheEntry>
+>();
+
+const EMPTY_HOOKS: TrustedPolicyHookRunnerRegistry["hooks"] = [];
+const EMPTY_TYPED_HOOKS: TrustedPolicyHookRunnerRegistry["typedHooks"] = [];
+const EMPTY_PLUGINS: TrustedPolicyHookRunnerRegistry["plugins"] = [];
+const EMPTY_TRUSTED_TOOL_POLICIES: NonNullable<
+  TrustedPolicyHookRunnerRegistry["trustedToolPolicies"]
+> = [];
+
+function isOverlayCacheEntryFresh(
+  entry: OverlayCacheEntry,
+  baseRegistry: TrustedPolicyHookRunnerRegistry,
+  overlayRegistry: TrustedPolicyHookRunnerRegistry,
+): boolean {
+  return (
+    entry.baseHooksRef === baseRegistry.hooks &&
+    entry.baseHooksLength === baseRegistry.hooks.length &&
+    entry.baseTypedHooksRef === baseRegistry.typedHooks &&
+    entry.baseTypedHooksLength === baseRegistry.typedHooks.length &&
+    entry.basePluginsRef === baseRegistry.plugins &&
+    entry.basePluginsLength === baseRegistry.plugins.length &&
+    entry.baseTrustedPoliciesRef === baseRegistry.trustedToolPolicies &&
+    entry.baseTrustedPoliciesLength === (baseRegistry.trustedToolPolicies?.length ?? 0) &&
+    entry.overlayHooksRef === overlayRegistry.hooks &&
+    entry.overlayHooksLength === overlayRegistry.hooks.length &&
+    entry.overlayTypedHooksRef === overlayRegistry.typedHooks &&
+    entry.overlayTypedHooksLength === overlayRegistry.typedHooks.length &&
+    entry.overlayPluginsRef === overlayRegistry.plugins &&
+    entry.overlayPluginsLength === overlayRegistry.plugins.length &&
+    entry.overlayTrustedPoliciesRef === overlayRegistry.trustedToolPolicies &&
+    entry.overlayTrustedPoliciesLength === (overlayRegistry.trustedToolPolicies?.length ?? 0)
+  );
+}
+
 function overlayHookRegistries(
   baseRegistry: TrustedPolicyHookRunnerRegistry | null,
   overlayRegistry: TrustedPolicyHookRunnerRegistry | null,
@@ -60,6 +117,12 @@ function overlayHookRegistries(
   }
   if (!baseRegistry) {
     return overlayRegistry;
+  }
+
+  let byOverlay = overlayRegistryCache.get(baseRegistry);
+  const cached = byOverlay?.get(overlayRegistry);
+  if (cached && isOverlayCacheEntryFresh(cached, baseRegistry, overlayRegistry)) {
+    return cached.result;
   }
 
   // Each higher-precedence source overlays only the contributions it carries. A
@@ -94,7 +157,7 @@ function overlayHookRegistries(
     const rightRank = right.origin === "bundled" ? 0 : 1;
     return leftRank - rightRank;
   });
-  return {
+  const result: TrustedPolicyHookRunnerRegistry = {
     hooks: [
       ...baseRegistry.hooks.flatMap((hook) => {
         const overlayEvents = overlayLegacyHookEvents.get(hook.pluginId);
@@ -118,6 +181,31 @@ function overlayHookRegistries(
     ],
     trustedToolPolicies,
   };
+
+  if (!byOverlay) {
+    byOverlay = new WeakMap();
+    overlayRegistryCache.set(baseRegistry, byOverlay);
+  }
+  byOverlay.set(overlayRegistry, {
+    baseHooksRef: baseRegistry.hooks,
+    baseHooksLength: baseRegistry.hooks.length,
+    baseTypedHooksRef: baseRegistry.typedHooks,
+    baseTypedHooksLength: baseRegistry.typedHooks.length,
+    basePluginsRef: baseRegistry.plugins,
+    basePluginsLength: baseRegistry.plugins.length,
+    baseTrustedPoliciesRef: baseRegistry.trustedToolPolicies,
+    baseTrustedPoliciesLength: baseRegistry.trustedToolPolicies?.length ?? 0,
+    overlayHooksRef: overlayRegistry.hooks,
+    overlayHooksLength: overlayRegistry.hooks.length,
+    overlayTypedHooksRef: overlayRegistry.typedHooks,
+    overlayTypedHooksLength: overlayRegistry.typedHooks.length,
+    overlayPluginsRef: overlayRegistry.plugins,
+    overlayPluginsLength: overlayRegistry.plugins.length,
+    overlayTrustedPoliciesRef: overlayRegistry.trustedToolPolicies,
+    overlayTrustedPoliciesLength: overlayRegistry.trustedToolPolicies?.length ?? 0,
+    result,
+  });
+  return result;
 }
 
 function resolveHookRegistry(state: HookRunnerGlobalState): TrustedPolicyHookRunnerRegistry | null {
@@ -137,16 +225,19 @@ export function createLiveHookRegistryFacade(): TrustedPolicyHookRunnerRegistry 
   // handle or process root on every dispatch.
   return {
     get hooks() {
-      return resolveHookRegistry(hookRunnerGlobalState)?.hooks ?? [];
+      return resolveHookRegistry(hookRunnerGlobalState)?.hooks ?? EMPTY_HOOKS;
     },
     get typedHooks() {
-      return resolveHookRegistry(hookRunnerGlobalState)?.typedHooks ?? [];
+      return resolveHookRegistry(hookRunnerGlobalState)?.typedHooks ?? EMPTY_TYPED_HOOKS;
     },
     get plugins() {
-      return resolveHookRegistry(hookRunnerGlobalState)?.plugins ?? [];
+      return resolveHookRegistry(hookRunnerGlobalState)?.plugins ?? EMPTY_PLUGINS;
     },
     get trustedToolPolicies() {
-      return resolveHookRegistry(hookRunnerGlobalState)?.trustedToolPolicies ?? [];
+      return (
+        resolveHookRegistry(hookRunnerGlobalState)?.trustedToolPolicies ??
+        EMPTY_TRUSTED_TOOL_POLICIES
+      );
     },
   };
 }
