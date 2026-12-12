@@ -7,7 +7,10 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { parseUpdateRecoveryBackupManifest } from "../commands/backup-verify-manifest.js";
 import type { DoctorMaintenanceParams } from "../commands/doctor-maintenance-types.js";
 import { beginDoctorMaintenance } from "../commands/doctor-maintenance.js";
-import { preserveDoctorOriginalState } from "../commands/doctor-original-capture.js";
+import {
+  preserveDoctorOriginalState,
+  retireSupersededDoctorRecoveryCopies,
+} from "../commands/doctor-original-capture.js";
 import * as declarations from "../plugins/doctor-contract-preparation.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
@@ -90,6 +93,7 @@ async function fixture() {
   };
   const capture = async (fullIntegrityCheck?: boolean) => {
     let result: Awaited<ReturnType<typeof preserveDoctorOriginalState>> | undefined;
+    const runStartedAtMs = Date.now();
     await maintain(async ({ env, signal }) => {
       result = await preserveDoctorOriginalState({
         fullIntegrityCheck,
@@ -98,6 +102,7 @@ async function fixture() {
         signal,
         assertCurrent: getOpenClawDatabaseMaintenanceScope()!.assertAdmission,
       });
+      await retireSupersededDoctorRecoveryCopies({ env, runtime, runStartedAtMs });
     });
     if (!result) {
       throw new Error("Doctor did not enter its admitted original-state capture boundary");

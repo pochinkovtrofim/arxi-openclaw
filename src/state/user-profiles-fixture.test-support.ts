@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -80,7 +79,10 @@ export function useProfileState(
   };
 }
 
-export const avatarPng = () =>
-  Uint8Array.from(readFileSync(join(process.cwd(), "ui/public/favicon-32.png")));
+const AVATAR_PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+export const avatarPng = () => Uint8Array.from(AVATAR_PNG_BYTES);
 export const avatarResponse = (bytes = avatarPng()) =>
   new Response(bytes.slice().buffer, { headers: { "content-type": "image/png" } });

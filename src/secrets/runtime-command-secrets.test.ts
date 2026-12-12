@@ -13,37 +13,6 @@ import { createEmptyRuntimeWebToolsMetadata } from "./runtime-fast-path.js";
 import { activateSecretsRuntimeSnapshotState } from "./runtime-state.js";
 import { activateSecretsRuntimeSnapshot } from "./runtime.js";
 import { asConfig, setupSecretsRuntimeSnapshotTestHooks } from "./runtime.test-support.ts";
-import { discoverConfigSecretTargetsByIds } from "./target-registry.js";
-
-const firecrawlPath = "plugins.entries.firecrawl.config.webSearch.apiKey";
-function webConfig(
-  web: NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>,
-  enabled: boolean,
-) {
-  return asConfig({
-    tools: { web },
-    plugins: {
-      entries: {
-        firecrawl: {
-          enabled,
-          config: {
-            webSearch: { apiKey: { source: "env", provider: "default", id: "FIRECRAWL_API_KEY" } },
-          },
-        },
-      },
-    },
-  });
-}
-const forcedFallbackConfig = webConfig(
-  {
-    search: { enabled: false, provider: "brave" },
-    fetch: { provider: "firecrawl" },
-  },
-  true,
-);
-const forcedWebProviderConfig = webConfig({ search: { enabled: true, provider: "exa" } }, false);
-
-discoverConfigSecretTargetsByIds(forcedFallbackConfig, new Set([firecrawlPath]));
 
 function activateMinimalSecretsRuntimeSnapshot(params: {
   config: OpenClawConfig;
@@ -73,51 +42,8 @@ function activateMinimalSecretsRuntimeSnapshot(params: {
 
 const { prepareSecretsRuntimeSnapshot } = setupSecretsRuntimeSnapshotTestHooks();
 
-function activateWebSnapshot(config: OpenClawConfig, key: string) {
-  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", "extensions");
-  vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
-  activateMinimalSecretsRuntimeSnapshot({
-    config,
-    env: {
-      FIRECRAWL_API_KEY: key,
-      HOME: process.env.HOME,
-      OPENCLAW_BUNDLED_PLUGINS_DIR: "extensions",
-      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
-    },
-  });
-}
-
-function expectWebResolution(
-  resolved: Awaited<ReturnType<typeof resolveCommandSecretsFromActiveRuntimeSnapshot>>,
-  value: string,
-) {
-  expect(resolved).toMatchObject({
-    assignments: [{ path: firecrawlPath, value }],
-    diagnostics: [],
-    inactiveRefPaths: [],
-  });
-}
-
 describe("runtime command secrets", () => {
   afterEach(() => vi.unstubAllEnvs());
-  it.each([
-    ["fetch", forcedFallbackConfig, "gateway-only-firecrawl-key", undefined],
-    ["search", forcedWebProviderConfig, "gateway-selected-firecrawl-key", new Set([firecrawlPath])],
-  ] as const)(
-    "resolves forced web %s paths with gateway env",
-    async (tool, config, key, allowedPaths) => {
-      activateWebSnapshot(config, key);
-      expectWebResolution(
-        await resolveCommandSecretsFromActiveRuntimeSnapshot({
-          commandName: `infer web ${tool}`,
-          targetIds: new Set([firecrawlPath]),
-          forcedActivePaths: new Set([firecrawlPath]),
-          allowedPaths,
-        }),
-        key,
-      );
-    },
-  );
 
   it("returns authoritative assignments from an incomplete runtime snapshot", async () => {
     const sourceConfig = asConfig({

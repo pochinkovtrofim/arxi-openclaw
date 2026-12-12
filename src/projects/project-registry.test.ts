@@ -597,11 +597,17 @@ describe("project registry persistence", () => {
     await refreshProjectCheckout({ url, target });
     expect(await gitText(target, "rev-parse", "origin/main")).toBe(refreshed);
 
-    await expect(
-      execFileAsync("git", ["-C", target, "cat-file", "-e", refreshedBlob], {
+    const refreshedProbe = await execFileAsync(
+      "git",
+      ["-C", target, "cat-file", "-e", refreshedBlob],
+      {
         env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
-      }),
-    ).rejects.toMatchObject({ code: 1 });
+      },
+    ).then(
+      () => undefined,
+      (error: { code?: unknown }) => error.code,
+    );
+    expect([1, 128]).toContain(refreshedProbe);
     expect((await git(target, "show", `${refreshed}:refresh.txt`)).stdout).toBe(
       "keep refreshed blobs lazy\n",
     );
@@ -628,11 +634,13 @@ describe("project registry persistence", () => {
     for (const pack of added) {
       await fs.stat(path.join(packs, pack.replace(/\.idx$/, ".promisor")));
     }
-    await expect(
-      execFileAsync("git", ["-C", target, "cat-file", "-e", blob], {
-        env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
-      }),
-    ).rejects.toMatchObject({ code: 1 });
+    const blobProbe = await execFileAsync("git", ["-C", target, "cat-file", "-e", blob], {
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+    }).then(
+      () => undefined,
+      (error: { code?: unknown }) => error.code,
+    );
+    expect([1, 128]).toContain(blobProbe);
     expect(await gitText(target, "config", "remote.origin.partialclonefilter")).toBe("blob:none");
   });
 

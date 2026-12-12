@@ -245,23 +245,23 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
           : releaseRoot;
         // A release is a worktree of the checkout: bundled plugins keep their TypeScript sources.
         await fs.cp(
-          fileURLToPath(new URL("../../extensions/deepseek", import.meta.url)),
-          path.join(root, "extensions", "deepseek"),
+          fileURLToPath(new URL("../../extensions/exa", import.meta.url)),
+          path.join(root, "extensions", "exa"),
           { recursive: true, filter: (source) => path.basename(source) !== "node_modules" },
         );
         if (underNodeModules) {
-          const builtRoot = path.join(root, "dist", "extensions", "deepseek");
+          const builtRoot = path.join(root, "dist", "extensions", "exa");
           await fs.mkdir(builtRoot, { recursive: true });
           // The root build emits public artifacts here, outside the plugin's source root.
           await fs.writeFile(
             path.join(builtRoot, "web-search-contract-api.js"),
-            'exports.createDeepSeekWebSearchProvider = () => ({ id: "built-deepseek" });\n',
+            'exports.createExaWebSearchProvider = () => ({ id: "built-exa" });\n',
           );
         }
         await publishGitRelease({ prefix, releaseRoot: root, trial: false });
 
         // The Gateway names its root by the release link, as the MCP web-search request does.
-        const pluginRoot = path.join(gitReleaseSlot(prefix), "extensions", "deepseek");
+        const pluginRoot = path.join(gitReleaseSlot(prefix), "extensions", "exa");
         if (underNodeModules) {
           // A built Gateway runs on plain Node, without Vitest's tsx hook.
           const loaderUrl = resolveRuntimeWorkerUrl(
@@ -275,24 +275,24 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
               artifactBasename: "web-search-contract-api.js",
               origin: "bundled",
             });
-            console.log(contract.createDeepSeekWebSearchProvider().id);
+            console.log(contract.createExaWebSearchProvider().id);
           `,
             { env: { ...process.env, NODE_OPTIONS: "" } },
           );
           expect(result.stderr).toBe("");
           expect(result.status).toBe(0);
-          expect(result.stdout.trim()).toBe("built-deepseek");
+          expect(result.stdout.trim()).toBe("built-exa");
           return;
         }
         const contract = loadPluginPublicArtifactModuleSync<{
-          createDeepSeekWebSearchProvider: () => { id: string };
+          createExaWebSearchProvider: () => { id: string };
         }>({
           pluginRoot,
           artifactBasename: "web-search-contract-api.js",
           origin: "bundled",
         });
-        expect(contract.createDeepSeekWebSearchProvider).toBeTypeOf("function");
-        expect(contract.createDeepSeekWebSearchProvider().id).toBe("deepseek");
+        expect(contract.createExaWebSearchProvider).toBeTypeOf("function");
+        expect(contract.createExaWebSearchProvider().id).toBe("exa");
       },
     );
 

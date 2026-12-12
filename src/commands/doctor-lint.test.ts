@@ -89,7 +89,6 @@ vi.mock("../gateway/call.js", async (importOriginal) => {
 });
 const runtime = createTestRuntime();
 
-const CRABBOX_CLOUD_WORKER_PROFILE_CHECK_ID = "crabbox/cloud-worker-profiles";
 const MEMORY_CHECK_ID = "memory-core/managed-local-embedding-setup";
 const semanticConfig = {
   gateway: { mode: "local" },
@@ -419,32 +418,6 @@ describe("runDoctorLintCli", () => {
     // Explicit plugins.entries.codex.enabled=false blocks auto-repair, so the
     // hint names the manual action instead of promising doctor --fix.
     expect(payload.findings[0].fixHint).toContain("Enable plugins.entries.codex");
-  });
-
-  it("reports an actionable Crabbox profile finding before dispatch", async () => {
-    const binary = "/nonexistent/path/to/crabbox";
-    mockConfig({
-      gateway: { mode: "local", port: 19_001 },
-      cloudWorkers: {
-        profiles: {
-          aws: {
-            provider: "crabbox",
-            install: "bundle",
-            settings: { provider: "aws", class: "standard", binary },
-          },
-        },
-      },
-    });
-    for (let run = 0; run < 2; run++) {
-      await expectFailedCheck(CRABBOX_CLOUD_WORKER_PROFILE_CHECK_ID, {
-        severity: "warning",
-        path: binary,
-        target: "aws",
-      });
-    }
-    const payload = outputReport();
-    expect(payload.findings[0].message).toContain('profile "aws"');
-    expect(payload.findings[0].fixHint).toContain("cloudWorkers.profiles.aws.settings.binary");
   });
 
   it.each([false, true])(

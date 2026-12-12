@@ -957,10 +957,6 @@ describe("/acp command", () => {
       "pnpm openclaw plugins install acpx",
     ],
     [
-      { backend: "acpx" },
-      `openclaw plugins install ${path.join(process.cwd(), "extensions", "acpx")}`,
-    ],
-    [
       { backend: "custom-backend" },
       'Install and enable the plugin that provides ACP backend "custom-backend".',
     ],

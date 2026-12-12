@@ -23,7 +23,6 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { retireIdleOpenClawStateReadWorkers } from "../state/openclaw-state-read-worker.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   type OpenClawTestState,
@@ -101,9 +100,18 @@ it("keeps config and declared plugin resources while excluding disposable core i
         const canvasDestination = path.join(stateDir, "canvas", "documents");
         await fs.mkdir(path.dirname(canvasDocument), { recursive: true });
         await fs.writeFile(canvasDocument, "original Canvas document");
-        const { stateMigrations } = await loadBundledPluginFacade<{
-          stateMigrations: PluginDoctorStateMigration[];
-        }>({ pluginId: "canvas", artifactBasename: "doctor-contract-api.ts" });
+        const stateMigrations: PluginDoctorStateMigration[] = [
+          {
+            id: "synthetic-documents",
+            label: "Synthetic document migration",
+            collectBackupResources: () => [
+              { path: path.join(legacyCanvasRoot, "documents"), kind: "directory" },
+              { path: canvasDestination, kind: "directory" },
+            ],
+            detectLegacyState: () => null,
+            migrateLegacyState: async () => ({ changes: [], warnings: [] }),
+          },
+        ];
         const rawConfig = await fs.readFile(state.configPath);
         const sourceBytes = await Promise.all(
           [shared, agent, pluginDatabase, skill].map((file) => fs.readFile(file)),

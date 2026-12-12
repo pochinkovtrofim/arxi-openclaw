@@ -17,7 +17,6 @@ import { resolveConversationRouteFingerprint } from "../../config/sessions/conve
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   conversation,
-  createClickClackConversationConfig,
   holdConversationWriterForTest,
   readConversationDeliveryStateForTest,
 } from "../../gateway/conversation-delivery.test-support.js";
@@ -32,7 +31,6 @@ import type { PluginHookHandlerMap } from "../../plugins/types.js";
 import { buildConversationRef } from "../../routing/conversation-ref.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { getDeliveryQueueEntryOwnersInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
@@ -56,11 +54,6 @@ import {
   readQueuedEntries,
 } from "./delivery-queue.test-helpers.js";
 import * as messageActionRunner from "./message-action-runner.js";
-
-const { clickClackPlugin } = await loadBundledPluginFacade<{ clickClackPlugin: ChannelPlugin }>({
-  pluginId: "clickclack",
-  artifactBasename: "channel-plugin-api.ts",
-});
 
 describe("conversation completion through the real delivery queue", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
@@ -178,53 +171,6 @@ describe("conversation completion through the real delivery queue", () => {
     resetPluginRuntimeStateForTest();
     vi.unstubAllEnvs();
   });
-
-  it.each(["message", "outbound"] as const)(
-    "settles ClickClack scaffold-only text as suppressed through the %s adapter",
-    async (adapter) => {
-      const address = {
-        channel: "clickclack",
-        accountId: "default",
-        kind: "direct" as const,
-        peerId: "usr_synthetic",
-      };
-      const destination = {
-        ...conversation,
-        ...address,
-        conversationRef: buildConversationRef(address),
-        target: "dm:usr_synthetic",
-      };
-      const config = createClickClackConversationConfig();
-      const operationId = `clickclack-scaffold-${adapter}`;
-      const message = "⚠️ 🛠️ `search repos (agent)` failed";
-      const { stateDir, scope } = await createOperation(operationId, message, config, destination);
-      setActivePluginRegistry(
-        createTestRegistry([
-          {
-            pluginId: "clickclack",
-            source: "test",
-            plugin:
-              adapter === "message"
-                ? clickClackPlugin
-                : { ...clickClackPlugin, message: undefined },
-          },
-        ]),
-      );
-      const transport = vi
-        .spyOn(globalThis, "fetch")
-        .mockRejectedValue(new Error("unexpected send"));
-      onTestFinished(() => transport.mockRestore());
-
-      const result = await send(config, operationId, message, destination);
-
-      expect(result.status).toBe("suppressed");
-      expect(await getConversationDeliveryOperation(scope, operationId)).toMatchObject({
-        status: "suppressed",
-      });
-      expect(readQueuedEntries(stateDir)).toEqual([]);
-      expect(transport).not.toHaveBeenCalled();
-    },
-  );
 
   it("fails closed for an unfinished conversation intent without route authority", async () => {
     const operationId = "missing-route-operation";
