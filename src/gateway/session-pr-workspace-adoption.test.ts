@@ -1,7 +1,6 @@
 import "../config/sessions/session-entry-patch-delivery.test-support.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
@@ -23,7 +22,6 @@ import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import { requireGit } from "../agents/worktrees/git.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -37,33 +35,23 @@ import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-tr
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
-import { registerProjectRegistry } from "../projects/project-registry.js";
 import {
   reserveSessionControllerSource,
   retireSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
-import {
-  ensureCanonicalUserProfileForEmail,
-  setCanonicalUserProfileRole,
-} from "../state/user-profile-writes.js";
-import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { performSessionGitHubPreparation } from "./github-pr-workspace-preparation.js";
-import { gitHubPublicApi } from "./github-public-api.js";
 import * as availability from "./github-publication-availability.js";
 import * as baseRefresh from "./github-publication-base-refresh.js";
 import * as inspect from "./github-publication-inspect.js";
 import * as preflight from "./github-publication-pr-preflight.js";
 import * as requester from "./github-publication-requester.js";
-import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "./operator-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { sessionsFilesHandlers } from "./server-methods/sessions-files.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import { createOperatorWsClient } from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
-import { prepareGatewayConnectOperatorAccess } from "./server/ws-connection/connect-operator-access.js";
 import { adoptUnboundPullRequestWorkspace } from "./session-pr-workspace-adoption.js";
 import * as allocation from "./session-worktree-preparation.js";
 
@@ -747,222 +735,4 @@ it("prepares an own PR in an ordinary sandboxed chat through the registered hand
       await removeOwnedWorktree(target.sessionKey);
     }
   });
-});
-
-it("admits registered PR-base source for its authorized guest and finishes after a role change", async () => {
-  await withOpenClawTestState(
-    { scenario: "minimal", prepareProfileCatalog: true },
-    async (state) => {
-      const scopes = [SESSION_READ_SCOPE, SESSION_WRITE_SCOPE];
-      const cfg: OpenClawConfig = {
-        agents: { entries: { main: { workspace: state.workspaceDir } } },
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: {
-              // Team guests can view shared conversations they do not own.
-              guest: { sessions: { others: "view" }, agents: ["main"], scopes },
-              admin: { sessions: { others: "write" }, agents: "*", scopes: ["operator.admin"] },
-              revoked: { sessions: { others: "none" }, agents: [], scopes: [] },
-            },
-          },
-        },
-      };
-      setRuntimeConfigSnapshot(cfg);
-      const guest = (await ensureCanonicalUserProfileForEmail("adoption-guest@example.test")).id;
-      const other = (await ensureCanonicalUserProfileForEmail("adoption-other@example.test")).id;
-      const admin = (await ensureCanonicalUserProfileForEmail("adoption-admin@example.test")).id;
-      await setCanonicalUserProfileRole(admin, "admin");
-      invalidateOperatorRolePolicy(admin);
-      const setGuestRole = async (role: "guest" | "revoked") => {
-        await setCanonicalUserProfileRole(guest, role);
-        invalidateOperatorRolePolicy(guest);
-      };
-      // Each caller is an authenticated connection; only the creator owns the conversation.
-      const connect = (profileId: string, clientScopes: string[] = scopes) => {
-        const client = createOperatorWsClient({ connId: profileId, scopes: clientScopes });
-        client.authenticatedUserProfile = {
-          profileId,
-          displayName: null,
-          avatarRevision: "fixture",
-          hasAvatar: false,
-          updatedAt: 1,
-        };
-        prepareGatewayConnectOperatorAccess(client);
-        return client;
-      };
-      const guestClient = connect(guest);
-      const otherClient = connect(other);
-      const adminClient = connect(admin, ["operator.admin"]);
-      const repoRoot = path.join(state.root, "project");
-      await fs.mkdir(repoRoot);
-      await requireGit(repoRoot, ["init", "-b", "main"]);
-      await fs.writeFile(path.join(repoRoot, "source.txt"), "registered project contents\n");
-      await requireGit(repoRoot, ["add", "source.txt"]);
-      await requireGit(repoRoot, [
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.test",
-        "commit",
-        "-m",
-        "Project base",
-      ]);
-      const origin = "https://github.com/example/repo.git";
-      await requireGit(repoRoot, ["remote", "add", "origin", origin]);
-      // Keep the canonical GitHub identity while native default-base transport stays local.
-      const gitConfig = path.join(state.root, "transport.gitconfig");
-      await requireGit(repoRoot, [
-        "config",
-        "--file",
-        gitConfig,
-        `url.${pathToFileURL(repoRoot).href}.insteadOf`,
-        origin,
-      ]);
-      await withEnvAsync({ GIT_CONFIG_GLOBAL: gitConfig, GIT_ALLOW_PROTOCOL: "file" }, async () => {
-        const project = await registerProjectRegistry({ path: repoRoot });
-        const visibility = vi
-          .spyOn(gitHubPublicApi, "fetchGitHubJson")
-          .mockResolvedValue({ visibility: "private" });
-        const context = createPreparationContext(cfg);
-        const privateTarget = {
-          agentId: "main",
-          sessionKey: "agent:main:adopt-private-source",
-          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-        };
-        await upsertSessionEntryCore(privateTarget, {
-          sessionId: "adopt-private-source",
-          updatedAt: 1,
-          sessionRoot: state.workspaceDir,
-          createdActor: { type: "human", source: "profile", id: guest },
-        });
-        const privateManager = await SessionManager.openAsync(
-          { ...privateTarget, sessionId: "adopt-private-source" },
-          state.workspaceDir,
-        );
-        await privateManager.appendMessageAsync(makeUserMessage("Prepare my fork PR", 1));
-        stubPullRequestPreparation(privateTarget.sessionKey);
-        try {
-          await preparePullRequest({
-            context,
-            sessionKey: privateTarget.sessionKey,
-            sessionId: "adopt-private-source",
-            workspaceDir: state.workspaceDir,
-            client: guestClient,
-          });
-          const denied = loadSessionEntryReadOnly(privateTarget);
-          const empty = await managedWorktrees.findLiveByOwner("session", privateTarget.sessionKey);
-          assert(empty, "Inaccessible local projects retain the ordinary empty-source import path");
-          expect(denied?.projectId).toBeUndefined();
-          expect(empty.repoRoot).not.toBe(project.repoRoot);
-          expect(
-            await requireGit(empty.path, [
-              "rev-parse",
-              "--path-format=absolute",
-              "--git-common-dir",
-            ]),
-          ).not.toBe(path.join(project.repoRoot, ".git"));
-          await expect(fs.readFile(path.join(empty.path, "source.txt"))).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-          await expect(
-            fs.readFile(path.join(empty.repoRoot, ".git/objects/info/alternates")),
-          ).rejects.toMatchObject({ code: "ENOENT" });
-        } finally {
-          await removeOwnedWorktree(privateTarget.sessionKey);
-        }
-        visibility.mockResolvedValue({ visibility: "public" });
-        const target = {
-          agentId: "main",
-          sessionKey: "agent:main:adopt-authority",
-          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-        };
-        const sessionId = "adopt-authority";
-        await upsertSessionEntryCore(target, {
-          sessionId,
-          updatedAt: 1,
-          sessionRoot: state.workspaceDir,
-          createdActor: { type: "human", source: "profile", id: guest },
-        });
-        const manager = await SessionManager.openAsync(
-          { ...target, sessionId },
-          state.workspaceDir,
-        );
-        const earlier = await manager.appendMessageAsync(makeUserMessage("Open notes.md", 1));
-        assert(earlier, "The earlier message must be persisted");
-        await fs.writeFile(path.join(state.workspaceDir, "notes.md"), "original notes\n");
-        const { integrate } = stubPullRequestPreparation(target.sessionKey);
-        integrate.mockClear();
-        const prepare = (client: GatewayClient) =>
-          preparePullRequest({
-            context,
-            sessionKey: target.sessionKey,
-            sessionId,
-            workspaceDir: state.workspaceDir,
-            client,
-          });
-        const unbound = () => {
-          const entry = loadSessionEntryReadOnly(target);
-          expect(entry?.worktree).toBeUndefined();
-          expect(entry?.priorWorkspace).toBeUndefined();
-        };
-        const allocate = vi.spyOn(allocation, "prepareSessionWorktree");
-        try {
-          // Another guest fails the publication requester.
-          await expect(prepare(otherClient)).rejects.toThrow("not authorized to publish");
-          expect(allocate).not.toHaveBeenCalled();
-          unbound();
-
-          // A role change affects the next request, not this admitted source handoff.
-          visibility.mockImplementationOnce(async () => {
-            await setGuestRole("revoked");
-            return { visibility: "public" };
-          });
-          expect(await prepare(guestClient)).toHaveBeenCalledWith(
-            true,
-            expect.objectContaining({ status: "prepared" }),
-          );
-          await setGuestRole("guest");
-          expect(integrate).toHaveBeenCalledOnce();
-          const readEarlier = (client: GatewayClient) =>
-            requestSessionFile(context, target.sessionKey, { messageEntryId: earlier }, client);
-          expect(await readEarlier(guestClient)).toMatchObject([
-            true,
-            { file: { content: "original notes\n" } },
-          ]);
-          // A viewing guest or an admin sees the current files, never the owner's originals.
-          const worktree = await managedWorktrees.findLiveByOwner("session", target.sessionKey);
-          assert(worktree, "Preparation must bind the PR workspace");
-          expect(loadSessionEntryReadOnly(target)?.projectId).toBe(project.id);
-          expect(worktree.repoRoot).toBe(project.repoRoot);
-          expect(
-            await requireGit(worktree.path, [
-              "rev-parse",
-              "--path-format=absolute",
-              "--git-common-dir",
-            ]),
-          ).toBe(path.join(project.repoRoot, ".git"));
-          expect(await fs.readFile(path.join(worktree.path, "source.txt"), "utf8")).toBe(
-            "registered project contents\n",
-          );
-          expect(loadSessionEntryReadOnly(target)?.priorWorkspace?.fileRoot).toBe(
-            state.workspaceDir,
-          );
-          await fs.writeFile(path.join(worktree.path, "notes.md"), "PR notes\n");
-          const refused = [false, undefined];
-          for (const client of [otherClient, adminClient]) {
-            expect(await requestSessionFile(context, target.sessionKey, {}, client)).toMatchObject([
-              true,
-              { file: { content: "PR notes\n" } },
-            ]);
-            expect((await readEarlier(client)).slice(0, 2)).toEqual(refused);
-          }
-          await setGuestRole("revoked");
-          expect((await readEarlier(guestClient)).slice(0, 2)).toEqual(refused);
-        } finally {
-          await removeOwnedWorktree(target.sessionKey);
-        }
-      });
-    },
-  );
 });

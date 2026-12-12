@@ -54,7 +54,7 @@ it("records explicit Code Mode Stop at debug and a separate timeout at error", a
   }
 });
 
-function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
+function phaseHarness(executor: "node", reject: boolean) {
   const target = pluginToolWithExecute("phase_fixture", "Failure origin fixture", async () => {
     if (reject) {
       throw new Error("tool failure");
@@ -64,7 +64,7 @@ function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   return { target, ...createCatalogCodeModeHarness([target], { codeMode: { executor } }) };
 }
 
-describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (executor) => {
+describe.each(["node"] as const)("Code Mode %s failure origin", (executor) => {
   it.each(["add", "delete", "values", "next"])(
     "owns rejection tracking after guest replacement of %s",
     async (method) => {
