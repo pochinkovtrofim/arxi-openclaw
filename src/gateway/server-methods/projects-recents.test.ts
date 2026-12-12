@@ -28,6 +28,23 @@ import { listProjectRecents } from "./projects-recents.js";
 import { projectsHandlers as registeredProjectsHandlers } from "./projects.js";
 import { initializeRepository, invokeProjectMethod } from "./projects.test-support.js";
 
+// This suite does not resolve bundled plugin surfaces; keep the GitHub transport
+// contract (JSON body, statusCode on failure) over the stubbed global fetch.
+vi.mock("../github-public-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../github-public-api.js")>()),
+  gitHubPublicApi: {
+    fetchGitHubJson: async (url: string, fetchImpl: typeof fetch) => {
+      const response = await fetchImpl(url);
+      if (!response.ok) {
+        throw Object.assign(new Error(`GitHub ${response.status}`), {
+          statusCode: response.status,
+        });
+      }
+      return await response.json();
+    },
+  },
+}));
+
 beforeEach(() => {
   // Read-scoped listings check repository visibility; recents must not depend on live GitHub.
   const visibility = vi

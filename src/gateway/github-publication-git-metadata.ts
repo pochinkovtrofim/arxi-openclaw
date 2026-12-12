@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
+import {
+  GitAttributeFilesUnverifiedError,
+  resolveGitGlobalAndSystemAttributeFiles,
+} from "../infra/git-attribute-files.js";
 import type { BufferedCommandResult } from "../process/exec.js";
 
 function assertNoGitFilterAttributes(contents: Buffer): void {
@@ -80,32 +84,31 @@ export async function assertGitHubPublicationIndexHasNoFilters(
   if (infoPath.code !== 0) {
     throw new Error("GitHub publication workspace attributes could not be verified.");
   }
-  const attributeFiles = await Promise.all(
-    ["GIT_ATTR_GLOBAL", "GIT_ATTR_SYSTEM"].map(
-      async (name) => await runPublicationCommand(["git", "var", name], { cwd }),
-    ),
-  );
-  // Git reports disabled attribute paths as an empty, diagnostic-free exit 1.
-  if (
-    attributeFiles.some(
-      (result) =>
-        result.code !== 0 &&
-        !(
+  let attributeFiles: string[];
+  try {
+    attributeFiles = await resolveGitGlobalAndSystemAttributeFiles(async (argv) => {
+      const result = await runPublicationCommand(argv, { cwd });
+      return {
+        code:
           result.termination === "exit" &&
-          result.code === 1 &&
-          result.stdout.length === 0 &&
-          result.stderr.length === 0 &&
-          !result.error
-        ),
-    )
-  ) {
-    throw new Error("GitHub publication workspace attributes could not be verified.");
+          !result.error &&
+          !(result.code === 1 && result.stderr.length > 0)
+            ? result.code
+            : null,
+        stdout: result.stdout,
+      };
+    });
+  } catch (error) {
+    if (error instanceof GitAttributeFilesUnverifiedError) {
+      throw new Error("GitHub publication workspace attributes could not be verified.", {
+        cause: error,
+      });
+    }
+    throw error;
   }
   const paths = [
     path.resolve(cwd, infoPath.stdout.toString("utf8").trim()),
-    ...attributeFiles.flatMap((result) =>
-      result.stdout.length > 0 ? [result.stdout.toString("utf8").trim()] : [],
-    ),
+    ...attributeFiles.map((file) => path.resolve(cwd, file)),
   ];
   for (const file of paths) {
     const contents = await readOptionalAttributeFile(file);

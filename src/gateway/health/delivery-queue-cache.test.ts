@@ -35,10 +35,12 @@ const it = baseIt.extend<{ stateDir: string }>({
 
 afterEach(() => vi.restoreAllMocks());
 
+const emptyOutbound = { complete: true, pendingCount: 0, futureDeferredCount: 0 };
+
 it("keeps ingress health cached across outbound changes", async ({ stateDir }) => {
   openOpenClawStateDatabase();
   const reads = spyOnIngress();
-  expect(await readHealth()).toBeUndefined();
+  expect(await readHealth()).toEqual({ failed: [], outbound: emptyOutbound });
   seedDeliveryQueueEntry({
     queueName: "outbound",
     entry: { id: "failed-outbound", enqueuedAt: 1_000, retryCount: 1 },
@@ -47,6 +49,7 @@ it("keeps ingress health cached across outbound changes", async ({ stateDir }) =
   });
   expect(await readHealth()).toEqual({
     failed: [{ queueName: "outbound", count: 1, oldestFailedAt: expect.any(Number) }],
+    outbound: emptyOutbound,
   });
   expect(reads).toHaveBeenCalledTimes(1);
 });
@@ -59,7 +62,11 @@ it("refreshes expired claims after sleep and restart", async ({ stateDir }) => {
   expect(claim).not.toBeNull();
   await ingress.enqueue("failed", { text: "synthetic failure" });
   await ingress.fail("failed", { reason: "rejected", failedAt: 100_000 });
-  const failedOnly = { failed: [], ingressFailed: failedIngress(100_000) };
+  const failedOnly = {
+    failed: [],
+    outbound: emptyOutbound,
+    ingressFailed: failedIngress(100_000),
+  };
   const reads = spyOnIngress();
   expect(await readHealth()).toEqual(failedOnly);
 

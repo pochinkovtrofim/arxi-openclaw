@@ -18,6 +18,21 @@ import * as checkout from "./worker-environments/local-workspace-checkout.js";
 import * as workspaceWorker from "./worker-environments/workspace-manifest-worker.js";
 
 const pauseLog = vi.hoisted(() => vi.fn<(message: string) => void>());
+// This suite does not resolve bundled plugin surfaces; keep fetchGitHubJson spyable.
+vi.mock("./github-public-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./github-public-api.js")>()),
+  gitHubPublicApi: {
+    fetchGitHubJson: vi.fn(async (url: string, fetchImpl: typeof fetch) => {
+      const response = await fetchImpl(url);
+      if (!response.ok) {
+        throw Object.assign(new Error(`GitHub ${response.status}`), {
+          statusCode: response.status,
+        });
+      }
+      return await response.json();
+    }),
+  },
+}));
 // mock-isolation: Observe the unpause record while retaining real workspace owners.
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();

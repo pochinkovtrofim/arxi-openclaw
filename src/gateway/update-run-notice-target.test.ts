@@ -20,16 +20,16 @@ import {
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
 
-it("authorizes linked admins through Discord's direct-recipient grammar and current grant", async () => {
+it("authorizes linked admins through Telegram's direct-recipient grammar and current grant", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
-      pluginId: "discord",
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
       artifactBasename: "api.js",
     });
     const previous = captureActivePluginRegistrySnapshot();
     using _ = { [Symbol.dispose]: () => rollbackStagedPluginRegistry(previous) };
     stageActivePluginRegistry(
-      createTestRegistry([{ pluginId: "discord", plugin: discordPlugin, source: "test" }]),
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
       null,
       "default",
     );
@@ -48,17 +48,17 @@ it("authorizes linked admins through Discord's direct-recipient grammar and curr
     const senderId = "123456789012345678";
     const profile = ensureProfileForEmail("ada@example.test");
     setUserProfileRole(profile.id, "admin");
-    linkUserChannelIdentity(profile.id, { channelId: "discord", accountId: "team", senderId });
+    linkUserChannelIdentity(profile.id, { channelId: "telegram", accountId: "team", senderId });
     const target = {
       kind: "route",
       route: {
-        channel: "discord",
+        channel: "telegram",
         accountId: "team",
-        to: `user:${senderId}`,
+        to: `telegram:${senderId}`,
         chatType: "direct",
       },
     } as const;
-    const sessionKey = "agent:main:discord:direct:notice";
+    const sessionKey = "agent:main:telegram:direct:notice";
     const prepare = (route: SessionDeliveryRoute) =>
       resolveUpdateRunNoticeTarget({
         cfg,
@@ -74,13 +74,13 @@ it("authorizes linked admins through Discord's direct-recipient grammar and curr
           agentId: "main",
         },
       });
-    for (const to of [`user:${senderId}`, `discord:user:${senderId}`, `<@${senderId}>`]) {
+    for (const to of [senderId, `telegram:${senderId}`, `tg:${senderId}`]) {
       const direct = { ...target, route: { ...target.route, to } };
       expect(await prepare(direct.route)).toMatchObject(direct);
     }
     for (const route of [
       { ...target.route, accountId: "another" },
-      { ...target.route, to: `channel:${senderId}` },
+      { ...target.route, to: `-100${senderId}` },
       { ...target.route, chatType: "group" as const },
       { ...target.route, to: senderId, chatType: "channel" as const },
     ]) {

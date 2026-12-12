@@ -962,7 +962,10 @@ it("re-admits a deferred agent after an in-process restart stops its pending ins
       });
       await server.startupSettled;
       await vi.waitFor(
-        () => expect(readAgentDatabaseAdmissionRefusal("worker", { env })).toBeUndefined(),
+        () => {
+          expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
+          expect(readAgentDatabaseAdmissionRefusal("worker", { env })).toBeUndefined();
+        },
         { timeout: 10000 },
       );
       expect((await fetch(`http://127.0.0.1:${secondClaim.port}/readyz`)).status).toBe(200);
