@@ -67,6 +67,7 @@ import {
   recordUnreachableYieldFailure,
 } from "./session-restart-resume-failure.js";
 import { createRestartResumeSummary } from "./session-restart-resume-log.js";
+import { recordRestartResumeClaim } from "./session-restart-resume-claims.js";
 import { buildGatewayRestartResumeText } from "./session-restart-resume-prompt.js";
 import {
   selectLiveRestartResumeSessions,
@@ -631,6 +632,7 @@ async function resumeRestartStore(
                   },
                 ),
             );
+            recordRestartResumeClaim(context, sessionKey, marker.sourceRunId, receipt.settled);
             const accepted = acceptRestartResumeReceipt(receipt, sessionKey, authority, log);
             authority = undefined;
             await accepted;

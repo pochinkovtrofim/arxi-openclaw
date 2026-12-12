@@ -28,6 +28,7 @@ import {
   setAbortedAgentDedupeEntries,
 } from "./agent-dedupe.js";
 import { resolveAgentSessionWorkStartBlock } from "./agent-handler-helpers.js";
+import { awaitRestartResumeAnswered } from "../session-restart-resume-claims.js";
 import type { AgentTurnContext, AgentTurnIo } from "./types.js";
 
 export function createAgentAdmissionController(params: {
@@ -55,6 +56,7 @@ export function createAgentAdmissionController(params: {
   let postAdmissionAbort: ReturnType<typeof readGatewayDedupeEntry>;
   let postAdmissionTimeout: ReturnType<typeof buildAbortedAgentPayload> | undefined;
   let postAdmissionSuperseded = false;
+  let postAdmissionRecovered = false;
 
   const admissionAgentId = () => {
     const resolvedSessionKey = params.getResolvedSessionKey();
@@ -188,6 +190,17 @@ export function createAgentAdmissionController(params: {
       assertAllowed();
       return;
     }
+    const requestedSessionKey = params.getRequestedSessionKey();
+    if (
+      (await awaitRestartResumeAnswered(params.context, sessionKey, params.runId)) ||
+      (requestedSessionKey &&
+        requestedSessionKey !== sessionKey &&
+        (await awaitRestartResumeAnswered(params.context, requestedSessionKey, params.runId)))
+    ) {
+      params.assertAdmissionCurrent?.();
+      postAdmissionRecovered = true;
+      return;
+    }
     const target = captureSessionTarget({
       storeScope: scope,
       sessionKey,
@@ -236,6 +249,14 @@ export function createAgentAdmissionController(params: {
   };
 
   const respondToOutcome = () => {
+    if (postAdmissionRecovered) {
+      admission?.release();
+      params.io.emitAcceptance([true, { runId: params.runId, status: "ok" as const }, undefined], {
+        cached: true,
+        runId: params.runId,
+      });
+      return true;
+    }
     if (postAdmissionAbort || postAdmissionTimeout || postAdmissionSuperseded) {
       admission?.release();
       params.dedupeLifecycle.markAccepted(true);
@@ -260,7 +281,12 @@ export function createAgentAdmissionController(params: {
     acquire,
     respondToOutcome,
     hasOutcome: () =>
-      Boolean(postAdmissionAbort || postAdmissionTimeout || postAdmissionSuperseded),
+      Boolean(
+        postAdmissionAbort ||
+          postAdmissionTimeout ||
+          postAdmissionSuperseded ||
+          postAdmissionRecovered,
+      ),
     getAdmission: () => admission,
     getAdmittedRunAbort: () => admittedRunAbort,
     setAdmittedRunAbort: (value: ReturnType<typeof registerChatAbortController>) => {
