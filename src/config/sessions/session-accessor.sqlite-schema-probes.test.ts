@@ -33,10 +33,12 @@ import {
   readPreparedSessionSharingChange,
 } from "./session-accessor.sqlite-entry-cache-publication.js";
 import * as entryCache from "./session-accessor.sqlite-entry-cache.js";
+import { listSqliteSessionEntriesFromDatabase } from "./session-accessor.sqlite-entry-list.read.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import type { SessionMaintenanceMetadataResult } from "./session-accessor.sqlite-lifecycle-types.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
+import { resolveSqliteScope } from "./session-accessor.sqlite-read-scope.js";
 import { runSessionEntryWorkerMutation } from "./session-accessor.sqlite-replacement-worker.js";
 import {
   measureSessionSchemaProbes,
@@ -608,3 +610,258 @@ it.each(["selected", "expired"] as const)(
     ).toThrow(`non-canonical persisted row resolves to session key ${canonicalKey}`);
   },
 );
+
+it("bounds cron SQL scans and eliminates double entry_json hydration", async () => {
+  const { database, options, read } = fixture(listSessionEntriesReadOnly);
+  const saved = { prompt: "cron cold snapshot", skills: [] };
+  const nonCronCount = 200;
+  const otherAgentCronCount = 40;
+  const unexpiredCronCount = 80;
+  const expiredCronCount = 3;
+
+  runOpenClawAgentWriteTransaction((db) => {
+    for (let i = 0; i < nonCronCount; i++) {
+      writeSessionEntry(db, `agent:main:chat:direct:user-${String(i).padStart(4, "0")}`, {
+        sessionId: `non-cron-${i}`,
+        updatedAt: 500 + i,
+      });
+    }
+    for (let i = 0; i < otherAgentCronCount; i++) {
+      writeSessionEntry(db, `agent:other:cron:job:run:${String(i).padStart(4, "0")}`, {
+        sessionId: `other-cron-${i}`,
+        updatedAt: 100 + i,
+      });
+    }
+    // Base cron key (not a cron run) must be filtered out in JS without hydrating entry_json.
+    writeSessionEntry(db, "agent:main:cron:job", {
+      sessionId: "cron-base",
+      updatedAt: 50,
+    });
+    for (let i = 0; i < unexpiredCronCount; i++) {
+      writeSessionEntry(db, `agent:main:cron:job:run:unexpired-${String(i).padStart(4, "0")}`, {
+        sessionId: `unexpired-${i}`,
+        updatedAt: 2000 + i,
+        skillsSnapshot: saved,
+      });
+    }
+    for (let i = 0; i < expiredCronCount; i++) {
+      writeSessionEntry(db, `agent:main:cron:job:run:expired-${String(i).padStart(4, "0")}`, {
+        sessionId: `expired-${i}`,
+        updatedAt: 100 + i,
+        skillsSnapshot: saved,
+      });
+    }
+  }, options);
+  read();
+
+  const resolved = resolveSqliteScope({
+    agentId: "main",
+    storePath: options.path,
+    env: options.env,
+    sessionKey: "",
+  });
+  const nativeDb = requireNativeSqliteDatabase(database.db);
+  const prepare = nativeDb.prepare.bind(nativeDb);
+  const origParse = JSON.parse;
+
+  const observeRun = <T>(fn: () => T) => {
+    let scannedKeyRows = 0;
+    let hotPayloadRows = 0;
+    let entryJsonParseCalls = 0;
+    const hydratedKeys: string[] = [];
+    const prepareSpy = vi.spyOn(nativeDb, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      const isKeyScan =
+        /from "session_nodes"/i.test(sql) &&
+        !/entry_json/i.test(sql) &&
+        !/skills_snapshot_json/i.test(sql);
+      const observe = (row: Record<string, unknown>) => {
+        if (typeof row.entry_json === "string") {
+          hotPayloadRows++;
+          hydratedKeys.push(String(row.session_key));
+        }
+        if (isKeyScan) {
+          scannedKeyRows++;
+        }
+      };
+      const all = statement.all.bind(statement);
+      const iterate = statement.iterate.bind(statement);
+      vi.spyOn(statement, "all").mockImplementation((...args) => {
+        const rows = all(...args);
+        rows.forEach(observe);
+        return rows;
+      });
+      vi.spyOn(statement, "iterate").mockImplementation(function* (...args) {
+        for (const row of iterate(...args)) {
+          observe(row);
+          yield row;
+        }
+        return undefined;
+      });
+      return statement;
+    });
+    const savedJson = JSON.stringify(saved);
+    const parseSpy = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+      if (text !== savedJson) {
+        entryJsonParseCalls++;
+      }
+      return origParse(text, reviver);
+    });
+    try {
+      const value = fn();
+      return { value, scannedKeyRows, hotPayloadRows, entryJsonParseCalls, hydratedKeys };
+    } finally {
+      prepareSpy.mockRestore();
+      parseSpy.mockRestore();
+    }
+  };
+
+  // 1. expiredCronRuns with expired rows: only owner's cron keys scanned, only expired rows hydrated once.
+  let capturedUpdatedAt: number | null | undefined;
+  const expiredRun = observeRun(() =>
+    listSqliteSessionEntriesFromDatabase(
+      database,
+      resolved,
+      {
+        agentId: "main",
+        storePath: options.path,
+        env: options.env,
+        expiredCronRuns: { agentId: "main", updatedBefore: 1000 },
+      },
+      { captureCronRunUpdatedAt: (value) => (capturedUpdatedAt = value) },
+    ),
+  );
+  expect(expiredRun.value.map(({ sessionKey }) => sessionKey)).toEqual([
+    "agent:main:cron:job:run:expired-0000",
+    "agent:main:cron:job:run:expired-0001",
+    "agent:main:cron:job:run:expired-0002",
+  ]);
+  expect(expiredRun.value.every(({ entry }) => entry.skillsSnapshot?.prompt === saved.prompt)).toBe(
+    true,
+  );
+  expect(capturedUpdatedAt).toBe(100);
+  // Only main's cron prefix keys (1 base + 80 unexpired + 3 expired = 84), never the 200 non-cron or 40 other-agent rows.
+  expect(expiredRun.scannedKeyRows).toBe(1 + unexpiredCronCount + expiredCronCount);
+  // Single entry_json fetch & parse per expired row; zero for unexpired rows.
+  expect(expiredRun.hotPayloadRows).toBe(expiredCronCount);
+  expect(expiredRun.entryJsonParseCalls).toBe(expiredCronCount);
+  expect(expiredRun.hydratedKeys).toEqual([
+    "agent:main:cron:job:run:expired-0000",
+    "agent:main:cron:job:run:expired-0001",
+    "agent:main:cron:job:run:expired-0002",
+  ]);
+
+  // 2. expiredCronRuns with no expired rows and a tampered oldest unexpired row:
+  // fallback validates in ascending updated_at order and skips the tampered row.
+  database.db
+    .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
+    .run(
+      JSON.stringify({ sessionId: "unexpired-0", updatedAt: 999999 }),
+      "agent:main:cron:job:run:unexpired-0000",
+    );
+  capturedUpdatedAt = undefined;
+  const unexpiredFallbackRun = observeRun(() =>
+    listSqliteSessionEntriesFromDatabase(
+      database,
+      resolved,
+      {
+        agentId: "main",
+        storePath: options.path,
+        env: options.env,
+        expiredCronRuns: { agentId: "main", updatedBefore: 50 },
+      },
+      { captureCronRunUpdatedAt: (value) => (capturedUpdatedAt = value) },
+    ),
+  );
+  expect(unexpiredFallbackRun.value).toEqual([]);
+  // Expired rows (100..102) are all >= 50 here, so oldest valid unexpired row is expired-0000 (updatedAt=100).
+  expect(capturedUpdatedAt).toBe(100);
+  expect(unexpiredFallbackRun.hotPayloadRows).toBe(1);
+  expect(unexpiredFallbackRun.entryJsonParseCalls).toBe(1);
+
+  // Now check when only the 2000+ unexpired rows remain >= updatedBefore (tampered 2000 skipped -> 2001).
+  database.db
+    .prepare("DELETE FROM session_nodes WHERE session_key LIKE 'agent:main:cron:job:run:expired-%'")
+    .run();
+  capturedUpdatedAt = undefined;
+  const tamperedFallbackRun = observeRun(() =>
+    listSqliteSessionEntriesFromDatabase(
+      database,
+      resolved,
+      {
+        agentId: "main",
+        storePath: options.path,
+        env: options.env,
+        expiredCronRuns: { agentId: "main", updatedBefore: 1000 },
+      },
+      { captureCronRunUpdatedAt: (value) => (capturedUpdatedAt = value) },
+    ),
+  );
+  expect(tamperedFallbackRun.value).toEqual([]);
+  expect(capturedUpdatedAt).toBe(2001);
+  // Validates tampered unexpired-0000 (rejected) then valid unexpired-0001 (accepted): 2 rows total, not 80.
+  expect(tamperedFallbackRun.hotPayloadRows).toBe(2);
+  expect(tamperedFallbackRun.entryJsonParseCalls).toBe(2);
+
+  // Verify worker path returns exact nextCronRunUpdatedAt as well.
+  const workerResult = await readExpiredCronRunEntriesInWorker({
+    agentId: "main",
+    storePath: options.path,
+    env: options.env,
+    updatedBefore: 1000,
+  });
+  expect(workerResult).toEqual({ entries: [], nextCronRunUpdatedAt: 2001 });
+
+  // 3. cronRetention pagination: skips all 200 non-cron rows, hydrates each selected row once, and advances cursor cleanly.
+  database.db
+    .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
+    .run(
+      JSON.stringify({ sessionId: "unexpired-0", updatedAt: 2000 }),
+      "agent:main:cron:job:run:unexpired-0000",
+    );
+  let nextCursor: string | null | undefined;
+  const page1 = observeRun(() =>
+    listSqliteSessionEntriesFromDatabase(
+      database,
+      resolved,
+      {
+        agentId: "main",
+        storePath: options.path,
+        env: options.env,
+        cronRetention: { limit: 5 },
+      },
+      { captureCronRunSessionKey: (value) => (nextCursor = value) },
+    ),
+  );
+  expect(page1.value).toHaveLength(5);
+  expect(page1.scannedKeyRows).toBe(5);
+  expect(page1.hotPayloadRows).toBe(5);
+  expect(page1.entryJsonParseCalls).toBe(5);
+  expect(nextCursor).toBe("agent:main:cron:job:run:unexpired-0004");
+
+  let nextCursor2: string | null | undefined;
+  const page2 = observeRun(() =>
+    listSqliteSessionEntriesFromDatabase(
+      database,
+      resolved,
+      {
+        agentId: "main",
+        storePath: options.path,
+        env: options.env,
+        cronRetention: { limit: 5, afterSessionKey: nextCursor ?? undefined },
+      },
+      { captureCronRunSessionKey: (value) => (nextCursor2 = value) },
+    ),
+  );
+  expect(page2.value.map(({ sessionKey }) => sessionKey)).toEqual([
+    "agent:main:cron:job:run:unexpired-0005",
+    "agent:main:cron:job:run:unexpired-0006",
+    "agent:main:cron:job:run:unexpired-0007",
+    "agent:main:cron:job:run:unexpired-0008",
+    "agent:main:cron:job:run:unexpired-0009",
+  ]);
+  expect(page2.scannedKeyRows).toBe(5);
+  expect(page2.hotPayloadRows).toBe(5);
+  expect(page2.entryJsonParseCalls).toBe(5);
+  expect(nextCursor2).toBe("agent:main:cron:job:run:unexpired-0009");
+});
