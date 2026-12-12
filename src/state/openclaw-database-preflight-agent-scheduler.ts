@@ -107,48 +107,61 @@ export async function preflightAgentDatabasesBounded<T>(
   };
 
   const worker = async () => {
-    await using reader = takePrestartedReader?.() ?? createAgentSchemaInspectionWorker();
-    readers.push(reader);
-    while (true) {
-      if (inspectionSignal?.aborted || failures.size > 0) {
-        return;
+    let reader = takePrestartedReader?.();
+    if (reader) {
+      readers.push(reader);
+    }
+    const ensureReader = () => {
+      if (!reader) {
+        reader = createAgentSchemaInspectionWorker();
+        readers.push(reader);
       }
-
-      if (nextInspectionIndex >= inspectionOrder.length) {
-        return;
-      }
-      const index = inspectionOrder[nextInspectionIndex]!;
-      nextInspectionIndex += 1;
-
-      const target = targets[index];
-      if (target === undefined) {
-        continue;
-      }
-
-      const inspection: OpenClawDatabaseSchemaPreflight = {
-        incompatible: [],
-        indeterminate: [],
-      };
-      try {
-        const disposition = await inspect(
-          target,
-          inspection,
-          claimAgentTarget,
-          (input, requestSignal, snapshot) =>
-            reader.inspect(input, inspectionSignal ?? requestSignal, snapshot),
-        );
-        inspections[index] = inspection;
-        completions[index]!.resolve(inspection);
-        if (disposition === "defer" && startup?.canDefer(target)) {
-          deferred.add(index);
+      return reader;
+    };
+    try {
+      while (true) {
+        if (inspectionSignal?.aborted || failures.size > 0) {
+          return;
         }
-      } catch (error) {
-        failures.set(index, error);
-        completions[index]!.reject(error);
-        return;
-      } finally {
-        settleForeground();
+
+        if (nextInspectionIndex >= inspectionOrder.length) {
+          return;
+        }
+        const index = inspectionOrder[nextInspectionIndex]!;
+        nextInspectionIndex += 1;
+
+        const target = targets[index];
+        if (target === undefined) {
+          continue;
+        }
+
+        const inspection: OpenClawDatabaseSchemaPreflight = {
+          incompatible: [],
+          indeterminate: [],
+        };
+        try {
+          const disposition = await inspect(
+            target,
+            inspection,
+            claimAgentTarget,
+            (input, requestSignal, snapshot) =>
+              ensureReader().inspect(input, inspectionSignal ?? requestSignal, snapshot),
+          );
+          inspections[index] = inspection;
+          completions[index]!.resolve(inspection);
+          if (disposition === "defer" && startup?.canDefer(target)) {
+            deferred.add(index);
+          }
+        } catch (error) {
+          failures.set(index, error);
+          completions[index]!.reject(error);
+          return;
+        } finally {
+          settleForeground();
+        }
       }
+    } finally {
+      await reader?.[Symbol.asyncDispose]();
     }
   };
 

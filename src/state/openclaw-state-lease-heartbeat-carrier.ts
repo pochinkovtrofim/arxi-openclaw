@@ -25,67 +25,150 @@ type Member = {
   stopListening(): void;
 };
 type Carrier = {
+  activeKey: string;
+  workerKey?: string;
   worker: Worker;
   renewalProgress: SharedArrayBuffer;
   members: Set<Member>;
   online: ReturnType<typeof createDeferredCore<void>>;
+  onlineSettled: boolean;
   exitCode?: number;
   stopping?: Promise<number>;
+  stopCarrier(): Promise<number>;
 };
-const carriers = resolveGlobalSingleton(
+const carrierState = resolveGlobalSingleton(
   Symbol.for("openclaw.stateLeaseHeartbeatCarriers"),
-  () => new Map<string, Carrier>(),
+  () => ({
+    carriers: new Map<string, Carrier>(),
+    idleRestartCarriers: new Map<string, Carrier[]>(),
+    retainForRestartCount: 0,
+  }),
 );
+const carriers = carrierState.carriers;
+const idleRestartCarriers = carrierState.idleRestartCarriers;
+
+/** Keep an idle heartbeat carrier worker warm across an in-process restart after its lease closes cleanly. */
+export function retainLeaseHeartbeatCarrierForRestart(): () => Promise<void> {
+  carrierState.retainForRestartCount += 1;
+  let released = false;
+  return async () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    carrierState.retainForRestartCount = Math.max(0, carrierState.retainForRestartCount - 1);
+    if (carrierState.retainForRestartCount === 0) {
+      const pending: Promise<number>[] = [];
+      for (const parked of idleRestartCarriers.values()) {
+        for (const carrier of parked) {
+          pending.push(carrier.stopCarrier());
+        }
+      }
+      idleRestartCarriers.clear();
+      await Promise.allSettled(pending);
+    }
+  };
+}
+
+function takeIdleRestartCarrier(workerKey: string | undefined): Carrier | undefined {
+  if (!workerKey) {
+    return undefined;
+  }
+  const parked = idleRestartCarriers.get(workerKey);
+  if (!parked) {
+    return undefined;
+  }
+  while (parked.length > 0) {
+    const candidate = parked.pop()!;
+    if (parked.length === 0) {
+      idleRestartCarriers.delete(workerKey);
+    }
+    if (candidate.exitCode === undefined && !candidate.stopping) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
 
 /** Independent leases share native scheduling, never their ownership or expiry. */
 export function acquireLeaseHeartbeatCarrier(params: {
   key: string;
+  workerKey?: string;
   data: LeaseHeartbeatWorkerData;
   createWorker(): Worker;
 }) {
   let carrier = carriers.get(params.key);
-  const primary = carrier === undefined;
+  let primary = false;
   if (!carrier) {
-    const worker = params.createWorker();
-    carrier = {
-      worker,
-      renewalProgress: params.data.renewalProgress,
-      members: new Set(),
-      online: createDeferredCore(),
-    };
-    const owned = carrier;
-    void owned.online.promise.catch(() => {});
-    carriers.set(params.key, owned);
-    const onOnline = () => owned.online.resolve();
-    const onError = (error: unknown) => {
-      owned.online.reject(error);
-      for (const member of owned.members) {
-        member.failure?.(error);
-      }
-    };
-    worker.once("online", onOnline);
-    worker.once("error", onError);
-    worker.once("exit", (code) => {
-      // Retained Worker objects must not keep completed lease caller contexts.
-      worker.off("online", onOnline);
-      worker.off("error", onError);
-      owned.exitCode = code;
-      owned.online.reject(new Error("State lease heartbeat carrier exited before startup"));
-      if (carriers.get(params.key) === owned) {
-        carriers.delete(params.key);
-      }
-      for (const member of owned.members) {
-        member.stopListening();
-        member.failure?.(
-          new Error(`State lease heartbeat carrier exited (exitCode=${code})`),
-          code,
-        );
-        member.closed.resolve(code);
-      }
-      owned.members.clear();
-    });
-    worker.stdout?.resume();
-    worker.stderr?.resume();
+    const reused = takeIdleRestartCarrier(params.workerKey);
+    if (reused) {
+      reused.activeKey = params.key;
+      reused.worker.ref();
+      carriers.set(params.key, reused);
+      carrier = reused;
+    } else {
+      primary = true;
+      const worker = params.createWorker();
+      const created: Carrier = {
+        activeKey: params.key,
+        workerKey: params.workerKey,
+        worker,
+        renewalProgress: params.data.renewalProgress,
+        members: new Set(),
+        online: createDeferredCore(),
+        onlineSettled: false,
+        stopCarrier: () => stopCarrierImpl(created),
+      };
+      const owned = created;
+      void owned.online.promise.catch(() => {});
+      carriers.set(params.key, owned);
+      const onOnline = () => {
+        owned.onlineSettled = true;
+        owned.online.resolve();
+      };
+      const onError = (error: unknown) => {
+        owned.online.reject(error);
+        for (const member of owned.members) {
+          member.failure?.(error);
+        }
+      };
+      worker.once("online", onOnline);
+      worker.once("error", onError);
+      worker.once("exit", (code) => {
+        // Retained Worker objects must not keep completed lease caller contexts.
+        worker.off("online", onOnline);
+        worker.off("error", onError);
+        owned.exitCode = code;
+        owned.online.reject(new Error("State lease heartbeat carrier exited before startup"));
+        if (carriers.get(owned.activeKey) === owned) {
+          carriers.delete(owned.activeKey);
+        }
+        if (owned.workerKey) {
+          const parked = idleRestartCarriers.get(owned.workerKey);
+          if (parked) {
+            const index = parked.indexOf(owned);
+            if (index >= 0) {
+              parked.splice(index, 1);
+            }
+            if (parked.length === 0) {
+              idleRestartCarriers.delete(owned.workerKey);
+            }
+          }
+        }
+        for (const member of owned.members) {
+          member.stopListening();
+          member.failure?.(
+            new Error(`State lease heartbeat carrier exited (exitCode=${code})`),
+            code,
+          );
+          member.closed.resolve(code);
+        }
+        owned.members.clear();
+      });
+      worker.stdout?.resume();
+      worker.stderr?.resume();
+      carrier = owned;
+    }
   }
   const owned = carrier;
   const ports = primary ? undefined : new MessageChannel();
@@ -99,28 +182,7 @@ export function acquireLeaseHeartbeatCarrier(params: {
     },
   };
   owned.members.add(member);
-  const stopCarrier = () => {
-    if (!owned.stopping) {
-      if (carriers.get(params.key) === owned) {
-        carriers.delete(params.key);
-      }
-      owned.stopping = (async () => {
-        // Closed members admit no new SQLite work. Join the in-flight operation:
-        // terminating inside a native write can strand its connection's write lock.
-        const progress = new BigInt64Array(owned.renewalProgress);
-        let observed = Atomics.load(progress, 0);
-        while (observed % 2n === 1n && owned.exitCode === undefined) {
-          await Atomics.waitAsync(progress, 0, observed, LEASE_CONTENTION_RETRY_MS).value;
-          observed = Atomics.load(progress, 0);
-        }
-        return owned.exitCode ?? owned.worker.terminate();
-      })();
-      void owned.stopping.catch(() => {
-        owned.stopping = undefined;
-      });
-    }
-    return owned.stopping;
-  };
+  const stopCarrier = () => owned.stopCarrier();
   const closed = () => {
     if (!owned.members.delete(member)) {
       return;
@@ -130,7 +192,23 @@ export function acquireLeaseHeartbeatCarrier(params: {
       member.failure?.(new Error("State lease heartbeat registration closed"), undefined, true);
     }
     if (owned.members.size === 0) {
-      void stopCarrier().then(member.closed.resolve, member.closed.reject);
+      if (
+        carrierState.retainForRestartCount > 0 &&
+        owned.workerKey &&
+        owned.exitCode === undefined &&
+        !owned.stopping
+      ) {
+        if (carriers.get(owned.activeKey) === owned) {
+          carriers.delete(owned.activeKey);
+        }
+        owned.worker.unref();
+        const parked = idleRestartCarriers.get(owned.workerKey) ?? [];
+        parked.push(owned);
+        idleRestartCarriers.set(owned.workerKey, parked);
+        member.closed.resolve(0);
+      } else {
+        void stopCarrier().then(member.closed.resolve, member.closed.reject);
+      }
     } else {
       member.closed.resolve(0);
     }
@@ -174,9 +252,7 @@ export function acquireLeaseHeartbeatCarrier(params: {
     online: owned.online.promise,
     closed: member.closed.promise,
     get pending() {
-      return (
-        owned.members.has(member) || (owned.members.size === 0 && owned.exitCode === undefined)
-      );
+      return owned.members.has(member) || (owned.members.size === 0 && owned.exitCode === undefined);
     },
     onMessage(receiveMessage: Member["message"]) {
       member.message = receiveMessage;
@@ -192,7 +268,16 @@ export function acquireLeaseHeartbeatCarrier(params: {
     },
     close(): Promise<number> {
       member.stopping = true;
-      if (owned.members.size === 0 || (owned.members.size === 1 && owned.members.has(member))) {
+      const canRetainIdle =
+        carrierState.retainForRestartCount > 0 &&
+        owned.workerKey !== undefined &&
+        owned.onlineSettled &&
+        owned.exitCode === undefined &&
+        !owned.stopping;
+      if (
+        owned.members.size === 0 ||
+        (!canRetainIdle && owned.members.size === 1 && owned.members.has(member))
+      ) {
         return stopCarrier();
       }
       if (owned.members.has(member)) {
@@ -204,6 +289,29 @@ export function acquireLeaseHeartbeatCarrier(params: {
       return member.closed.promise;
     },
   };
+}
+
+function stopCarrierImpl(owned: Carrier): Promise<number> {
+  if (!owned.stopping) {
+    if (carriers.get(owned.activeKey) === owned) {
+      carriers.delete(owned.activeKey);
+    }
+    owned.stopping = (async () => {
+      // Closed members admit no new SQLite work. Join the in-flight operation:
+      // terminating inside a native write can strand its connection's write lock.
+      const progress = new BigInt64Array(owned.renewalProgress);
+      let observed = Atomics.load(progress, 0);
+      while (observed % 2n === 1n && owned.exitCode === undefined) {
+        await Atomics.waitAsync(progress, 0, observed, LEASE_CONTENTION_RETRY_MS).value;
+        observed = Atomics.load(progress, 0);
+      }
+      return owned.exitCode ?? owned.worker.terminate();
+    })();
+    void owned.stopping.catch(() => {
+      owned.stopping = undefined;
+    });
+  }
+  return owned.stopping;
 }
 
 export type LeaseHeartbeatCarrier = ReturnType<typeof acquireLeaseHeartbeatCarrier>;

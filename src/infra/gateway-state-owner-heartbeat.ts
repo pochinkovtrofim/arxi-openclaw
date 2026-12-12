@@ -1,10 +1,11 @@
 import fs from "node:fs";
-import { MessageChannel } from "node:worker_threads";
+import { MessageChannel, type Worker } from "node:worker_threads";
 import { coerceErrorMessage, toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { requestCliParentTermination } from "../../cli-parent-lifetime.mjs";
 import { RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS } from "../../gateway-shutdown-budget.mjs";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { hasErrnoCode } from "./errno.js";
 import { GATEWAY_OWNER_HEARTBEAT_MS } from "./gateway-lock-payload.js";
@@ -22,6 +23,81 @@ import { createCpuTrackedWorker } from "./worker-cpu.js";
 import { recordWorkerMessage } from "./worker-message-metrics.js";
 
 const now = Date.now.bind(Date);
+
+type IdleHeartbeatWorker = {
+  worker: Worker;
+  onExit: () => void;
+};
+
+const retainState = resolveGlobalSingleton(
+  Symbol.for("openclaw.gatewayStateOwnerHeartbeatRetain"),
+  () => ({
+    retainForRestartCount: 0,
+    idleWorkers: new Map<string, IdleHeartbeatWorker[]>(),
+  }),
+);
+
+/** Keep an idle lock-heartbeat worker warm across in-process restarts after closing all lock fds. */
+export function retainGatewayStateOwnerHeartbeatForRestart(): () => Promise<void> {
+  retainState.retainForRestartCount += 1;
+  let released = false;
+  return async () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    retainState.retainForRestartCount = Math.max(0, retainState.retainForRestartCount - 1);
+    if (retainState.retainForRestartCount === 0) {
+      const pending: Promise<number>[] = [];
+      for (const list of retainState.idleWorkers.values()) {
+        for (const entry of list) {
+          entry.worker.off("exit", entry.onExit);
+          pending.push(entry.worker.terminate());
+        }
+      }
+      retainState.idleWorkers.clear();
+      await Promise.allSettled(pending);
+    }
+  };
+}
+
+function takeIdleHeartbeatWorker(workerKey: string): Worker | undefined {
+  const list = retainState.idleWorkers.get(workerKey);
+  if (!list) {
+    return undefined;
+  }
+  while (list.length > 0) {
+    const entry = list.pop()!;
+    entry.worker.off("exit", entry.onExit);
+    if (list.length === 0) {
+      retainState.idleWorkers.delete(workerKey);
+    }
+    if (entry.worker.threadId !== -1) {
+      return entry.worker;
+    }
+  }
+  return undefined;
+}
+
+function parkIdleHeartbeatWorker(workerKey: string, worker: Worker): void {
+  const list = retainState.idleWorkers.get(workerKey) ?? [];
+  const entry: IdleHeartbeatWorker = {
+    worker,
+    onExit: () => {
+      const idx = list.indexOf(entry);
+      if (idx !== -1) {
+        list.splice(idx, 1);
+      }
+      if (list.length === 0 && retainState.idleWorkers.get(workerKey) === list) {
+        retainState.idleWorkers.delete(workerKey);
+      }
+    },
+  };
+  worker.once("exit", entry.onExit);
+  worker.unref();
+  list.push(entry);
+  retainState.idleWorkers.set(workerKey, list);
+}
 
 type StateOwnerLock = { lockPath: string; verifyStillHeld(): boolean };
 type HeartbeatEvent =
@@ -61,25 +137,39 @@ export function startGatewayStateOwnerHeartbeat(
     Atomics.store(lastBeat, 0, BigInt(now()));
     const startup = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     const { port1, port2 } = new MessageChannel();
-    const worker = createCpuTrackedWorker(url, {
-      workerData: {
-        clock: "epoch",
-        locks,
-        intervalMs: GATEWAY_OWNER_HEARTBEAT_MS,
-        failureMs: 60_000,
-        lastBeat: lastBeat.buffer,
-        events: port2,
-        startup,
-      } satisfies GatewayStateOwnerHeartbeatData,
-      transferList: [port2],
-      execArgv: resolveRuntimeWorkerThreadExecArgv(url),
-    });
+    const execArgv = resolveRuntimeWorkerThreadExecArgv(url);
+    const workerKey = JSON.stringify([url.href, execArgv]);
+    const heartbeatData: GatewayStateOwnerHeartbeatData = {
+      clock: "epoch",
+      locks,
+      intervalMs: GATEWAY_OWNER_HEARTBEAT_MS,
+      failureMs: 60_000,
+      lastBeat: lastBeat.buffer,
+      events: port2,
+      startup,
+    };
+    const reusedWorker = runtimeGeneration ? undefined : takeIdleHeartbeatWorker(workerKey);
+    const worker =
+      reusedWorker ??
+      createCpuTrackedWorker(url, {
+        workerData: heartbeatData,
+        transferList: [port2],
+        execArgv,
+      });
+    let workerHealthy = true;
     const closed = createDeferredCore();
-    worker.on("message", (message: unknown) => {
+    const parked = createDeferredCore();
+    const onWorkerMessage = (message: unknown) => {
       if (message === "closed") {
         closed.resolve();
+      } else if (message === "parked") {
+        parked.resolve();
       }
-    });
+    };
+    worker.on("message", onWorkerMessage);
+    if (reusedWorker) {
+      reusedWorker.postMessage({ type: "start", data: heartbeatData }, [port2]);
+    }
     worker.unref();
     let nextVerification = 0;
     const pending = new Map<
@@ -99,6 +189,7 @@ export function startGatewayStateOwnerHeartbeat(
       if (message === "parent-lost") {
         requestCliParentTermination();
       } else if (message && typeof message === "object" && message.type === "lost") {
+        workerHealthy = false;
         onLost(new Error(`${message.error}; restart the Gateway.`), message.lockPath);
       } else if (message && typeof message === "object" && message.type === "verified") {
         const request = pending.get(message.id);
@@ -114,15 +205,24 @@ export function startGatewayStateOwnerHeartbeat(
       }
     });
     port1.unref();
-    worker.on("error", (err) => {
+    const onWorkerError = (err: unknown) => {
+      workerHealthy = false;
       const error = new Error(`${coerceErrorMessage(err)}; restart Gateway.`);
       rejectPending(error);
       onLost(error);
-    });
-    worker.once("exit", () => {
+    };
+    const onWorkerExit = () => {
+      workerHealthy = false;
       closed.resolve();
       rejectPending(new Error("Gateway state ownership verification worker stopped"));
-    });
+    };
+    worker.on("error", onWorkerError);
+    worker.once("exit", onWorkerExit);
+    const detachWorkerListeners = () => {
+      worker.off("message", onWorkerMessage);
+      worker.off("error", onWorkerError);
+      worker.off("exit", onWorkerExit);
+    };
     let termination: Promise<number> | undefined;
     const remainingUntilInspection = () => {
       const renewedAt = Atomics.load(lastBeat, 0);
@@ -239,6 +339,24 @@ export function startGatewayStateOwnerHeartbeat(
             ) === heartbeatStartup.pending
           ) {
             return worker.terminate();
+          }
+          const canPark =
+            !runtimeGeneration &&
+            retainState.retainForRestartCount > 0 &&
+            workerHealthy &&
+            worker.threadId !== -1;
+          if (canPark) {
+            worker.postMessage("park", []);
+            if (
+              (await settlesWithin(parked.promise, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS)) &&
+              retainState.retainForRestartCount > 0 &&
+              workerHealthy &&
+              worker.threadId !== -1
+            ) {
+              detachWorkerListeners();
+              parkIdleHeartbeatWorker(workerKey, worker);
+              return 0;
+            }
           }
           worker.postMessage("stop", []);
           if (!(await settlesWithin(closed.promise, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS))) {

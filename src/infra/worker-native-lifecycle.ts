@@ -79,7 +79,10 @@ export type RetainedNativeWorkerSource = {
   /** The domain joins admitted work and its resources before shared native cleanup. */
   retain(owner: object, closeOwner: () => Promise<void>): void;
   /** Stop remaining shared-host endpoints only after the domains using them have drained. */
-  retainSharedHost(closeEndpoints: () => Promise<void>): void;
+  retainSharedHost(
+    closeEndpoints: () => Promise<void>,
+    isRetainedWorker?: (worker: RetainedNativeWorker) => boolean,
+  ): void;
   /** Join an idle broker without closing registered domains or their independent work. */
   retireIdleBroker(): Promise<boolean>;
   /** Let successive native captures reuse the broker before attempting to join it. */
@@ -397,8 +400,18 @@ export function captureRetainedNativeWorkerSource(options?: {
             throw new AggregateError(errors, "Native worker execution owner cleanup failed");
           }
           await closeSharedHost?.();
-          if (source.hasActiveWorkers) {
-            throw new Error("Native worker execution owners have not joined");
+          const remainingHandles = [...(source.runtime?.handles.values() ?? [])];
+          if (remainingHandles.length > 0) {
+            const retainedCheck = isRetainedSharedHostWorker;
+            if (
+              !retainedCheck ||
+              remainingHandles.some((worker) => !retainedCheck(worker))
+            ) {
+              throw new Error("Native worker execution owners have not joined");
+            }
+            owners.clear();
+            closingOwners = undefined;
+            return;
           }
           source.closing = true;
           await source.runtime?.close();
@@ -551,8 +564,9 @@ export function captureRetainedNativeWorkerSource(options?: {
           : undefined,
       });
     },
-    retainSharedHost(closeEndpoints) {
+    retainSharedHost(closeEndpoints, isRetainedWorker) {
       closeSharedHost = closeEndpoints;
+      isRetainedSharedHostWorker = isRetainedWorker;
     },
     retain(owner, closeOwner) {
       owners.set(owner, closeOwner);
@@ -560,6 +574,7 @@ export function captureRetainedNativeWorkerSource(options?: {
     },
   };
   let closeSharedHost: (() => Promise<void>) | undefined;
+  let isRetainedSharedHostWorker: ((worker: RetainedNativeWorker) => boolean) | undefined;
   const owners = new Map<object, () => Promise<void>>();
   let closingOwners: Promise<void> | undefined;
   if (captured.runtimeGeneration) {

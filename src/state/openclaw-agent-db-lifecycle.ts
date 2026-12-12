@@ -547,5 +547,22 @@ export async function closeOpenClawAgentDatabaseByPathAsync(
   });
 }
 
+/** Report whether this process currently holds an open or pending native agent DB handle. */
+export function hasOpenOpenClawAgentDatabase(pathname?: string): boolean {
+  const resolved = pathname ? path.resolve(pathname) : undefined;
+  if (resolved) {
+    if (cache.databases.has(resolved) || cache.pending.has(resolved)) {
+      return true;
+    }
+    for (const owner of cache.retainedCloses) {
+      if (owner.path === resolved) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return cache.databases.size > 0 || cache.activePending.size > 0 || cache.retainedCloses.size > 0;
+}
+
 export { cache as agentDatabaseLifecycle };
 export { registerOpenClawAgentDatabaseAsyncResource } from "./openclaw-agent-db-resources.js";
