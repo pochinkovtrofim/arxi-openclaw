@@ -81,8 +81,24 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
   }
   const port = hostPort;
   if (endpoint) {
-    // The broker stops a hosted carrier only after every actor's native close is proven.
-    endpoint.close = () => port.close();
+    // The broker normally closes every actor before stopping a hosted carrier; during an
+    // in-process restart with retained shared state, close any remaining actors here so a
+    // retained SharedWorkerHost never serves stale handles from the previous lifecycle.
+    endpoint.close = async () => {
+      try {
+        for (const [actorId, actor] of [...actors]) {
+          actors.delete(actorId);
+          stateContexts.delete(actorId);
+          try {
+            await actor.backend.close();
+          } finally {
+            await actor.bridge?.[Symbol.asyncDispose]();
+          }
+        }
+      } finally {
+        port.close();
+      }
+    };
   } else {
     serveWorkerMemorySamples(port);
   }

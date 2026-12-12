@@ -46,6 +46,10 @@ import {
   findVerifiedGatewayListenerPidsOnPortSync,
   formatGatewayPidList,
 } from "../../infra/gateway-processes.js";
+import {
+  getGatewayResourceProfile,
+  initializeGatewayResourceProfile,
+} from "../../infra/gateway-resource-profile.js";
 import type { RespawnSupervisor } from "../../infra/supervisor-markers.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
 import { setConsoleSubsystemFilter, setConsoleTimestampPrefix } from "../../logging/console.js";
@@ -693,6 +697,9 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   }
 
   gatewayLog.info("starting...");
+  if (!getGatewayResourceProfile()) {
+    initializeGatewayResourceProfile(cfg.gateway?.resources);
+  }
   startupTrace.mark("cli.gateway-loop");
   let startupConfigSnapshotReadForNextStart:
     | ReadConfigFileSnapshotWithPluginMetadataResult
@@ -717,6 +724,12 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     startedAtMs: number,
     previousOwner?: { pid: number; heartbeatAt?: number },
   ) => {
+    if (!getGatewayResourceProfile()) {
+      initializeGatewayResourceProfile(
+        startupConfigSnapshotReadForNextStart?.snapshot.config.gateway?.resources ??
+          cfg.gateway?.resources,
+      );
+    }
     // run-loop calls beginBoot before every startGatewayServer invocation, so
     // in-process restarts re-evaluate breaker state instead of reusing stale mode.
     boot = await beginGatewayBootLifecycle(process.env, startedAtMs, previousOwner);
@@ -754,6 +767,12 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   const completeBoot = (completion: GatewayBootLifecycleCompletion) => {
     const bootId = activeBootId;
     activeBootId = undefined;
+    if (!getGatewayResourceProfile()) {
+      initializeGatewayResourceProfile(
+        startupConfigSnapshotReadForNextStart?.snapshot.config.gateway?.resources ??
+          cfg.gateway?.resources,
+      );
+    }
     return completeGatewayBootLifecycle(bootId, completion, process.env);
   };
   const startLoop = async (lifecycleLockDeadlineMs?: number) => {
@@ -763,6 +782,9 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
         return port;
       },
       resolveRestartPort: async () => {
+        if (!getGatewayResourceProfile()) {
+          initializeGatewayResourceProfile(cfg.gateway?.resources);
+        }
         const next = await readGatewayStartupConfig(startupTrace, { lowerPrecedenceEnv });
         startupConfigSnapshotReadForNextStart = next.startupConfigSnapshotRead;
         // Bootstrap exports the serving port; only launch-time env may override config.

@@ -8,10 +8,14 @@ import { startDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage, formatErrorMessageWithCode } from "../../infra/errors.js";
 import { createGatewayActiveWorkSnapshot } from "../../infra/gateway-active-work.js";
 import type { GatewayBootLifecycleCompletion } from "../../infra/gateway-boot-lifecycle.js";
+import { retainGatewayStateOwnerHeartbeatForRestart } from "../../infra/gateway-state-owner-heartbeat.js";
 import { consumeGatewaySuspendHandoff } from "../../infra/gateway-suspend-coordinator.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
+import { retainSharedWorkerHostForRestart } from "../../infra/shared-worker-host.js";
+import { retainLeaseHeartbeatCarrierForRestart } from "../../state/openclaw-state-lease-heartbeat-carrier.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { isTailscaleServeAuthenticationRequiredError } from "../../infra/tailscale-backend-ready.js";
+import { retainFileLogWorkerForRestart } from "../../logging/logger-file-worker.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { GatewayDrainReason } from "../../process/gateway-work-admission.js";
 import { runWithProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
@@ -146,6 +150,33 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     terminalExitCode ??= hostExitRequested && code === 0 ? hostExitCode : code;
     restartResolver?.();
   };
+  let releaseRestartWorkers: (() => Promise<void>) | undefined;
+  const retainRestartWorkers = () => {
+    if (releaseRestartWorkers) {
+      return;
+    }
+    const releaseHost = retainSharedWorkerHostForRestart();
+    const releaseHeartbeat = retainLeaseHeartbeatCarrierForRestart();
+    const releaseOwnerHeartbeat = retainGatewayStateOwnerHeartbeatForRestart();
+    const releaseFileLog = retainFileLogWorkerForRestart();
+    releaseRestartWorkers = async () => {
+      await Promise.all([
+        releaseHost(),
+        releaseHeartbeat(),
+        releaseOwnerHeartbeat(),
+        releaseFileLog(),
+      ]);
+    };
+  };
+  const releaseRetainedRestartWorkers = async (): Promise<void> => {
+    const release = releaseRestartWorkers;
+    releaseRestartWorkers = undefined;
+    await release?.();
+  };
+  const drainProcessResources = async (): Promise<void> => {
+    await releaseRetainedRestartWorkers();
+    await cleanup.drainProcessResources();
+  };
   const { finishLoopAfterCleanup, handleHostedStopAfterServerClose } = createGatewayRunTerminal({
     runtime: eagerLifecycleRuntime,
     logger: gatewayLog,
@@ -162,7 +193,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     setPendingRestartCompletion: (completion) => {
       pendingRestartCompletion = completion;
     },
-    drainProcessResources: cleanup.drainProcessResources,
+    drainProcessResources,
     settleResource: cleanup.settleResource,
     finishLoop,
     completeBoot,
@@ -457,7 +488,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     };
     const isStandaloneUpdate = Boolean(foregroundHandoff) || (isUpdateRestart && !supervisorMode);
     if (isStandaloneUpdate) {
-      await cleanup.drainProcessResources();
+      await drainProcessResources();
       await releaseOpenClawStateDatabaseCustody();
     }
     const respawn = isStandaloneUpdate
@@ -755,6 +786,14 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         shutdownStep = "restart-signal-settlement";
         await cleanup.settleResource("restart.close.signals", () => signals.settle());
         shutdownStep = "gateway-server-close";
+        if (
+          isRestart &&
+          !activeRestartRequest?.restartIntent?.requireFreshProcess &&
+          !getManagedUpdateOwner() &&
+          !installationReplacement
+        ) {
+          retainRestartWorkers();
+        }
         // Natural exit must retire native watchers, not detach them for a forced exit.
         await runWithProcessCleanupBudget(
           budget.cleanupBudget(shutdownDeadline, HARD_EXIT_WATCHDOG_GRACE_MS),
@@ -788,7 +827,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
             if (forcedExitStarted) {
               // A deadline records failure, not permission to abandon cleanup that later settles.
               // Do not overwrite its boot outcome or start a successor from the old generation.
-              await cleanup.drainProcessResources();
+              await drainProcessResources();
             } else if (action === "restart") {
               if (!acceptedRequest.hostedStop) {
                 await cleanup.retireHost(hostLifecycle);
@@ -1121,10 +1160,6 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       isFirstIteration = false;
       try {
         cleanup.beginIteration();
-        if (pendingRestartCompletion) {
-          completeBoot(pendingRestartCompletion);
-        }
-        await cleanup.waitForPersistence(bootCompletion);
         if (isRestartIteration) {
           startupWork = prepareGatewayRestartIteration(
             eagerLifecycleRuntime,
@@ -1137,6 +1172,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
             break;
           }
         }
+        if (pendingRestartCompletion) {
+          completeBoot(pendingRestartCompletion);
+        }
+        await cleanup.waitForPersistence(bootCompletion);
         runtimeResetPending = false;
         signals.openStore();
         restartRecovery.throwPreparationFailure();
@@ -1186,6 +1225,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         const startedServer = await cleanup.waitForStartup(starting, startupSignal);
         server = startedServer;
         startupWork = undefined;
+        await releaseRetainedRestartWorkers();
         iterationStartupOperations.close();
         startupFailedWithoutServerHandle = false;
         if (terminalExitCode !== undefined) {
@@ -1269,9 +1309,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     retireSignals: () => signals.retire(),
     drainSignals: () => signals.drain(),
     closeTerminalServer: async () => {
+      await releaseRetainedRestartWorkers();
       if (server) {
         await server.close({ reason: "gateway stopping", retainSharedState: true });
-        await cleanup.drainProcessResources();
+        await drainProcessResources();
       }
     },
     retireHost: () => cleanup.retireHost(hostLifecycle),

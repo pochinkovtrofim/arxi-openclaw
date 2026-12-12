@@ -14,6 +14,7 @@ import {
   claimsSharedHostSlot,
   createHostedWorker,
   isHostedWorkerEndpoint,
+  retainSharedWorkerHostForRestart,
   type HostedWorkerEndpoint,
 } from "./shared-worker-host.js";
 import { sharedHostSqliteKeys } from "./shared-worker-host.types.js";
@@ -898,3 +899,34 @@ it.runIf(process.platform === "linux").each(["timer", "service"] as const)(
     );
   },
 );
+
+it("retains the idle shared host across restart while draining isolate state between generations", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const first = carrier("sqlite-store:shared-state");
+  await first.started;
+  const firstThread = first.endpoint.threadId;
+
+  const releaseHold = retainSharedWorkerHostForRestart();
+  try {
+    first.endpoint.retiring("shutdown");
+    await first.endpoint.terminate();
+    expect(await first.exited).toEqual({ code: 0, error: undefined });
+    await closeDefaultRetainedNativeWorkerSource();
+
+    expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:shared-state")).toBe(true);
+    const second = carrier("sqlite-store:shared-state");
+    await second.started;
+    expect(second.endpoint.threadId).toBe(firstThread);
+    second.endpoint.retiring("shutdown");
+    await second.endpoint.terminate();
+    expect(await second.exited).toEqual({ code: 0, error: undefined });
+  } finally {
+    await releaseHold();
+  }
+  await closeDefaultRetainedNativeWorkerSource();
+  expect(
+    getTrackedWorkerPoolSnapshot().workerCensus.some(
+      (row) => row.kind === "shared-worker-host.worker.js",
+    ),
+  ).toBe(false);
+});

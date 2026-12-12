@@ -1,5 +1,6 @@
 import type { WorktreeTemplateWorkerOperations } from "../agents/worktrees/template-registry.worker.js";
 import { restartLifecycleOperations } from "../infra/restart-lifecycle.worker.js";
+import { isSharedWorkerHostIsolate } from "../infra/shared-worker-host-endpoint.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { refreshSqlitePlannerStatistics } from "../infra/sqlite-planner-statistics.js";
 import { assertNoActiveSqliteReaders } from "../infra/sqlite-reader-lifecycle.js";
@@ -523,6 +524,11 @@ function createSharedStateWorkerBackend(
         updateRunWriter?.close();
       } finally {
         await borrow?.releaseAsync();
+        if (isSharedWorkerHostIsolate()) {
+          openClawStateDatabaseCache.sealOpenClawStateDatabaseByPath(
+            nativeDatabase?.path ?? context.databasePath,
+          );
+        }
       }
     },
   };

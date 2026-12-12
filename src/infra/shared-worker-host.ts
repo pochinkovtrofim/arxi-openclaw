@@ -38,6 +38,7 @@ import {
   captureRetainedNativeWorkerSource,
   createRetainedNativeWorker,
 } from "./worker-native-lifecycle.js";
+import { resolveStateReadWorkerCount } from "./worker-pool-sizing.js";
 
 const hostedEntrypoints = {
   "sqlite-store": runtimeProcessEntrypoints.sqliteStore,
@@ -64,8 +65,27 @@ const logicalStopReasons = new Set<WorkerRetirementReason>([
 
 const state = resolveGlobalSingleton(
   Symbol.for("openclaw.sharedWorkerHost"),
-  (): { host?: SharedWorkerHost; nextEndpointId: number } => ({ nextEndpointId: 0 }),
+  (): { host?: SharedWorkerHost; nextEndpointId: number; retainForRestartCount: number } => ({
+    nextEndpointId: 0,
+    retainForRestartCount: 0,
+  }),
 );
+
+/** Keep the idle shared-host isolate alive across an in-process restart; endpoints still close. */
+export function retainSharedWorkerHostForRestart(): () => Promise<void> {
+  state.retainForRestartCount += 1;
+  let released = false;
+  return async () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    state.retainForRestartCount = Math.max(0, state.retainForRestartCount - 1);
+    if (state.retainForRestartCount === 0) {
+      await state.host?.retireIfIdle();
+    }
+  };
+}
 
 function hostedKind(url: URL): SharedWorkerHostKind | undefined {
   for (const [kind, entrypoint] of Object.entries(hostedEntrypoints)) {
@@ -107,7 +127,19 @@ export function claimsSharedHostSlot(url: URL, key?: string): boolean {
     return false;
   }
   const host = state.host;
-  return !host || (!host.failure && (oneShot || !host.hasEndpoint(key ?? kind)));
+  if (!host) {
+    return true;
+  }
+  if (host.failure) {
+    return false;
+  }
+  if (oneShot) {
+    return true;
+  }
+  if (kind === "state-read" && key === undefined) {
+    return host.countEndpoints(kind) < resolveStateReadWorkerCount();
+  }
+  return !host.hasEndpoint(key ?? kind);
 }
 
 /** Includes construction and retirement until the native owner joins the physical host. */
@@ -176,6 +208,11 @@ class SharedWorkerHost {
     // source stops their endpoints, so the host joins before the source checks for live workers.
     captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }).retainSharedHost(
       stopSharedWorkerHostEndpoints,
+      (worker) =>
+        state.retainForRestartCount > 0 &&
+        state.host?.worker === worker &&
+        state.host.endpoints.size === 0 &&
+        !state.host.failure,
     );
     this.worker = createRetainedNativeWorker(url, {
       env: resolveNodeCompileCacheEnv(),
@@ -236,6 +273,15 @@ class SharedWorkerHost {
     }
   }
 
+  async retireIfIdle(): Promise<void> {
+    if (this.endpoints.size > 0 || this.failure) {
+      return;
+    }
+    this.failure = new Error("Shared worker host retired after restart hold");
+    this.stopPhysically();
+    await this.physicalStop?.result.catch(() => undefined);
+  }
+
   private stopPhysically(): void {
     if (this.physicalStop) {
       return;
@@ -272,6 +318,16 @@ class SharedWorkerHost {
       }
     }
     return false;
+  }
+
+  countEndpoints(kind: SharedWorkerHostKind): number {
+    let count = 0;
+    for (const endpoint of this.endpoints.values()) {
+      if (endpoint.kind === kind) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   send(request: SharedWorkerHostRequest, transferList: Transferable[] = []): void {
@@ -346,7 +402,7 @@ class SharedWorkerHost {
     } else if (reply.type === "stopping") {
       endpoint.markStopDelivered();
     } else if (reply.type === "stopped") {
-      if (this.endpoints.size > 1 || this.failure) {
+      if (this.endpoints.size > 1 || this.failure || state.retainForRestartCount > 0) {
         endpoint.finish(0);
         return;
       }

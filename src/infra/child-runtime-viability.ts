@@ -85,9 +85,19 @@ export async function prepareChildRuntimeViability(params?: {
   let available = !(runtime.execPath === execPath && runtime.failure);
   if (available) {
     try {
-      const probe = await probeChildRuntimeExecutable(execPath);
       const identity = await fs.stat(execPath).then(formatExecutableIdentity, () => undefined);
-      available = !classifyRuntimeProbe(execPath, probe, identity, probe.error);
+      const unchangedInitial =
+        execPath === runtime.initialPath &&
+        runtime.initialIdentity !== undefined &&
+        identity === runtime.initialIdentity &&
+        (await fs.access(execPath, constants.X_OK).then(
+          () => true,
+          () => false,
+        ));
+      if (!unchangedInitial) {
+        const probe = await probeChildRuntimeExecutable(execPath);
+        available = !classifyRuntimeProbe(execPath, probe, identity, probe.error);
+      }
     } catch (error) {
       // A failed broker transport must not hide a runtime removed during restart.
       const cause = await fs.stat(execPath).then(

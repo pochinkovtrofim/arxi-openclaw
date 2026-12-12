@@ -740,6 +740,33 @@ export const openClawStateDatabaseCache = {
   touchStateDatabase,
 };
 
+/** Report whether this process currently holds an open native shared-state handle for pathname. */
+export function hasOpenOpenClawStateDatabase(pathname?: string): boolean {
+  const resolved = pathname ? resolveDatabasePath({ path: pathname }) : undefined;
+  if (resolved) {
+    if (cachedDatabases.get(resolved)?.db.isOpen) {
+      return true;
+    }
+    for (const handle of retainedDatabaseHandles.values()) {
+      if (handle.path === resolved && handle.db.isOpen) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const database of cachedDatabases.values()) {
+    if (database.db.isOpen) {
+      return true;
+    }
+  }
+  for (const handle of retainedDatabaseHandles.values()) {
+    if (handle.db.isOpen) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Offline removal drains local work and refuses an active native SQLite owner. */
 export async function prepareOpenClawStateDatabaseRemoval(
   pathname: string,

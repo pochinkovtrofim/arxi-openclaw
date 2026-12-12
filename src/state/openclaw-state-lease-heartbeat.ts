@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { captureStateDatabaseAccess } from "../infra/gateway-state-owner.js";
+import { resolveNodeCompileCacheEnv } from "../infra/node-compile-cache-env.js";
 import {
   createPostgresPoolEndpoints,
   postgresPoolTransferList,
@@ -540,10 +541,29 @@ export function startOpenClawStateLeaseHeartbeat(
       shared: shared.buffer,
       renewalProgress: new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT),
     } satisfies LeaseHeartbeatWorkerData;
+    const compileCacheEnv = resolveNodeCompileCacheEnv();
+    const workerEnv: NodeJS.ProcessEnv = {
+      ...(compileCacheEnv.NODE_COMPILE_CACHE !== undefined
+        ? { NODE_COMPILE_CACHE: compileCacheEnv.NODE_COMPILE_CACHE }
+        : {}),
+      ...(compileCacheEnv.NODE_DISABLE_COMPILE_CACHE !== undefined
+        ? { NODE_DISABLE_COMPILE_CACHE: compileCacheEnv.NODE_DISABLE_COMPILE_CACHE }
+        : {}),
+      ...(sourceTsconfig ? { TSX_TSCONFIG_PATH: sourceTsconfig } : {}),
+    };
+    const carrierKey = JSON.stringify([
+      databasePath,
+      expectedIdentity,
+      url.href,
+      execArgv,
+      sourceTsconfig,
+    ]);
+    const workerKey = JSON.stringify([url.href, execArgv, sourceTsconfig]);
     worker = lifecycle.start(
       () =>
         acquireLeaseHeartbeatCarrier({
-          key: JSON.stringify([databasePath, expectedIdentity, url.href, execArgv, sourceTsconfig]),
+          key: carrierKey,
+          workerKey,
           data,
           createWorker: () =>
             runInDetachedAsyncContext(() => {
@@ -554,7 +574,7 @@ export function startOpenClawStateLeaseHeartbeat(
                   workerLossPort,
                   ...postgresPoolTransferList(data.postgresPool),
                 ],
-                env: sourceTsconfig ? { TSX_TSCONFIG_PATH: sourceTsconfig } : {},
+                env: workerEnv,
                 execArgv,
                 stdout: true,
                 stderr: true,

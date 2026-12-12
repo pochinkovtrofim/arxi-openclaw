@@ -9,9 +9,17 @@ import {
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
+import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
+import { configureSqliteMaintenanceCache } from "../infra/sqlite-maintenance-cache.js";
+import { tryInspectSqliteReadOnlyInProcess } from "../infra/sqlite-readonly-inspection.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
-import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
+import { withSqliteSourceReadDatabase } from "../infra/sqlite-source-handle.js";
+import {
+  runSqliteDeferredTransactionSync,
+  runSqliteReadSnapshotSync,
+} from "../infra/sqlite-transaction.js";
 import {
   AgentDatabaseAdmissionError,
   canIsolateAgentDatabase,
@@ -30,8 +38,12 @@ import {
   isLiveStateRead,
 } from "./artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
+import { hasOpenOpenClawAgentDatabase } from "./openclaw-agent-db-lifecycle.js";
 import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
-import type { AgentSchemaInspection } from "./openclaw-agent-schema-inspection.js";
+import {
+  inspectAgentDatabaseSchema,
+  type AgentSchemaInspection,
+} from "./openclaw-agent-schema-inspection.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
 import { cleanupOpenClawStatePreflight } from "./openclaw-database-preflight-cleanup.js";
 import { inspectAgentSchemaInPlace } from "./openclaw-database-preflight-in-place.js";
@@ -53,6 +65,7 @@ import type {
   OpenClawDatabaseReadinessOptions,
 } from "./openclaw-database-preflight.types.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
+import { hasOpenOpenClawStateDatabase } from "./openclaw-state-db-cache.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -319,17 +332,38 @@ export async function preflightOpenClawDatabaseSchemas(
         };
         const inspectSource =
           stateLocation === undefined && options.preserveSourceArtifacts === false;
+        const prestartedStateReader = options.takeStateSchemaReader?.();
+        const canInspectStateInProcess =
+          !assertStateSource &&
+          !prestartedStateReader &&
+          purpose === "runtime" &&
+          options.readStateInPlace === true &&
+          options.preserveSourceArtifacts !== true &&
+          !options.openStateSchemaReadAdmission &&
+          !getOpenClawDatabaseMaintenanceScope() &&
+          !hasOpenOpenClawStateDatabase(statePath) &&
+          stateLocation === statePath;
         await using reader =
+          !canInspectStateInProcess &&
           !assertStateSource &&
           (purpose === "runtime" || inspectSource) &&
           (!options.requireStartupMigrationReadiness || liveState) &&
           !options.openStateSchemaReadAdmission
-            ? (options.takeStateSchemaReader?.() ?? createAgentSchemaInspectionWorker())
+            ? (prestartedStateReader ?? createAgentSchemaInspectionWorker())
             : undefined;
         // Online inspection needs one native read transaction, not a payload-sized copy.
-        // Keep it in the child: closing a source here could release this process's writer locks.
-        let inspection =
-          reader && (inspectSource || liveState)
+        // Keep it in the child when this process holds open handles; otherwise read directly.
+        let inspection = canInspectStateInProcess
+          ? withSqliteSourceReadDatabase(
+              statePath,
+              "source",
+              (database) =>
+                runSqliteReadSnapshotSync(database, () =>
+                  inspectStateDatabaseSchema(database, input),
+                ),
+              { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, waitForAdmission: true },
+            )
+          : reader && (inspectSource || liveState)
             ? await reader.inspectState(input, options.signal)
             : null;
         if (!inspection) {
@@ -539,6 +573,39 @@ export async function preflightOpenClawDatabaseSchemas(
             options.preserveSourceArtifacts !== true &&
             scheduling?.canDefer(row),
         };
+        if (
+          schemaInspection === null &&
+          purpose === "runtime" &&
+          options.readStateInPlace === true &&
+          options.preserveSourceArtifacts !== true &&
+          !getDatabaseEngineInput("agent") &&
+          !getOpenClawDatabaseMaintenanceScope() &&
+          !hasOpenOpenClawAgentDatabase(realAgentPath)
+        ) {
+          const verification = schemaInput.requireStartupMigrationReadiness
+            ? readSqliteDatabaseIntegrityVerification(realAgentPath)
+            : undefined;
+          const allowClosedWal = isLiveStateRead() || verification !== undefined;
+          schemaInspection =
+            tryInspectSqliteReadOnlyInProcess(
+              realAgentPath,
+              (database) => {
+                setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+                if (schemaInput.requireStartupMigrationReadiness) {
+                  configureSqliteMaintenanceCache(database);
+                }
+                return inspectAgentDatabaseSchema(database, {
+                  ...schemaInput,
+                  allowClosedWal,
+                  startupIntegrityVerification: verification,
+                });
+              },
+              {
+                allowClosedWal,
+                preserveSourceArtifacts: false,
+              },
+            )?.value ?? null;
+        }
         schemaInspection ??= await inspectAgentSchemaInPlace(schemaInput, inspectSchema, {
           purpose,
           preserveSourceArtifacts: options.preserveSourceArtifacts,

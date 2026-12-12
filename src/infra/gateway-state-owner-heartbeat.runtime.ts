@@ -16,7 +16,12 @@ export type GatewayStateOwnerVerification = {
 };
 export type GatewayStateOwnerHeartbeatLoss = { type: "lost"; lockPath: string; error: string };
 
-type HeartbeatCommand = "stop" | [string, string] | { type: "verify"; id: number; paths: string[] };
+type HeartbeatCommand =
+  | "stop"
+  | "park"
+  | [string, string]
+  | { type: "verify"; id: number; paths: string[] }
+  | { type: "start"; data: GatewayStateOwnerHeartbeatData };
 
 export const heartbeatStartup = { pending: 0, active: 1, cancelled: 2 } as const;
 
@@ -98,175 +103,243 @@ export function renewGatewayStateOwnerLock(fd: number, lockPath: string, raw: st
 
 /** Native main-thread work cannot stall renewal; clock gaps require physical custody checks. */
 export function runGatewayStateOwnerHeartbeat(
-  data: GatewayStateOwnerHeartbeatData,
+  initialData: GatewayStateOwnerHeartbeatData,
   parent: MessagePort | null,
 ) {
-  const lastBeat = new BigInt64Array(data.lastBeat);
-  const rootPath = Object.keys(data.locks)[0];
-  const owner = parseGatewayLockPayload(rootPath === undefined ? "" : (data.locks[rootPath] ?? ""));
-  const clock = selectHeartbeatClock(data, Atomics.load(lastBeat, 0));
-  if (!clock) {
-    data.events.postMessage(`${rootPath}: heartbeat clock could not be identified`, []);
-    data.events.close();
-    parent?.close();
-    return;
-  }
-  const now =
-    clock === "epoch" ? () => BigInt(Date.now()) : () => process.hrtime.bigint() / 1_000_000n;
-  const remainingMs = () => {
-    const age = Number(now() - Atomics.load(lastBeat, 0));
-    return age < 0 ? 0 : data.failureMs - age;
+  type ActiveSession = {
+    stop(): void;
+    park(): void;
+    handleMessage(message: Exclude<HeartbeatCommand, "stop" | "park" | { type: "start"; data: GatewayStateOwnerHeartbeatData }>): void;
   };
-  const descriptors = new Map<string, number>();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let backoff = 0;
-  let stopped = false;
-  const forget = (lockPath: string) => {
-    const fd = descriptors.get(lockPath);
-    if (fd !== undefined) {
-      fs.closeSync(fd);
-      descriptors.delete(lockPath);
-    }
-    delete data.locks[lockPath];
-  };
-  const stop = () => {
-    if (stopped) {
+  let activeSession: ActiveSession | undefined;
+  let workerClosed = false;
+
+  const closeWorker = () => {
+    if (workerClosed) {
       return;
     }
-    stopped = true;
-    clearTimeout(timer);
-    for (const lockPath of descriptors.keys()) {
-      forget(lockPath);
-    }
-    data.events.close();
+    workerClosed = true;
     parent?.postMessage("closed", []);
     parent?.close();
   };
-  let parentLost = false;
-  const lost = (lockPath: string) => {
-    data.events.postMessage(
-      {
-        type: "lost",
-        lockPath,
-        error: `${lockPath}: owner lock was removed or replaced`,
-      } satisfies GatewayStateOwnerHeartbeatLoss,
-      [],
+
+  const startSession = (data: GatewayStateOwnerHeartbeatData) => {
+    const lastBeat = new BigInt64Array(data.lastBeat);
+    const rootPath = Object.keys(data.locks)[0];
+    const owner = parseGatewayLockPayload(
+      rootPath === undefined ? "" : (data.locks[rootPath] ?? ""),
     );
-    if (lockPath === rootPath) {
-      stop();
-    } else {
-      forget(lockPath);
+    const clock = selectHeartbeatClock(data, Atomics.load(lastBeat, 0));
+    if (!clock) {
+      data.events.postMessage(`${rootPath}: heartbeat clock could not be identified`, []);
+      data.events.close();
+      parent?.close();
+      return;
     }
-  };
-  const beat = () => {
-    // Keep renewing custody while cancellation settles; peers must not race its rollback.
-    if (!parentLost && owner?.pid === process.pid && isGatewayMaintenanceParentStale(owner)) {
-      parentLost = true;
-      requestCliParentTermination(() => data.events.postMessage("parent-lost", []));
-    }
-    let failure: string | null = null;
-    let renewedAt: bigint | undefined;
-    for (const [lockPath, raw] of Object.entries(data.locks)) {
-      try {
-        let fd = descriptors.get(lockPath);
-        if (fd === undefined) {
-          fd = fs.openSync(lockPath, "r+");
-          descriptors.set(lockPath, fd);
-        }
-        const renewalStartedAt = now();
-        const stamp = new Date(clock === "epoch" ? Number(renewalStartedAt) : Date.now());
-        if (!renewGatewayStateOwnerLock(fd, lockPath, raw, stamp)) {
-          lost(lockPath);
-          if (lockPath === rootPath) {
-            return;
-          }
-          continue;
-        }
-        if (renewedAt === undefined || renewalStartedAt < renewedAt) {
-          renewedAt = renewalStartedAt;
-        }
-      } catch (error) {
-        if (hasErrnoCode(error, "ENOENT")) {
-          lost(lockPath);
-          if (lockPath === rootPath) {
-            return;
-          }
-          continue;
-        }
-        failure ??= `${lockPath}: utimes renewal failed: ${coerceErrorMessage(error)}`;
+    const now =
+      clock === "epoch" ? () => BigInt(Date.now()) : () => process.hrtime.bigint() / 1_000_000n;
+    const remainingMs = () => {
+      const age = Number(now() - Atomics.load(lastBeat, 0));
+      return age < 0 ? 0 : data.failureMs - age;
+    };
+    const descriptors = new Map<string, number>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let backoff = 0;
+    let stopped = false;
+    const forget = (lockPath: string) => {
+      const fd = descriptors.get(lockPath);
+      if (fd !== undefined) {
+        fs.closeSync(fd);
+        descriptors.delete(lockPath);
       }
-    }
-    data.events.postMessage(failure, []);
-    if (failure && remainingMs() <= 0) {
+      delete data.locks[lockPath];
+    };
+    const teardown = () => {
+      if (stopped) {
+        return false;
+      }
+      stopped = true;
+      clearTimeout(timer);
+      for (const lockPath of descriptors.keys()) {
+        forget(lockPath);
+      }
+      data.events.close();
+      if (activeSession === session) {
+        activeSession = undefined;
+      }
+      return true;
+    };
+    const stop = () => {
+      if (!teardown()) {
+        return;
+      }
+      closeWorker();
+    };
+    const park = () => {
+      if (!teardown()) {
+        return;
+      }
+      parent?.postMessage("parked", []);
+    };
+    let parentLost = false;
+    const lost = (lockPath: string) => {
       data.events.postMessage(
         {
           type: "lost",
-          lockPath: rootPath ?? "",
-          error: failure,
+          lockPath,
+          error: `${lockPath}: owner lock was removed or replaced`,
         } satisfies GatewayStateOwnerHeartbeatLoss,
         [],
       );
-      stop();
-      return;
-    }
-    if (!failure && renewedAt !== undefined) {
-      // A slow syscall must not publish authority newer than the mtime supplied to it.
-      Atomics.store(lastBeat, 0, renewedAt);
-    }
-    backoff = failure ? Math.min(backoff ? backoff * 2 : 1_000, data.intervalMs, remainingMs()) : 0;
-    timer = setTimeout(beat, backoff || data.intervalMs);
-    timer.unref();
-  };
-  parent?.on("message", (message: HeartbeatCommand) => {
-    if (message === "stop") {
-      stop();
-    } else if (!Array.isArray(message)) {
-      const result: GatewayStateOwnerVerification = {
-        type: "verified",
-        id: message.id,
-        current: !stopped,
-      };
-      try {
-        for (const lockPath of message.paths) {
-          const raw = data.locks[lockPath];
-          if (raw === undefined) {
-            result.current = false;
-            break;
-          }
+      if (lockPath === rootPath) {
+        stop();
+      } else {
+        forget(lockPath);
+      }
+    };
+    const beat = () => {
+      // Keep renewing custody while cancellation settles; peers must not race its rollback.
+      if (!parentLost && owner?.pid === process.pid && isGatewayMaintenanceParentStale(owner)) {
+        parentLost = true;
+        requestCliParentTermination(() => data.events.postMessage("parent-lost", []));
+      }
+      let failure: string | null = null;
+      let renewedAt: bigint | undefined;
+      for (const [lockPath, raw] of Object.entries(data.locks)) {
+        try {
           let fd = descriptors.get(lockPath);
           if (fd === undefined) {
             fd = fs.openSync(lockPath, "r+");
             descriptors.set(lockPath, fd);
           }
-          if (!verifyGatewayStateOwnerLock(fd, lockPath, raw)) {
-            result.current = false;
-            break;
+          const renewalStartedAt = now();
+          const stamp = new Date(clock === "epoch" ? Number(renewalStartedAt) : Date.now());
+          if (!renewGatewayStateOwnerLock(fd, lockPath, raw, stamp)) {
+            lost(lockPath);
+            if (lockPath === rootPath) {
+              return;
+            }
+            continue;
           }
-        }
-      } catch (error) {
-        result.current = false;
-        if (!hasErrnoCode(error, "ENOENT")) {
-          result.error = coerceErrorMessage(error);
+          if (renewedAt === undefined || renewalStartedAt < renewedAt) {
+            renewedAt = renewalStartedAt;
+          }
+        } catch (error) {
+          if (hasErrnoCode(error, "ENOENT")) {
+            lost(lockPath);
+            if (lockPath === rootPath) {
+              return;
+            }
+            continue;
+          }
+          failure ??= `${lockPath}: utimes renewal failed: ${coerceErrorMessage(error)}`;
         }
       }
-      data.events.postMessage(result, []);
+      data.events.postMessage(failure, []);
+      if (failure && remainingMs() <= 0) {
+        data.events.postMessage(
+          {
+            type: "lost",
+            lockPath: rootPath ?? "",
+            error: failure,
+          } satisfies GatewayStateOwnerHeartbeatLoss,
+          [],
+        );
+        stop();
+        return;
+      }
+      if (!failure && renewedAt !== undefined) {
+        // A slow syscall must not publish authority newer than the mtime supplied to it.
+        Atomics.store(lastBeat, 0, renewedAt);
+      }
+      backoff = failure
+        ? Math.min(backoff ? backoff * 2 : 1_000, data.intervalMs, remainingMs())
+        : 0;
+      timer = setTimeout(beat, backoff || data.intervalMs);
+      timer.unref();
+    };
+    const session: ActiveSession = {
+      stop,
+      park,
+      handleMessage(message) {
+        if (!Array.isArray(message)) {
+          const result: GatewayStateOwnerVerification = {
+            type: "verified",
+            id: message.id,
+            current: !stopped,
+          };
+          try {
+            for (const lockPath of message.paths) {
+              const raw = data.locks[lockPath];
+              if (raw === undefined) {
+                result.current = false;
+                break;
+              }
+              let fd = descriptors.get(lockPath);
+              if (fd === undefined) {
+                fd = fs.openSync(lockPath, "r+");
+                descriptors.set(lockPath, fd);
+              }
+              if (!verifyGatewayStateOwnerLock(fd, lockPath, raw)) {
+                result.current = false;
+                break;
+              }
+            }
+          } catch (error) {
+            result.current = false;
+            if (!hasErrnoCode(error, "ENOENT")) {
+              result.error = coerceErrorMessage(error);
+            }
+          }
+          data.events.postMessage(result, []);
+        } else {
+          // Raw bytes include fs-safe's acquisition token; new projection custody may reuse a path.
+          if (data.locks[message[0]] !== message[1]) {
+            forget(message[0]);
+          }
+          data.locks[message[0]] = message[1];
+        }
+      },
+    };
+    activeSession = session;
+    if (
+      data.startup &&
+      Atomics.compareExchange(data.startup, 0, heartbeatStartup.pending, heartbeatStartup.active) !==
+        heartbeatStartup.pending
+    ) {
+      stop();
+      return;
+    }
+    beat();
+    parent?.postMessage(null, []);
+  };
+
+  parent?.on("message", (message: HeartbeatCommand) => {
+    if (message === "stop") {
+      if (activeSession) {
+        activeSession.stop();
+      } else {
+        closeWorker();
+      }
+    } else if (message === "park") {
+      if (activeSession) {
+        activeSession.park();
+      } else {
+        parent.postMessage("parked", []);
+      }
+    } else if (!Array.isArray(message) && message.type === "start") {
+      activeSession?.park();
+      startSession(message.data);
     } else {
-      // Raw bytes include fs-safe's acquisition token; new projection custody may reuse a path.
-      if (data.locks[message[0]] !== message[1]) {
-        forget(message[0]);
-      }
-      data.locks[message[0]] = message[1];
+      activeSession?.handleMessage(message);
     }
   });
-  parent?.on("close", stop);
-  if (
-    data.startup &&
-    Atomics.compareExchange(data.startup, 0, heartbeatStartup.pending, heartbeatStartup.active) !==
-      heartbeatStartup.pending
-  ) {
-    stop();
-    return;
-  }
-  beat();
-  parent?.postMessage(null, []);
+  parent?.on("close", () => {
+    if (activeSession) {
+      activeSession.stop();
+    } else {
+      closeWorker();
+    }
+  });
+  startSession(initialData);
 }
