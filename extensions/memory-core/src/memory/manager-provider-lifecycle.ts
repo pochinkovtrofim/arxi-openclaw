@@ -556,13 +556,23 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       return undefined;
     }
     await this.database.refreshFacts();
-    const { meta, hasIndexedChunks, vectorState } = this.database.facts;
+    const {
+      meta,
+      revision,
+      sessionSourceCount,
+      recallReconciliation,
+      hasIndexedChunks,
+      vectorState,
+    } = this.database.facts;
     // Chunkless legacy FTS content is not represented in publication facts.
     if (!hasIndexedChunks) {
       return undefined;
     }
     return {
       meta,
+      revision,
+      sessionSourceCount,
+      recallReconciliation,
       hasIndexedChunks,
       hasFtsContent: false,
       vectorState:
@@ -628,6 +638,9 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         ...this.database.facts,
         meta: indexState.meta,
         serialized: indexState.meta ? JSON.stringify(indexState.meta) : null,
+        revision: indexState.revision,
+        sessionSourceCount: indexState.sessionSourceCount,
+        recallReconciliation: indexState.recallReconciliation,
         hasIndexedChunks: indexState.hasIndexedChunks,
         vectorState: indexState.vectorState,
       };

@@ -1,7 +1,10 @@
 import { getAgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { formatErrorMessage, readErrorName } from "openclaw/plugin-sdk/error-runtime";
 import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  createSubsystemLogger,
+  resolveUserPath,
+} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   readMemoryFile,
   MEMORY_SEARCH_DEADLINE_CONTROL,
@@ -20,6 +23,13 @@ import {
   isMemoryEmbeddingOperationError,
 } from "./manager-embedding-errors.js";
 import { acquireMemoryIndexReadGeneration } from "./manager-index-generation-lease.js";
+import {
+  clearCachedRecallExclusions,
+  getCachedRecallExclusions,
+  isRecallReconciliationClean,
+  setCachedRecallExclusions,
+  type MemoryRecallReconciliationWatermark,
+} from "./manager-recall-reconciliation-state.js";
 import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
 import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 import {
@@ -133,7 +143,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       excludedSessionPaths: new Array<string>(),
     };
     const excludedSources = new Map<string, MemorySourceFileStateRow>();
+    let excludedSnapshot: MemoryRecallReconciliationWatermark | undefined;
+    let cleanWatermarkToPersist: MemoryRecallReconciliationWatermark | undefined;
     const database = this.publishedDatabase;
+    const resolvedDatabasePath = resolveUserPath(this.settings.store.databasePath);
     const assertReadOwner = () => {
       opts?.signal?.throwIfAborted();
       if (!database.isOpen || this.publishedDatabase !== database) {
@@ -183,15 +196,70 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       );
       assertReadOwner();
       preparedKeyword = undefined;
-      const excluded =
-        sourceFilterAllowed && sourceFilterList.includes("sessions")
-          ? await resolveActiveMemoryRecallSources({
-              rows: await database.readSourceState({ source: "sessions" }),
-              cfg: this.cfg,
-              agentId: this.agentId,
-            })
-          : [];
+      excludedSources.clear();
+      excludedSnapshot = undefined;
+      cleanWatermarkToPersist = undefined;
+      const indexState = await timed("indexReadMs", () =>
+        this.readRetrievalIndexState(opts?.signal),
+      );
       assertReadOwner();
+      let excluded: readonly MemorySourceFileStateRow[] = [];
+      if (sourceFilterAllowed && sourceFilterList.includes("sessions")) {
+        const watermarkClean = isRecallReconciliationClean({
+          watermark: indexState.recallReconciliation,
+          revision: indexState.revision,
+          sessionSourceCount: indexState.sessionSourceCount,
+        });
+        if (watermarkClean) {
+          clearCachedRecallExclusions(resolvedDatabasePath, this.agentId);
+        } else if (indexState.sessionSourceCount === 0) {
+          clearCachedRecallExclusions(resolvedDatabasePath, this.agentId);
+          if (!database.readOnly && indexState.hasIndexedChunks) {
+            cleanWatermarkToPersist = {
+              revision: indexState.revision,
+              sessionSourceCount: 0,
+            };
+          }
+        } else {
+          const cached = getCachedRecallExclusions({
+            databasePath: resolvedDatabasePath,
+            agentId: this.agentId,
+            revision: indexState.revision,
+            sessionSourceCount: indexState.sessionSourceCount,
+          });
+          if (cached !== undefined) {
+            excluded = cached;
+          } else {
+            excluded = await timed("indexReadMs", async () => {
+              const rows = await database.readSourceState({ source: "sessions" });
+              return await resolveActiveMemoryRecallSources({
+                rows,
+                cfg: this.cfg,
+                agentId: this.agentId,
+              });
+            });
+            assertReadOwner();
+            setCachedRecallExclusions({
+              databasePath: resolvedDatabasePath,
+              agentId: this.agentId,
+              revision: indexState.revision,
+              sessionSourceCount: indexState.sessionSourceCount,
+              excluded,
+            });
+          }
+          if (excluded.length === 0 && !database.readOnly) {
+            cleanWatermarkToPersist = {
+              revision: indexState.revision,
+              sessionSourceCount: indexState.sessionSourceCount,
+            };
+          } else if (excluded.length > 0) {
+            excludedSnapshot = {
+              revision: indexState.revision,
+              sessionSourceCount: indexState.sessionSourceCount,
+            };
+          }
+        }
+      }
       keywordOptions.excludedSessionPaths = excluded.map((row) => row.path);
       for (const row of excluded) {
         excludedSources.set(row.path, row);
@@ -207,12 +275,18 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           this.embeddingBootstrapFailure !== undefined)
       ) {
         const prepared = await timed("indexReadMs", () =>
-          this.prepareKeywordSearch(normalizedQuery, candidates, keywordOptions, sourceFilterList),
+          this.prepareKeywordSearch(
+            normalizedQuery,
+            candidates,
+            keywordOptions,
+            sourceFilterList,
+            indexState,
+          ),
         );
         preparedKeyword = prepared.keyword;
         return prepared.indexState;
       }
-      return await timed("indexReadMs", () => this.readRetrievalIndexState(opts?.signal));
+      return indexState;
     };
     const runSearch = async () => {
       opts?.onDebug?.({ backend: "builtin" });
@@ -653,12 +727,48 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         return results;
       } finally {
         await releaseReadGeneration();
-        if (excludedSources.size > 0 && !database.readOnly) {
+        if ((excludedSources.size > 0 || cleanWatermarkToPersist) && !database.readOnly) {
+          const rowsToDelete = Array.from(excludedSources.values());
+          const snapshot = excludedSnapshot;
+          const cleanWatermark = cleanWatermarkToPersist;
           // Serving excludes immediately. Cleanup uses the source owner's conditional
           // deletion after releasing the read generation, independently of embeddings.
           const cleanup = this.withManagerOperation(async () => {
-            for (const row of excludedSources.values()) {
-              await this.deleteIndexedFile(row.path, "sessions", row.hash);
+            if (rowsToDelete.length > 0) {
+              let expectedRevision = snapshot?.revision;
+              let expectedSessionSourceCount = snapshot?.sessionSourceCount;
+              let exactMatch = snapshot !== undefined;
+              for (const row of rowsToDelete) {
+                const deleted = await this.deleteIndexedFile(row.path, "sessions", row.hash);
+                if (
+                  deleted &&
+                  expectedRevision !== undefined &&
+                  expectedSessionSourceCount !== undefined
+                ) {
+                  expectedRevision += 1;
+                  expectedSessionSourceCount -= 1;
+                } else {
+                  exactMatch = false;
+                }
+              }
+              if (
+                exactMatch &&
+                expectedRevision !== undefined &&
+                expectedSessionSourceCount !== undefined
+              ) {
+                const persisted = await this.persistRecallReconciliationWatermark({
+                  revision: expectedRevision,
+                  sessionSourceCount: expectedSessionSourceCount,
+                });
+                if (persisted) {
+                  clearCachedRecallExclusions(resolvedDatabasePath, this.agentId);
+                }
+              }
+            } else if (cleanWatermark) {
+              const persisted = await this.persistRecallReconciliationWatermark(cleanWatermark);
+              if (persisted) {
+                clearCachedRecallExclusions(resolvedDatabasePath, this.agentId);
+              }
             }
           })
             .catch((error: unknown) => {

@@ -43,6 +43,7 @@ import {
   runMemoryPublication,
   withPublishedMemoryExecution,
 } from "./manager-publication.js";
+import type { MemoryRecallReconciliationWatermark } from "./manager-recall-reconciliation-state.js";
 import type { MemoryDatabaseFacts } from "./manager-retrieval-read.js";
 import {
   assertMemoryShadowIdentity,
@@ -204,6 +205,8 @@ export class MemoryIndexDatabase {
     meta: null,
     serialized: null,
     revision: 0,
+    sessionSourceCount: 0,
+    recallReconciliation: null,
     hasIndexedChunks: false,
     hasSemanticChunks: false,
     invalidatedSources: [],
@@ -302,6 +305,22 @@ export class MemoryIndexDatabase {
         }
       }),
     );
+  }
+
+  async writeRecallReconciliationWatermark(
+    watermark: MemoryRecallReconciliationWatermark,
+    assertCurrent: () => void,
+  ): Promise<boolean> {
+    if (this.readOnly) {
+      return false;
+    }
+    const written = await this.settlePublication(() =>
+      this.executePublication(
+        { type: "index.writeRecallWatermark", input: watermark },
+        assertCurrent,
+      ),
+    );
+    return written ?? false;
   }
 
   get isShadow(): boolean {

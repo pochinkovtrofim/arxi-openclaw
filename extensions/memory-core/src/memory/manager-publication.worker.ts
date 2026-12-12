@@ -78,6 +78,11 @@ import {
   MEMORY_EMBEDDING_CACHE_WRITE_SCOPE,
   MEMORY_INDEX_WRITE_SCOPE,
 } from "./manager-publication-task.js";
+import {
+  advanceRecallReconciliationWatermarkIfWasClean,
+  captureRecallReconciliationCleanState,
+  writeRecallReconciliationWatermarkIfCurrent,
+} from "./manager-recall-reconciliation-state.js";
 import { readMemoryDatabaseFacts } from "./manager-retrieval-read.js";
 import { admitMemoryVectorIndex } from "./manager-search-knn.js";
 import { memoryVectorSearchSchema } from "./manager-search-schema.js";
@@ -479,6 +484,11 @@ function createPublicationBackend(
       if (command.type === "index.writeMetadata") {
         return withFacts(writeSingleStatement(() => writeMemoryIndexMetadata(db, command.input)));
       }
+      if (command.type === "index.writeRecallWatermark") {
+        return withFacts(
+          write(() => writeRecallReconciliationWatermarkIfCurrent(db, command.input)),
+        );
+      }
       if (command.type === "index.writeEmbeddingRefusal") {
         return withFacts(
           writeSingleStatement(() => writeMemoryEmbeddingRefusal(db, command.input)),
@@ -487,9 +497,11 @@ function createPublicationBackend(
       if (command.type === "source.refresh") {
         return withFacts(
           write(() => {
+            const recallBefore = captureRecallReconciliationCleanState(db);
             const changed = refreshMemorySessionSourceState(db, command.input);
             if (changed) {
               advanceMemoryIndexRevision(db);
+              advanceRecallReconciliationWatermarkIfWasClean(db, recallBefore);
             }
             return changed;
           }),
@@ -654,11 +666,13 @@ function createPublicationBackend(
       if (command.type === "source.delete") {
         return withFacts(
           write(() => {
+            const recallBefore = captureRecallReconciliationCleanState(db);
             const changed = new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(
               command.input,
             );
             if (changed) {
               advanceMemoryIndexRevision(db);
+              advanceRecallReconciliationWatermarkIfWasClean(db, recallBefore);
             }
             return changed;
           }),
@@ -666,6 +680,7 @@ function createPublicationBackend(
       }
       if (command.type === "source.replace.group") {
         const outcome = write(() => {
+          const recallBefore = captureRecallReconciliationCleanState(db);
           const kernel = new MemorySourceIndexKernel(db, command.input.state);
           const inputs = command.input.sources;
           function* sources() {
@@ -676,6 +691,7 @@ function createPublicationBackend(
           }
           kernel.replaceGroup(sources());
           advanceMemoryIndexRevision(db);
+          advanceRecallReconciliationWatermarkIfWasClean(db, recallBefore);
           return true;
         });
         return outcome.ok
@@ -696,9 +712,11 @@ function createPublicationBackend(
       }
       let facts: ReturnType<typeof readMemoryDatabaseFacts> | undefined;
       const outcome = write(() => {
+        const recallBefore = captureRecallReconciliationCleanState(db);
         assertSourceCurrent(header);
         new MemorySourceIndexKernel(db, command.input.state).replaceRows(header, rows);
         advanceMemoryIndexRevision(db);
+        advanceRecallReconciliationWatermarkIfWasClean(db, recallBefore);
         facts = readMemoryDatabaseFacts(db, command.input.state.hasVectorTable);
         return true;
       });
