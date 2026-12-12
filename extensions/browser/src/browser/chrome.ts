@@ -98,35 +98,35 @@ const MANAGED_CHROME_CDP_POLICY = withExactHostnamePolicy(
 );
 const CHROME_GRACEFUL_CLOSE_COMMAND_TIMEOUT_MS = 500;
 
-function resolveOwnedManagedChromeIdentity(params: {
+async function resolveOwnedManagedChromeIdentity(params: {
   resolved: ResolvedBrowserConfig;
   profile: ResolvedBrowserProfile;
   userDataDir: string;
   pid: number;
   headlessShellOnly?: boolean;
-}): { exe: BrowserExecutable; identity: ManagedChromeProcessIdentity } | null {
-  const shell = readOwnedManagedHeadlessShell(params);
+}): Promise<{ exe: BrowserExecutable; identity: ManagedChromeProcessIdentity } | null> {
+  const shell = await readOwnedManagedHeadlessShell(params);
   if (shell) {
     return shell;
   }
   // Discovery is mode-independent; live PID, port, command, and profile checks own identity.
   const exe = resolveBrowserExecutable(params.resolved, params.profile);
-  const identity = exe && readOwnedManagedChromeIdentity({ ...params, exe });
+  const identity = exe && (await readOwnedManagedChromeIdentity({ ...params, exe }));
   return exe && identity ? { exe, identity } : null;
 }
 
-function resolveOwnedManagedChromeListener(params: {
+async function resolveOwnedManagedChromeListener(params: {
   resolved: ResolvedBrowserConfig;
   profile: ResolvedBrowserProfile;
   userDataDir: string;
   lock: ChromeSingletonLock;
-}): ReturnType<typeof resolveOwnedManagedChromeIdentity> {
+}): Promise<Awaited<ReturnType<typeof resolveOwnedManagedChromeIdentity>>> {
   if (params.lock.status === "owner") {
     if (params.lock.hostname !== os.hostname()) {
       return null;
     }
     if (isPidAlive(params.lock.pid)) {
-      return resolveOwnedManagedChromeIdentity({ ...params, pid: params.lock.pid });
+      return await resolveOwnedManagedChromeIdentity({ ...params, pid: params.lock.pid });
     }
   } else if (params.lock.status !== "missing") {
     return null;
@@ -135,12 +135,12 @@ function resolveOwnedManagedChromeListener(params: {
   // the same live PID, start time, exact port, and profile proof as locked Chrome.
   // A dead local lock can remain from an earlier full Chromium launch.
   // Full Chrome without its lock must not gain this alternate ownership path.
-  const pids = readPortListenerPids(params.profile.cdpPort);
+  const pids = await readPortListenerPids(params.profile.cdpPort, { headlessShellOnly: true });
   const [pid] = pids;
   if (pids.length !== 1 || pid === undefined) {
     return null;
   }
-  return resolveOwnedManagedChromeIdentity({
+  return await resolveOwnedManagedChromeIdentity({
     ...params,
     pid,
     headlessShellOnly: true,
@@ -241,7 +241,7 @@ async function terminateOwnedStaleChromeProcess(
     ["SIGTERM", timeoutMs],
     ["SIGKILL", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS],
   ] as const) {
-    const current = readCurrentIdentity();
+    const current = await readCurrentIdentity();
     if (!current || !sameManagedChromeIdentity(params.identity, current)) {
       return false;
     }
@@ -287,7 +287,7 @@ async function recoverOwnedStaleManagedChromeCdpListener(params: {
   if (diagnostic.ok || diagnostic.code !== "websocket_health_command_timeout") {
     return false;
   }
-  const owner = resolveOwnedManagedChromeListener({ ...params, lock });
+  const owner = await resolveOwnedManagedChromeListener({ ...params, lock });
   if (!owner) {
     return false;
   }
@@ -589,7 +589,7 @@ async function launchOpenClawChromeLocked(
 
   const lock = await readSingletonLockTarget(userDataDir);
   const lockReason =
-    unverifiedSingletonLockReason(lock) ?? headlessShellProfileInUseReason(userDataDir);
+    unverifiedSingletonLockReason(lock) ?? (await headlessShellProfileInUseReason(userDataDir));
   if (lockReason || (lock.status === "owner" && isPidAlive(lock.pid))) {
     throw new BrowserProfileUnavailableError(
       `Cannot start browser profile "${profile.name}": ${lockReason ?? "Chromium still holds its profile lock"}. ` +
@@ -1040,10 +1040,10 @@ export async function inspectLocalChromeHeadlessMode(params: {
     );
     params.signal?.throwIfAborted();
     const pid = cdpBrowserProcessId(result);
-    if (!pid || !isPidAlive(pid) || !pidListensOnPort(pid, params.profile.cdpPort)) {
+    if (!pid || !isPidAlive(pid) || !(await pidListensOnPort(pid, params.profile.cdpPort))) {
       return undefined;
     }
-    const command = readManagedProcessCommandLine(pid);
+    const command = await readManagedProcessCommandLine(pid);
     if (
       !command ||
       !processCommandHasFlag(command, "remote-debugging-port", String(params.profile.cdpPort))
@@ -1096,7 +1096,7 @@ export async function isChromeCdpOwnedByPid(
 async function requestGracefulChromeClose(
   running: Pick<RunningChrome, "pid" | "cdpPort">,
   timeoutMs: number,
-  ownsCurrentProcess?: () => boolean,
+  ownsCurrentProcess?: () => boolean | Promise<boolean>,
 ): Promise<boolean> {
   const commandTimeoutMs = Math.max(
     1,
@@ -1120,7 +1120,7 @@ async function requestGracefulChromeClose(
         const processInfo = await send("SystemInfo.getProcessInfo");
         if (
           cdpBrowserProcessId(processInfo) !== running.pid ||
-          (ownsCurrentProcess && !ownsCurrentProcess())
+          (ownsCurrentProcess && !(await ownsCurrentProcess()))
         ) {
           return;
         }
@@ -1158,7 +1158,7 @@ async function managedChromeProfileReleaseReason(
   }
   // A changed profile port or a closing listener does not release shell data:
   // unlike full Chrome there is no singleton lock to expose its live writer.
-  const shellReason = headlessShellProfileInUseReason(userDataDir);
+  const shellReason = await headlessShellProfileInUseReason(userDataDir);
   if (shellReason) {
     return shellReason;
   }
@@ -1196,7 +1196,7 @@ async function stopOwnedOpenClawChromeLocked(
   if (lockReason) {
     return { status: "unverified", reason: lockReason };
   }
-  let owner: ReturnType<typeof resolveOwnedManagedChromeIdentity>;
+  let owner: Awaited<ReturnType<typeof resolveOwnedManagedChromeIdentity>>;
   try {
     const unsupportedPlatformExe =
       process.platform !== "linux" && process.platform !== "darwin"
@@ -1209,7 +1209,7 @@ async function stopOwnedOpenClawChromeLocked(
           "Cross-runtime headless shell cleanup is unsupported on this platform; use full Chromium for managed profiles",
       };
     }
-    owner = resolveOwnedManagedChromeListener({ resolved, profile, userDataDir, lock });
+    owner = await resolveOwnedManagedChromeListener({ resolved, profile, userDataDir, lock });
   } catch {
     return { status: "unverified", reason: "Managed browser executable could not be resolved" };
   }
@@ -1231,8 +1231,8 @@ async function stopOwnedOpenClawChromeLocked(
   const gracefulCloseRequested = await requestGracefulChromeClose(
     { pid, cdpPort: profile.cdpPort },
     timeoutMs,
-    () => {
-      const current = readOwnedManagedChromeIdentity({ pid, exe, profile, userDataDir });
+    async () => {
+      const current = await readOwnedManagedChromeIdentity({ pid, exe, profile, userDataDir });
       return current !== null && sameManagedChromeIdentity(identity, current);
     },
   );

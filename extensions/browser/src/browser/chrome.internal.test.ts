@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { stubBrowserExecutableAndPrefs } from "./chrome.internal.test-support.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
-const execFileSyncMock = vi.hoisted(() => vi.fn());
+const runExecMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@openclaw/proc-safe/identity")>();
@@ -23,7 +23,13 @@ vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const { createChromeInternalProcessMock } = await import("./chrome.internal.test-support.js");
-  return createChromeInternalProcessMock(actual, execFileSyncMock, spawnMock);
+  return createChromeInternalProcessMock(actual, spawnMock);
+});
+
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>();
+  const { createChromeInternalRunExecMock } = await import("./chrome.internal.test-support.js");
+  return createChromeInternalRunExecMock(actual, runExecMock);
 });
 
 const { registerManagedProxyBrowserCdpBypassMock } = vi.hoisted(() => ({
@@ -197,17 +203,8 @@ function mockLinuxManagedChromeOwnership(params: {
   vi.spyOn(fs, "readFileSync").mockImplementation(
     (filePath, options?: BufferEncoding | fs.ReadFileSyncOptions | null) => {
       const s = String(filePath);
-      if (s === `/proc/${params.pid}/cmdline`) {
-        return Buffer.from(`${argv.join("\0")}\0`);
-      }
       if (s === `/proc/${params.pid}/stat`) {
         return linuxProcStatLine(params.pid, "1234567");
-      }
-      if (s === "/proc/net/tcp") {
-        return ownsPort ? linuxTcpTableForPort(params.port, inode) : linuxTcpTableForPort(1, inode);
-      }
-      if (s === "/proc/net/tcp6") {
-        return "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
       }
       return readFileSync(
         filePath,
@@ -216,24 +213,39 @@ function mockLinuxManagedChromeOwnership(params: {
     },
   );
 
-  const readdirSync = fs.readdirSync.bind(fs);
-  vi.spyOn(fs, "readdirSync").mockImplementation(((dirPath, options) => {
+  const readFile = fsp.readFile.bind(fsp);
+  vi.spyOn(fsp, "readFile").mockImplementation((async (filePath: unknown, options: unknown) => {
+    const s = String(filePath);
+    if (s === `/proc/${params.pid}/cmdline`) {
+      return Buffer.from(`${argv.join("\0")}\0`);
+    }
+    if (s === "/proc/net/tcp") {
+      return ownsPort ? linuxTcpTableForPort(params.port, inode) : linuxTcpTableForPort(1, inode);
+    }
+    if (s === "/proc/net/tcp6") {
+      return "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+    }
+    return await readFile(filePath as never, options as never);
+  }) as typeof fsp.readFile);
+
+  const readdir = fsp.readdir.bind(fsp);
+  vi.spyOn(fsp, "readdir").mockImplementation((async (dirPath, options) => {
     if (String(dirPath) === "/proc") {
-      return [String(params.pid)];
+      return [String(params.pid)] as never;
     }
     if (String(dirPath) === `/proc/${params.pid}/fd`) {
       return ownsPort ? (["7"] as never) : ([] as never);
     }
-    return readdirSync(dirPath, options as never);
-  }) as typeof fs.readdirSync);
+    return await readdir(dirPath, options as never);
+  }) as typeof fsp.readdir);
 
-  const readlinkSync = fs.readlinkSync.bind(fs);
-  vi.spyOn(fs, "readlinkSync").mockImplementation(((linkPath, options) => {
+  const readlink = fsp.readlink.bind(fsp);
+  vi.spyOn(fsp, "readlink").mockImplementation((async (linkPath, options) => {
     if (String(linkPath) === `/proc/${params.pid}/fd/7`) {
       return `socket:[${inode}]`;
     }
-    return readlinkSync(linkPath, options as never);
-  }) as typeof fs.readlinkSync);
+    return await readlink(linkPath, options as never);
+  }) as typeof fsp.readlink);
 }
 
 async function withMockChromeCdpServer(params: {
@@ -263,7 +275,7 @@ describe("chrome.ts internal", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     spawnMock.mockReset();
-    execFileSyncMock.mockReset();
+    runExecMock.mockReset();
     ensurePortAvailableMock.mockReset();
     ensurePortAvailableMock.mockImplementation(async () => {});
     registerManagedProxyBrowserCdpBypassMock.mockReset();
@@ -1091,12 +1103,15 @@ describe("chrome.ts internal", () => {
                 executablePath,
               });
               userDataDir = managedDirectory(profile.name);
-              execFileSyncMock.mockImplementation((command: string, args: string[]) => {
+              runExecMock.mockImplementation(async (command: string, args: string[]) => {
                 if (command === "ps" && args.includes("command=")) {
-                  return `${executablePath} --remote-debugging-port=${port} --user-data-dir=${userDataDir}${suffix} --no-first-run\n`;
+                  return {
+                    stdout: `${executablePath} --remote-debugging-port=${port} --user-data-dir=${userDataDir}${suffix} --no-first-run\n`,
+                    stderr: "",
+                  };
                 }
                 if (command === "lsof") {
-                  return `p${managedPid}\n`;
+                  return { stdout: `p${managedPid}\n`, stderr: "" };
                 }
                 throw new Error(`unexpected command: ${command}`);
               });
@@ -1262,10 +1277,12 @@ describe("chrome.ts internal", () => {
       await fsp.writeFile(executablePath, "");
       const procDir = path.join(tmpDir, "proc");
       await fsp.mkdir(procDir);
-      const readdirSync = fs.readdirSync.bind(fs);
-      vi.spyOn(fs, "readdirSync").mockImplementation((candidate, options) =>
-        readdirSync(String(candidate) === "/proc" ? procDir : candidate, options),
-      );
+      const readdir = fsp.readdir.bind(fsp);
+      vi.spyOn(fsp, "readdir").mockImplementation(((candidate: unknown, options: unknown) =>
+        readdir(
+          String(candidate) === "/proc" ? procDir : (candidate as never),
+          options as never,
+        )) as typeof fsp.readdir);
       const { error, proc, stderrHint } = await captureFailedLaunchStderr({
         port: 55558,
         executablePath,

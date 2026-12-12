@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -11,7 +12,7 @@ const fixture = vi.hoisted(() => ({
   root: "",
   alive: true,
   startTime: 123,
-  execFileSync: vi.fn(),
+  runExec: vi.fn(),
   spawn: vi.fn(),
   portProbe: vi.fn(),
   diagnose: vi.fn(),
@@ -25,13 +26,13 @@ vi.mock("openclaw/plugin-sdk/text-utility-runtime", async (importOriginal) => ({
 }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
-  execFileSync: fixture.execFileSync,
   spawn: fixture.spawn,
 }));
 vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>()),
   isPidAlive: (pid: number) => pid === 4321 && fixture.alive,
   getFileLockProcessStartTime: () => fixture.startTime,
+  runExec: fixture.runExec,
 }));
 
 vi.mock("./paths.js", async (importOriginal) => ({
@@ -75,7 +76,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  fixture.execFileSync.mockReset();
+  fixture.runExec.mockReset();
   fixture.spawn.mockReset();
   fixture.portProbe.mockReset();
   fixture.diagnose.mockReset();
@@ -140,14 +141,14 @@ function setupOwnedBrowser(
     `--user-data-dir=${userDataDir}${ownsProfile ? "" : "-other"}`,
     "--headless=new",
   ];
-  fixture.execFileSync.mockImplementation((command: string, args: string[]) => {
+  fixture.runExec.mockImplementation(async (command: string, args: string[]) => {
     if (command === "ps") {
       if (args.includes("pid=,command=")) {
-        return fixture.alive ? `4321 ${argv.join(" ")}\n` : "";
+        return { stdout: fixture.alive ? `4321 ${argv.join(" ")}\n` : "", stderr: "" };
       }
-      return argv.join(" ");
+      return { stdout: argv.join(" "), stderr: "" };
     }
-    return command === "lsof" && fixture.alive ? "p4321\n" : "";
+    return { stdout: command === "lsof" && fixture.alive ? "p4321\n" : "", stderr: "" };
   });
   if (platform === "linux") {
     const procRoot = path.join(fixture.root, "proc");
@@ -164,17 +165,21 @@ function setupOwnedBrowser(
       /^\/proc(?:\/|$)/.test(String(candidate))
         ? String(candidate).replace(/^\/proc/, procRoot)
         : undefined;
-    const readdirSync = fs.readdirSync.bind(fs);
-    vi.spyOn(fs, "readdirSync").mockImplementation((candidate, options) =>
-      readdirSync(procPath(candidate) ?? candidate, options),
-    );
-    const readFileSync = fs.readFileSync.bind(fs);
-    vi.spyOn(fs, "readFileSync").mockImplementation((candidate, options) =>
-      readFileSync(procPath(candidate) ?? candidate, options),
-    );
-    const readlinkSync = fs.readlinkSync.bind(fs);
-    vi.spyOn(fs, "readlinkSync").mockImplementation((candidate, options) =>
-      readlinkSync(procPath(candidate) ?? candidate, options),
+    const readdir = fsp.readdir.bind(fsp);
+    vi.spyOn(fsp, "readdir").mockImplementation(((candidate: unknown, options: unknown) =>
+      readdir(
+        procPath(candidate) ?? (candidate as never),
+        options as never,
+      )) as typeof fsp.readdir);
+    const readFile = fsp.readFile.bind(fsp);
+    vi.spyOn(fsp, "readFile").mockImplementation(((candidate: unknown, options: unknown) =>
+      readFile(
+        procPath(candidate) ?? (candidate as never),
+        options as never,
+      )) as typeof fsp.readFile);
+    const readlink = fsp.readlink.bind(fsp);
+    vi.spyOn(fsp, "readlink").mockImplementation((candidate, options) =>
+      readlink(procPath(candidate) ?? candidate, options as never),
     );
   }
   fixture.portProbe.mockImplementation(async () => {
@@ -299,11 +304,11 @@ it.each(["unavailable", "ambiguous"])(
   "does not signal a shell when listener discovery is %s",
   async (discovery) => {
     const { resolved, profile, kill } = setupOwnedBrowser("cache", true);
-    fixture.execFileSync.mockImplementation(() => {
+    fixture.runExec.mockImplementation(async () => {
       if (discovery === "unavailable") {
         throw new Error("lsof unavailable");
       }
-      return "p4321\np9876\n";
+      return { stdout: "p4321\np9876\n", stderr: "" };
     });
     await expect(stopOwnedOpenClawChrome(resolved, profile)).resolves.toMatchObject({
       status: "unverified",
@@ -388,11 +393,11 @@ it("reports not running only after proving the lockless CDP port is free", async
 it("preserves data when shell process discovery fails despite a free CDP port", async () => {
   const { resolved, profile, kill } = setupOwnedBrowser("cache", true);
   fixture.portProbe.mockResolvedValue(undefined);
-  fixture.execFileSync.mockImplementation((command) => {
+  fixture.runExec.mockImplementation(async (command) => {
     if (command === "ps") {
       throw new Error("ps unavailable");
     }
-    return "";
+    return { stdout: "", stderr: "" };
   });
   await expectStop({ resolved, profile, kill });
 });
