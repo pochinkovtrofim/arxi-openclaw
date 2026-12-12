@@ -96,6 +96,16 @@ export function publishUserChannelPolicyInDatabase(
   policy: UserChannelAuthorizationPolicy,
   configuredOwnersHash?: string,
 ) {
+  const existingRow = readConfigMachineStateRowInDatabase(db, POLICY_KEY);
+  if (existingRow !== undefined) {
+    const existing = splitPolicy(JSON.parse(existingRow.value_json));
+    const configuredMatches = configuredOwnersHash
+      ? existing.configured?.fingerprint === configuredOwnersHash
+      : existing.configured === undefined;
+    if (isDeepStrictEqual(existing.policy, policy) && configuredMatches) {
+      return { profiles: [], channels: [] };
+    }
+  }
   let profiles: string[] = [];
   const channels: string[] = [];
   updateConfigMachineStateInDatabase(

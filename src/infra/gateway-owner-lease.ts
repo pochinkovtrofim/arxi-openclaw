@@ -12,7 +12,10 @@ import {
   readAgentDatabaseLeaseProvenance,
 } from "../state/openclaw-agent-db-lease-provenance.js";
 import { releaseReplayedSelfAgentDatabaseLeasesInDatabase } from "../state/openclaw-agent-db-lease.js";
-import { closeOpenClawStateDatabaseByPath } from "../state/openclaw-state-db-cache.js";
+import {
+  closeOpenClawStateDatabaseByPath,
+  hasOpenOpenClawStateDatabase,
+} from "../state/openclaw-state-db-cache.js";
 import type { OpenClawStateSchemaReadAdmission } from "../state/openclaw-state-db-contract.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import {
@@ -50,6 +53,7 @@ import {
   readGatewayLockProcessNamespace,
 } from "./gateway-lock-payload.js";
 import { gatewayOwnerKey, readGatewayOwnerLeaseFromDatabase } from "./gateway-owner-lease.read.js";
+import { inspectGatewayOwnerLease } from "./gateway-owner-lease.worker.js";
 import type {
   GatewayOwnerLeaseIdentity,
   GatewayOwnerSupervisor,
@@ -173,6 +177,40 @@ export async function assertGatewayOwnerLeaseStopped(
     return;
   }
   const context = captureOpenClawStateReadWorkerContext({ env, path: pathname });
+  const callerSignal = getAsyncWorkSignal();
+  if (
+    !schemaMaintenance &&
+    !isStatePostgres() &&
+    !isArtifactPreservingStateRead() &&
+    !context.maintenanceScope &&
+    !hasOpenOpenClawStateDatabase(pathname)
+  ) {
+    const assertCurrent = () => {
+      callerSignal?.throwIfAborted();
+      context.admission.assertCurrent();
+      owner.assertDatabaseAccess(pathname);
+    };
+    assertCurrent();
+    const lease = inspectGatewayOwnerLease(
+      {
+        databasePath: pathname,
+        location: pathname,
+      },
+      assertCurrent,
+      false,
+    );
+    assertCurrent();
+    resolveStoppedGatewayOwnerLease(
+      lease
+        ? {
+            ...lease,
+            state: readStateLeaseProcessOwnerStatus(lease, lease.heartbeatAt),
+          }
+        : undefined,
+      admission,
+    );
+    return;
+  }
   const source = captureOpenClawStateReadSource();
   const transport = source.createTransport(
     { type: "gatewayOwnerLease.read", schemaMaintenance },
@@ -181,7 +219,6 @@ export async function assertGatewayOwnerLeaseStopped(
     true,
   );
   const controller = new AbortController();
-  const callerSignal = getAsyncWorkSignal();
   const signal = callerSignal
     ? AbortSignal.any([callerSignal, controller.signal])
     : controller.signal;

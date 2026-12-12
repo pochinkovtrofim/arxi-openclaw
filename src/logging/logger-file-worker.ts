@@ -3,21 +3,57 @@ import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { FileLogIORequest, FileLogIOResults } from "./logger-file-io.js";
 
-export async function runFileLogIOInWorker<Request extends FileLogIORequest>(
-  request: Request,
-  flush: () => Promise<void>,
-): Promise<FileLogIOResults[Request["type"]]> {
-  const state = resolveGlobalSingleton<{
-    pool?: WorkerTaskPool<FileLogIORequest, FileLogIOResults[keyof FileLogIOResults]>;
-  }>(
+type FileLogWorkerState = {
+  pool?: WorkerTaskPool<FileLogIORequest, FileLogIOResults[keyof FileLogIOResults]>;
+  flush?: () => Promise<void>;
+  retainForRestartCount: number;
+  pendingClose: boolean;
+};
+
+function resolveFileLogWorkerState(): FileLogWorkerState {
+  return resolveGlobalSingleton<FileLogWorkerState>(
     Symbol.for("openclaw.fileLogWorker"),
-    () => ({}),
+    () => ({ retainForRestartCount: 0, pendingClose: false }),
     async (owned) => {
-      await flush();
+      await owned.flush?.();
+      if (owned.retainForRestartCount > 0) {
+        owned.pendingClose = true;
+        return;
+      }
+      owned.pendingClose = false;
       await owned.pool?.close();
       owned.pool = undefined;
     },
   );
+}
+
+/** Keep the file-log worker pool warm across in-process restarts while still flushing on reset. */
+export function retainFileLogWorkerForRestart(): () => Promise<void> {
+  const state = resolveFileLogWorkerState();
+  state.retainForRestartCount += 1;
+  let released = false;
+  return async () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    state.retainForRestartCount = Math.max(0, state.retainForRestartCount - 1);
+    if (state.retainForRestartCount === 0 && state.pendingClose) {
+      state.pendingClose = false;
+      await state.flush?.();
+      await state.pool?.close();
+      state.pool = undefined;
+    }
+  };
+}
+
+export async function runFileLogIOInWorker<Request extends FileLogIORequest>(
+  request: Request,
+  flush: () => Promise<void>,
+): Promise<FileLogIOResults[Request["type"]]> {
+  const state = resolveFileLogWorkerState();
+  state.flush = flush;
+  state.pendingClose = false;
   const pool = (state.pool ??= new WorkerTaskPool<
     FileLogIORequest,
     FileLogIOResults[keyof FileLogIOResults]
