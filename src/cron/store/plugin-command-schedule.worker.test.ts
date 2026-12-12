@@ -90,7 +90,7 @@ async function createCommand(
   if (!("outcome" in result)) {
     throw new Error("Expected command creation");
   }
-  return result.outcome.store.jobs;
+  return result.outcome.upsertedJobs;
 }
 const previous = "1:previous-boot";
 const restartedHost = {
@@ -485,7 +485,10 @@ it("keeps an identical declaration and consumed counter unchanged; refuses rewri
     input: { ...input, id: "ignored-retry-id" },
     options,
   });
-  expect(duplicate).toMatchObject({ outcome: { changed: false, store: before } });
+  expect(duplicate).toMatchObject({
+    outcome: { changed: false, upsertedJobs: [], removedJobIds: [] },
+  });
+  expect(await queue.read()).toEqual(before);
   const rewrites: CronJobMutation[] = [
     { kind: "add", input: { ...input, name: "Different" }, options },
     { kind: "add", input: { ...input, schedule: { kind: "every", everyMs: 1_000 } }, options },
@@ -730,7 +733,7 @@ it("returns durable receipt handles across queued edits and records disabled req
   expect(await queue.readReceipt(claimed.runReceipt)).toEqual(claimed.runReceipt);
   const payload = { kind: "command" as const, argv: ["echo", "new payload"] };
   const edited = await queue.update(original.id, { payload, agentId: "edited-agent" });
-  expect(edited).toMatchObject({ outcome: { store: { jobs: [{ state: { queuedAtMs: now } }] } } });
+  expect(edited).toMatchObject({ outcome: { upsertedJobs: [{ state: { queuedAtMs: now } }] } });
   const activated = (await queue.drain()).launches[0]!;
   expect(activated.job.payload).toEqual(payload);
   expect(activated.runReceipt).toEqual({
@@ -751,8 +754,10 @@ it("returns durable receipt handles across queued edits and records disabled req
   });
   await cancelled.request([manual]);
   const disabled = await cancelled.update(cancelJob.id, { enabled: false });
-  expect(disabled).toMatchObject({ outcome: { store: await cancelled.read() } });
-  const disabledJob = "outcome" in disabled ? disabled.outcome.store.jobs[0] : undefined;
+  expect(disabled).toMatchObject({
+    outcome: { upsertedJobs: (await cancelled.read()).jobs, removedJobIds: [] },
+  });
+  const disabledJob = "outcome" in disabled ? disabled.outcome.upsertedJobs[0] : undefined;
   expect(disabledJob?.enabled).toBe(false);
   expect(disabledJob?.state.queuedAtMs).toBeUndefined();
   const drained = await cancelled.drain([manual]);

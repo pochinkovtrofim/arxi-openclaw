@@ -544,7 +544,7 @@ describe("cron service operations", () => {
     expect(events.map((event) => event.action)).toEqual(["removed"]);
   });
 
-  it("emits repaired sibling schedules during add before the target lifecycle event", async () => {
+  it("leaves unrelated sibling schedules untouched during row-scoped add", async () => {
     const now = Date.parse("2026-06-09T00:00:00.000Z");
     const sibling = createFutureEveryJob(now, "repair-during-add");
     await writeCronStoreSnapshot({ storePath, jobs: [sibling] });
@@ -566,7 +566,6 @@ describe("cron service operations", () => {
     });
 
     expect(events.map(({ jobId, action }) => ({ jobId, action }))).toEqual([
-      { jobId: sibling.id, action: "scheduled" },
       { jobId: added.id, action: "added" },
     ]);
   });

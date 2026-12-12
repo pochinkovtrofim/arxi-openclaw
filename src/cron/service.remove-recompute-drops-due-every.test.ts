@@ -26,7 +26,7 @@ function createJob(id: string, schedule: CronJob["schedule"], nextRunAtMs?: numb
 }
 
 describe("remove() must not drop a due every-job's pending run", () => {
-  it("preserves a due sibling while backfilling another enabled sibling on cold-store remove", async () => {
+  it("preserves a due sibling without mutating unrelated siblings on cold-store remove", async () => {
     const store = await makeStorePath();
     await writeCronStoreSnapshot({
       storePath: store.storePath,
@@ -52,7 +52,8 @@ describe("remove() must not drop a due every-job's pending run", () => {
 
     expect(byId.has("to-remove")).toBe(false);
     expect(byId.get("due-every")?.state.nextRunAtMs).toBe(base - 5_000);
-    expect(byId.get("missing-next")?.state.nextRunAtMs).toBeGreaterThan(base);
+    // Row-scoped remove does not load or run full-store maintenance on untouched siblings.
+    expect(byId.get("missing-next")?.state.nextRunAtMs).toBeUndefined();
 
     cron.stop();
   });
