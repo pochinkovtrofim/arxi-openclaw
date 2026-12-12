@@ -16,7 +16,7 @@ import {
 import { inspectWorkspaceFile } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import type { SessionEntryOrigin } from "./session-ingestion.js";
-import { readStore, writeStore } from "./short-term-promotion-store.js";
+import { readStore, writeRecallStoreDelta } from "./short-term-promotion-store.js";
 import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 import {
   buildDailyClaimEntryKey,
@@ -200,6 +200,7 @@ export async function recordShortTermRecalls(params: {
       return;
     }
     let nonDailyKeysByClaim: Map<string, string> | undefined;
+    const mutatedKeys = new Set<string>();
     const origins: MemoryEntryOrigin[] = [];
     for (const result of admitted) {
       const { path: normalizedPath, startLine, endLine, score } = recallEventResult(result);
@@ -332,6 +333,7 @@ export async function recordShortTermRecalls(params: {
         ...(projectKey ? { projectKey } : {}),
         ...(existing?.promotedAt ? { promotedAt: existing.promotedAt } : {}),
       };
+      mutatedKeys.add(key);
       if (result.sessionOrigin) {
         origins.push({
           entryKey: key,
@@ -352,7 +354,7 @@ export async function recordShortTermRecalls(params: {
       });
     }
     store.updatedAt = nowIso;
-    await writeStore(workspaceDir, store);
+    await writeRecallStoreDelta(workspaceDir, store, mutatedKeys);
     if (signalType === "grounded") {
       return;
     }
