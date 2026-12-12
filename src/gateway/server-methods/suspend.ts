@@ -1,5 +1,9 @@
 // Gateway RPC handlers for cooperative, host-neutral process suspension.
 import {
+  clampTimerTimeoutMs,
+  parseStrictPositiveInteger,
+} from "@openclaw/normalization-core/number-coercion";
+import {
   ErrorCodes,
   errorShape,
   validateGatewaySuspendPrepareParams,
@@ -100,11 +104,33 @@ function respondSuspendStatus(
 }
 
 const SUSPEND_AGENT_DATABASE_CLOSE_TIMEOUT_MS = 5_000;
+const MAX_POST_RESUME_WORK_START_DELAY_MS = 60_000;
+
+/** A host that resumes a paused Gateway for an Owner turn can hold background cron behind it. */
+export function resolvePostResumeWorkStartDelayMs(env: NodeJS.ProcessEnv = process.env): number {
+  const delayMs = clampTimerTimeoutMs(
+    parseStrictPositiveInteger(env.OPENCLAW_GATEWAY_POST_RESUME_WORK_DELAY_MS?.trim()),
+  );
+  return delayMs === undefined ? 0 : Math.min(delayMs, MAX_POST_RESUME_WORK_START_DELAY_MS);
+}
 
 // Memory indexes closed for a ready suspension reopen when this process resumes.
 let pendingMemoryResume:
   | Promise<((params: { cfg: OpenClawConfig }) => void) | undefined>
   | undefined;
+
+// Idle agent DB worker executions closed for a ready suspension warm again on resume.
+let pendingAgentDatabaseWarm: Promise<(() => Promise<void>) | undefined> | undefined;
+
+// Deferred background work (cron + memory) after a ready suspension resumes.
+let pendingPostResumeTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearPendingPostResumeTimer(): void {
+  if (pendingPostResumeTimer !== undefined) {
+    clearTimeout(pendingPostResumeTimer);
+    pendingPostResumeTimer = undefined;
+  }
+}
 
 function resumeMemoryAfterSuspension(context: GatewayRequestContext): void {
   const pending = pendingMemoryResume;
@@ -116,15 +142,25 @@ function resumeMemoryAfterSuspension(context: GatewayRequestContext): void {
     });
 }
 
+function warmAgentDatabasesAfterSuspension(context: GatewayRequestContext): void {
+  const pending = pendingAgentDatabaseWarm;
+  pendingAgentDatabaseWarm = undefined;
+  void pending
+    ?.then((warm) => warm?.())
+    .catch((error: unknown) => {
+      context.logGateway.warn(`agent database warm after suspension failed: ${String(error)}`);
+    });
+}
+
 // A ready suspension may freeze this process while its host replaces the
 // services behind pooled sockets: Ro's host restarts the egress behind every
 // guest connection on each wake. A socket pooled before then may be dead after,
 // and the first scheduled run would spend its one MCP connect on it.
 let connectionsMayBeStale = false;
 
-function renewConnectionsAfterSuspension(context: GatewayRequestContext): void {
+function renewConnectionsAfterSuspension(context: GatewayRequestContext): boolean {
   if (!connectionsMayBeStale) {
-    return;
+    return false;
   }
   connectionsMayBeStale = false;
   try {
@@ -136,6 +172,26 @@ function renewConnectionsAfterSuspension(context: GatewayRequestContext): void {
       `pooled HTTP connection renewal after suspension failed: ${String(error)}`,
     );
   }
+  return true;
+}
+
+function resumeBackgroundAfterSuspension(context: GatewayRequestContext, wasReady: boolean): void {
+  clearPendingPostResumeTimer();
+  const finish = () => {
+    pendingPostResumeTimer = undefined;
+    context.cron.resumeScheduling();
+    context.cron.releaseStartHold?.();
+    resumeMemoryAfterSuspension(context);
+  };
+  const delayMs = wasReady ? resolvePostResumeWorkStartDelayMs() : 0;
+  if (delayMs <= 0) {
+    context.cron.resumeScheduling();
+    resumeMemoryAfterSuspension(context);
+    return;
+  }
+  suspendLog.info(`deferring post-resume background scheduling delayMs=${delayMs}`);
+  pendingPostResumeTimer = setTimeout(finish, delayMs);
+  pendingPostResumeTimer.unref?.();
 }
 
 /**
@@ -152,7 +208,12 @@ async function closeIdleAgentDatabasesForSuspend(context: GatewayRequestContext)
     for (const error of (await memory).errors) {
       context.logGateway.warn(`memory close before suspension failed: ${String(error)}`);
     }
-    const executions = await closeIdleOpenClawAgentDatabaseExecutions();
+    const executionsPromise = closeIdleOpenClawAgentDatabaseExecutions();
+    pendingAgentDatabaseWarm ??= executionsPromise.then(
+      ({ warm }) => warm,
+      () => undefined,
+    );
+    const executions = await executionsPromise;
     const handles = closeIdleOpenClawAgentDatabases();
     // Busy or borrowed owners keep their leases; the next process sees them as dirty.
     context.logGateway.info(
@@ -226,12 +287,15 @@ export const suspendHandlers: GatewayRequestHandlers = {
       caller: `gateway.suspend.prepare ${callerDescription(client)}`,
       terminalPolicy: params.terminalPolicy ?? "preserve",
       ...(params.drain === true ? { drain: true } : {}),
-      pauseScheduling: () => context.cron.pauseScheduling(),
+      pauseScheduling: () => {
+        clearPendingPostResumeTimer();
+        context.cron.pauseScheduling();
+      },
       resumeScheduling: () => {
-        // Before scheduling resumes, so due runs connect afresh.
-        renewConnectionsAfterSuspension(context);
-        context.cron.resumeScheduling();
-        resumeMemoryAfterSuspension(context);
+        // Before scheduling resumes, so due runs connect afresh and agent DBs warm in parallel.
+        const wasReady = renewConnectionsAfterSuspension(context);
+        warmAgentDatabasesAfterSuspension(context);
+        resumeBackgroundAfterSuspension(context, wasReady);
       },
       inspect: createGatewayServerActiveWorkInspectors(context),
       inspectWakeRequirement: () =>
@@ -303,7 +367,9 @@ export const suspendHandlers: GatewayRequestHandlers = {
     suspendLog.info(
       `gateway.suspend.resume leaseId=${JSON.stringify(suspensionId)} caller=${callerDescription(client)} resumed=${result.resumed}`,
     );
-    context.cron.releaseStartHold?.();
+    if (pendingPostResumeTimer === undefined) {
+      context.cron.releaseStartHold?.();
+    }
     respond(true, result);
   },
 };

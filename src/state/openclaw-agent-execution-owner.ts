@@ -413,6 +413,7 @@ export function createAgentDatabaseExecution(
   const owner: AgentDatabaseFileExecutionOwner = {
     kind: "file",
     agentId,
+    warmOptions: options,
     get sharedDatabaseKey() {
       return context.admission.identity.key;
     },

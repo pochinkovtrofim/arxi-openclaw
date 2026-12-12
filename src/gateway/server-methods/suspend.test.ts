@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { suspendHandlers } from "./suspend.js";
+import { resolvePostResumeWorkStartDelayMs, suspendHandlers } from "./suspend.js";
 
 const coordinator = vi.hoisted(() => ({
   prepare: vi.fn(),
@@ -333,5 +333,123 @@ describe("gateway suspend handlers", () => {
     coordinator.prepare.mock.calls.at(-1)?.[0].resumeScheduling();
     expect(connections.retireProvider).toHaveBeenCalledOnce();
     coordinator.status.mockReset();
+  });
+
+  it("warms closed idle agent database executions asynchronously when the process resumes", async () => {
+    coordinator.prepare.mockReturnValueOnce({ status: "busy", reason: "active-work" });
+    await invoke("gateway.suspend.prepare", { requestId: "request-warm-init" });
+    const initOptions = coordinator.prepare.mock.calls[0]?.[0];
+    initOptions.resumeScheduling();
+    await Promise.resolve();
+
+    const warm = vi.fn().mockResolvedValue(undefined);
+    coordinator.status.mockReturnValue({ status: "ready", suspensionId: "s-warm", expiresAtMs: 1 });
+    agentDatabases.suspendMemory.mockResolvedValue({ resume: vi.fn(), errors: [] });
+    agentDatabases.closeIdleExecutions.mockResolvedValue({ closed: 1, busy: 0, warm });
+    agentDatabases.closeIdle.mockReturnValue({ closed: 0, borrowed: 0, transaction: 0, failed: 0 });
+    await invoke("gateway.suspend.status", { suspensionId: "s-warm" });
+    expect(warm).not.toHaveBeenCalled();
+
+    initOptions.resumeScheduling();
+    await vi.waitFor(() => expect(warm).toHaveBeenCalledOnce());
+    initOptions.resumeScheduling();
+    await Promise.resolve();
+    expect(warm).toHaveBeenCalledOnce();
+    coordinator.status.mockReset();
+  });
+
+  it("defers cron, start hold, and memory resume after a ready suspension when post-resume delay is set", async () => {
+    expect(resolvePostResumeWorkStartDelayMs({})).toBe(0);
+    expect(
+      resolvePostResumeWorkStartDelayMs({ OPENCLAW_GATEWAY_POST_RESUME_WORK_DELAY_MS: "8000" }),
+    ).toBe(8_000);
+    expect(
+      resolvePostResumeWorkStartDelayMs({ OPENCLAW_GATEWAY_POST_RESUME_WORK_DELAY_MS: "600000" }),
+    ).toBe(60_000);
+
+    vi.stubEnv("OPENCLAW_GATEWAY_POST_RESUME_WORK_DELAY_MS", "8000");
+    vi.useFakeTimers();
+    try {
+      const warm = vi.fn().mockResolvedValue(undefined);
+      const resumeMemory = vi.fn();
+      coordinator.status.mockReturnValue({
+        status: "ready",
+        suspensionId: "s-defer",
+        expiresAtMs: 1,
+      });
+      agentDatabases.suspendMemory.mockResolvedValue({ resume: resumeMemory, errors: [] });
+      agentDatabases.closeIdleExecutions.mockResolvedValue({ closed: 1, busy: 0, warm });
+      agentDatabases.closeIdle.mockReturnValue({
+        closed: 0,
+        borrowed: 0,
+        transaction: 0,
+        failed: 0,
+      });
+      await invoke("gateway.suspend.status", { suspensionId: "s-defer" });
+
+      const cron = {
+        pauseScheduling: vi.fn(),
+        resumeScheduling: vi.fn(),
+        releaseStartHold: vi.fn(),
+      };
+      coordinator.prepare.mockReturnValueOnce({ status: "busy", reason: "active-work" });
+      const prepare = expectDefined(suspendHandlers["gateway.suspend.prepare"], "prepare handler");
+      await prepare({
+        params: { requestId: "request-defer" },
+        respond: vi.fn(),
+        context: {
+          cron,
+          logGateway: { warn: vi.fn(), info: vi.fn() },
+          getRuntimeConfig: () => runtimeConfig,
+        },
+      } as unknown as Parameters<typeof prepare>[0]);
+      const hooks = coordinator.prepare.mock.calls.at(-1)?.[0];
+
+      hooks.resumeScheduling();
+      // Connection renewal and DB warm run immediately; cron and memory wait.
+      expect(connections.retireProvider).toHaveBeenCalledOnce();
+      expect(cron.resumeScheduling).not.toHaveBeenCalled();
+      expect(cron.releaseStartHold).not.toHaveBeenCalled();
+      expect(resumeMemory).not.toHaveBeenCalled();
+
+      coordinator.resume.mockReturnValueOnce({ ok: true, status: "running", resumed: true });
+      const resumeHandler = expectDefined(
+        suspendHandlers["gateway.suspend.resume"],
+        "resume handler",
+      );
+      await resumeHandler({
+        params: { suspensionId: "s-defer" },
+        respond: vi.fn(),
+        context: {
+          cron,
+          logGateway: { warn: vi.fn(), info: vi.fn() },
+          getRuntimeConfig: () => runtimeConfig,
+        },
+      } as unknown as Parameters<typeof resumeHandler>[0]);
+      expect(cron.releaseStartHold).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(7_999);
+      expect(cron.resumeScheduling).not.toHaveBeenCalled();
+      expect(cron.releaseStartHold).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cron.resumeScheduling).toHaveBeenCalledOnce();
+      expect(cron.releaseStartHold).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(resumeMemory).toHaveBeenCalledWith({ cfg: runtimeConfig }));
+      await vi.waitFor(() => expect(warm).toHaveBeenCalledOnce());
+
+      // A new pauseScheduling cancels a pending deferred resume before it fires.
+      cron.resumeScheduling.mockClear();
+      cron.releaseStartHold.mockClear();
+      await invoke("gateway.suspend.status", { suspensionId: "s-defer" });
+      hooks.resumeScheduling();
+      hooks.pauseScheduling();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(cron.resumeScheduling).not.toHaveBeenCalled();
+      expect(cron.releaseStartHold).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      coordinator.status.mockReset();
+    }
   });
 });

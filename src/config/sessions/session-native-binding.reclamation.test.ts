@@ -44,7 +44,7 @@ const expectOffThread = (operation: () => Promise<void>, bindings = false) =>
 it.each([false, true])(
   "settles canonical replacement and native binding cleanup off thread (rollback: %s)",
   (rollback) =>
-    withNativeBindingFixture("agentsapi", async (fixture) => {
+    withNativeBindingFixture("codex", async (fixture) => {
       const before = fixture.readEntry();
       assert(before);
       const binding = fixture.readBinding();
@@ -93,7 +93,7 @@ it.each([false, true])(
 it.each([false, true])(
   "settles typed reset and native reclamation without replacing a successor (%s)",
   (successor) =>
-    withNativeBindingFixture("agentsapi", async (fixture) => {
+    withNativeBindingFixture("codex", async (fixture) => {
       const reset = {
         ...fixture.scope,
         sessionKey: "agent:main:reset-companion",
@@ -180,7 +180,7 @@ it.each([false, true])(
 );
 
 it("reclaims lifecycle artifacts with the native veto off the caller thread", () =>
-  withNativeBindingFixture("agentsapi", async (fixture) => {
+  withNativeBindingFixture("codex", async (fixture) => {
     const published = vi.fn();
     const stop = onSessionIdentityMutation((change) => {
       if (change.previous.sessionKeys.includes(fixture.scope.sessionKey)) {
@@ -204,7 +204,7 @@ it("reclaims lifecycle artifacts with the native veto off the caller thread", ()
 it.each([false, true])(
   "settles maintenance participants only for rows actually reclaimed (changed: %s)",
   (changed) =>
-    withNativeBindingFixture("agentsapi", async (fixture) => {
+    withNativeBindingFixture("codex", async (fixture) => {
       const before = fixture.readEntry();
       assert(before);
       const binding = fixture.readBinding();
@@ -224,9 +224,16 @@ it.each([false, true])(
 it.each([false, true])(
   "retains rollback authority until acknowledged worker deletion (binding: %s)",
   (withBinding) =>
-    withNativeBindingFixture("agentsapi", async (fixture) => {
+    withNativeBindingFixture("codex", async (fixture) => {
       if (!withBinding) {
         fixture.registry.agentHarnesses.length = 0;
+      } else {
+        fixture.bindingStore.register(fixture.bindingKey, {
+          version: 1,
+          state: "cleared",
+          sessionId: fixture.scope.sessionId,
+          retired: true,
+        });
       }
       const entry = fixture.readEntry();
       assert(entry);

@@ -4,6 +4,7 @@ import {
   readDatabasePathIdentitySync,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
+import { getGatewayShutdownCleanupSignal } from "../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { assertAgentSessionWriteAdmission } from "../sessions/session-agent-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -131,19 +132,59 @@ export async function prepareOpenClawAgentDatabaseIdentity(
   }
 }
 
+/** Reopen a previously closed agent execution so the next turn finds a warm worker. */
+async function warmOpenClawAgentDatabaseExecution(
+  options: OpenClawAgentDatabaseOptions,
+): Promise<void> {
+  const shutdown = getGatewayShutdownCleanupSignal();
+  if (shutdown.aborted || !supportsOpenClawAgentDatabaseExecution(options)) {
+    return;
+  }
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+  try {
+    if (shutdown.aborted) {
+      return;
+    }
+    const source = createSessionWorkerExecutionSource(
+      () => shutdown.throwIfAborted(),
+      `Agent ${options.agentId} database warm reopen canceled`,
+    );
+    await execution.runExisting(source, async () => undefined);
+  } finally {
+    await execution.release();
+  }
+}
+
 /** Retire idle native generations now; borrowed owners keep their Workers. */
 export async function closeIdleOpenClawAgentDatabaseExecutions(): Promise<{
   closed: number;
   busy: number;
+  warm: () => Promise<void>;
 }> {
   const idle = [...executionState.idle];
+  const warmTargets = idle
+    .map((owner) => owner.warmOptions)
+    .filter((entry): entry is OpenClawAgentDatabaseOptions => entry !== undefined);
   const owners = new Set([...executions.values()].filter((owner) => owner.kind === "file"));
   const results = await Promise.allSettled(idle.map((owner) => owner.closeIdle()));
   const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
   if (errors.length > 0) {
     throw new AggregateError(errors, "Idle agent database execution close failed");
   }
-  return { closed: idle.length, busy: owners.size - idle.length };
+  let warmed = false;
+  return {
+    closed: idle.length,
+    busy: owners.size - idle.length,
+    warm: async () => {
+      if (warmed || warmTargets.length === 0) {
+        return;
+      }
+      warmed = true;
+      await Promise.allSettled(
+        warmTargets.map((target) => warmOpenClawAgentDatabaseExecution(target)),
+      );
+    },
+  };
 }
 
 /** Finish native initialization before publishing a newly available agent to readers. */

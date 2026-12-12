@@ -173,7 +173,7 @@ it.each(["absent", "expired lease"] as const)(
   "rechecks the %s predicate inside the executing worker before deleting the binding",
   (condition) =>
     withNativeBindingFixture(
-      "agentsapi",
+      "codex",
       async ({ bindingStore, bindingKey, readEntry, readBinding, remove }) => {
         const before = readEntry();
         const binding = readBinding();
@@ -214,11 +214,13 @@ it.each([
   { acp: false, rollback: true },
 ])("settles acknowledged deletion (ACP: $acp, rollback: $rollback)", ({ acp, rollback }) =>
   withNativeBindingFixture(
-    "agentsapi",
+    "codex",
     async ({ scope, bindingStore, bindingKey, harness, readEntry, readBinding, remove }) => {
       const legacy = {
-        sessionId: "synthetic-agentsapi-session",
-        authFingerprint: "3c26b68488ce497a69d2c9fce9ee19c461fa67a3d959b0dc3bafe5718c56119d",
+        version: 1,
+        state: "active",
+        sessionId: scope.sessionId,
+        binding: { threadId: "synthetic-codex-thread", cwd: "/synthetic/workspace" },
       };
       const finalized = vi.fn();
       const rolledBack = vi.fn();
@@ -230,10 +232,10 @@ it.each([
       } else {
         bindingStore.register(bindingKey, legacy);
         const store = createPluginStateKeyedStoreV2(
-          "agentsapi",
+          "codex",
           {
-            namespace: "agentsapi-sessions",
-            maxEntries: 100_000,
+            namespace: "app-server-thread-bindings",
+            maxEntries: 50_000,
             overflowPolicy: "reject-new",
             env: scope.env,
           },

@@ -63,7 +63,7 @@ export type NativeBindingClientTestApi = {
 };
 
 export async function withNativeBindingFixture<T>(
-  kind: "codex" | "agentsapi",
+  kind: "codex",
   run: (fixture: Awaited<ReturnType<typeof createNativeBindingFixture>>) => Promise<T>,
   mode: "worker" | "legacy" = "worker",
 ): Promise<T> {
@@ -82,7 +82,7 @@ export async function withNativeBindingFixture<T>(
 }
 
 export async function createNativeBindingFixture(
-  kind: "codex" | "agentsapi",
+  kind: "codex",
   mode: "worker" | "legacy",
   env: NodeJS.ProcessEnv,
   sessionId = "native-binding-session",

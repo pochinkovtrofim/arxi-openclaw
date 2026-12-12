@@ -45,7 +45,7 @@ const observeNativeGrants = (observe: Parameters<typeof native.observeNativeGran
   native.observeNativeGrants(admission, observe);
 
 it("retains both result and storage settlement failures for a native binding operation", async () => {
-  await withNativeBindingFixture("agentsapi", async (fixture) => {
+  await withNativeBindingFixture("codex", async (fixture) => {
     const resultFailure = new Error("Native binding result was lost");
     const settlementFailure = Object.assign(new Error("database or disk is full"), {
       code: "SQLITE_FULL",
@@ -100,7 +100,7 @@ it("retains both result and storage settlement failures for a native binding ope
 });
 
 it("releases a binding after refusal before worker dispatch and permits a fresh deletion", async () => {
-  await withNativeBindingFixture("agentsapi", async (fixture) => {
+  await withNativeBindingFixture("codex", async (fixture) => {
     const [entry, binding] = [fixture.readEntry(), fixture.readBinding()] as const;
     const refused = new Error("synthetic refusal before native binding dispatch");
     let readiness = 0;
@@ -131,7 +131,7 @@ it("releases a binding after refusal before worker dispatch and permits a fresh 
 });
 
 it("does not finalize native custody from a mismatched actual A receipt", async () => {
-  await withNativeBindingFixture("agentsapi", async (fixture) => {
+  await withNativeBindingFixture("codex", async (fixture) => {
     const finalized = vi.fn();
     const prepare = fixture.harness.withSessionDeletion;
     assert(prepare);
@@ -185,12 +185,12 @@ it("does not finalize native custody from a mismatched actual A receipt", async 
 });
 
 it("joins a real pending heartbeat after readiness refusal and enters A and S only once", async () => {
-  await withNativeBindingFixture("agentsapi", async (fixture) => {
+  await withNativeBindingFixture("codex", async (fixture) => {
     const count = { ready: 0, sharedDelete: 0, agentCommit: 0 };
     observeNativeGrants((request, facts) => {
       if (facts.kind === "native-binding-ready" && ++count.ready === 1) {
         // Accept the actual heartbeat immediately before the synchronous readiness decision.
-        vi.advanceTimersByTime(21_000);
+        vi.advanceTimersByTime(22_000);
       }
       if (
         facts.kind === "native-binding-storage" &&
@@ -216,12 +216,12 @@ it("joins a real pending heartbeat after readiness refusal and enters A and S on
 });
 
 it.each([
-  { checkpoint: "S commit", kind: "agentsapi" },
+  { checkpoint: "S commit", kind: "codex" },
   { checkpoint: "A commit", kind: "acp" },
 ] as const)(
   "blocks the original $kind generation after actual worker loss at $checkpoint without replay or compensation",
   async ({ checkpoint, kind }) => {
-    await withNativeBindingFixture("agentsapi", async (fixture) => {
+    await withNativeBindingFixture("codex", async (fixture) => {
       const finalized = vi.fn();
       const rolledBack = vi.fn();
       if (kind === "acp") {

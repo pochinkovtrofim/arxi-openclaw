@@ -17,7 +17,10 @@ import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.
 import { registerOpenClawAgentDatabaseSyncResource } from "./openclaw-agent-db-resources.js";
 import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import * as native from "./openclaw-agent-execution-native.js";
-import { captureOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution.js";
+import {
+  captureOpenClawAgentDatabaseExecution,
+  closeIdleOpenClawAgentDatabaseExecutions,
+} from "./openclaw-agent-execution.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -224,4 +227,20 @@ it("retains failed eviction custody without retaining a fifth idle executor", as
   await use("sixth");
   expect(first.close).toHaveBeenCalledTimes(2);
   expect(closedAgents()).toEqual(["first", "fifth"]);
+});
+
+it("closes idle executors for suspend and warms them back on resume", async () => {
+  await use("first", "second");
+  expect(opened.map((entry) => entry.agentId)).toEqual(["first", "second"]);
+
+  const suspended = await closeIdleOpenClawAgentDatabaseExecutions();
+  expect(suspended.closed).toBe(2);
+  expect(suspended.busy).toBe(0);
+  expect(closedAgents()).toEqual(["first", "second"]);
+
+  await suspended.warm();
+  expect(opened.map((entry) => entry.agentId)).toEqual(["first", "second", "first", "second"]);
+  // Calling warm a second time is a no-op.
+  await suspended.warm();
+  expect(opened).toHaveLength(4);
 });

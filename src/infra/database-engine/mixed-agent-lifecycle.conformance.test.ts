@@ -67,7 +67,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       stateDir = pair.root,
     ) => {
       const fixture = await createNativeBindingFixture(
-        "agentsapi",
+        "codex",
         "worker",
         { ...env(), OPENCLAW_STATE_DIR: stateDir },
         `mixed-binding-${++sequence}`,

@@ -7,7 +7,10 @@ import type { SqliteWorkerStore } from "../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import type { AgentCreationClaimWitness } from "./agent-creation-claim.js";
-import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
+import type {
+  OpenClawAgentDatabase,
+  OpenClawAgentDatabaseOptions,
+} from "./openclaw-agent-db-contract.js";
 import type {
   AgentDatabaseGenerationClaim,
   AgentDatabaseRequestExecutionSource,
@@ -59,6 +62,7 @@ export type OpenClawAgentDatabaseExecution = OpenClawAgentDatabaseAdmissionExecu
 export type AgentDatabaseFileExecutionOwner = {
   readonly kind: "file";
   readonly agentId: string;
+  readonly warmOptions?: OpenClawAgentDatabaseOptions;
   readonly sharedDatabaseKey: string;
   readonly creationIdentity?: DatabasePathIdentity;
   readonly fileIdentity?: AgentDatabaseExecutionFileIdentity;
