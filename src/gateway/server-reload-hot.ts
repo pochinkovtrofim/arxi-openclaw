@@ -353,6 +353,8 @@ export function createGatewayReloadHandlers(
             reason: "reload",
             config: nextConfig,
             logCron: params.logCron,
+            // The recovery restart below can wait for active work or be unavailable.
+            retry: { scheduler: params.scheduler, isCurrent: ownsCron },
             onStartError: (err) => {
               if (!ownsCron()) {
                 return;

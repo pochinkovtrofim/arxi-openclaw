@@ -3,6 +3,7 @@ import type { GatewayContextResolver } from "../gateway/server-methods/types.js"
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { hasGatewayContextOwner } from "../plugins/runtime/gateway-request-scope.js";
 import { notifyListeners } from "../shared/listeners.js";
+import { classifySessionKind } from "./classify-session-kind.js";
 import type {
   ReplyOperation,
   Effect,
@@ -303,19 +304,37 @@ export function captureGatewaySessionControllerWork(resolveGatewayContext: Gatew
     },
   };
 }
+function sessionControllerWorkPhase(entry: SessionControllerEntry): string | undefined {
+  if (entry.active) {
+    return "active";
+  }
+  if (entry.mailbox?.claim) {
+    return "claim";
+  }
+  if (entry.mailbox?.preparing) {
+    return "preparing";
+  }
+  // Idle dedupe-expiry timers do not own runnable work.
+  if (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) {
+    return "dispatch-timer";
+  }
+  if (entry.lifecycle?.operations.size) {
+    return "operation";
+  }
+  const effect = [...(entry.lifecycle?.effects ?? [])].find(
+    ({ phase }) => phase === "acquired" || phase === "writer",
+  );
+  return effect && `effect-${effect.phase}`;
+}
 export function getSessionControllerWorkCount(): number {
-  return [...sessionControllers.values()].filter(
-    (entry) =>
-      entry.active ||
-      entry.mailbox?.claim ||
-      entry.mailbox?.preparing ||
-      // Idle dedupe-expiry timers do not own runnable work.
-      (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
-      entry.lifecycle?.operations.size ||
-      [...(entry.lifecycle?.effects ?? [])].some(
-        (effect) => effect.phase === "acquired" || effect.phase === "writer",
-      ),
-  ).length;
+  return getSessionControllerWorkHolders().length;
+}
+/** What holds each counted entry and its session kind; a host may log these, so no keys. */
+export function getSessionControllerWorkHolders(): string[] {
+  return [...sessionControllers.values()].flatMap((entry) => {
+    const phase = sessionControllerWorkPhase(entry);
+    return phase ? [`${phase}/${classifySessionKind(entry.key)}`] : [];
+  });
 }
 export function getSessionMutationCount(): number {
   return [...allMutations()].filter((mutation) => mutation.phase === "active").length;

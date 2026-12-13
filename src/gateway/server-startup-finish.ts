@@ -645,6 +645,7 @@ export async function finishGatewayStartup(params: {
   });
   if (!minimalTestGateway) {
     const gatewayRuntimeServices = await import("./server-runtime-services.js");
+    const startupCronState = runtimeState.cronState;
     gatewayRuntimeServices.scheduleGatewayPostReadyMaintenance({
       scheduler: runtime.scheduler,
       signal: runtime.connectionWork.signal,
@@ -669,7 +670,8 @@ export async function finishGatewayStartup(params: {
       markCronStartHandled: () => {
         cronStartState.handled = true;
       },
-      cronState: runtimeState.cronState,
+      isCronCurrent: () => kernel.getReloadState().cronState === startupCronState,
+      cronState: startupCronState,
       cronReconciliation,
       cronConfig: cfgAtStart,
       logCron,

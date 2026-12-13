@@ -92,6 +92,10 @@ it("joins managed reload acquisition during Gateway close", async () => {
       .spyOn(await import("./server-runtime-services.js"), "scheduleGatewayPostReadyMaintenance")
       .mockImplementation(() => {});
     restorers.push(() => postReadyMaintenance.mockRestore());
+    const handlerPrewarm = vi
+      .spyOn(await import("./server-startup-handler-prewarm.js"), "scheduleGatewayPrewarm")
+      .mockImplementation(() => []);
+    restorers.push(() => handlerPrewarm.mockRestore());
     const port = await fixture.reservePort();
     const server = await fixture.start(port);
     const kernel = fixture.kernels.get(port)!;

@@ -17,6 +17,7 @@ import {
 import {
   getSessionMutationCount,
   getSessionControllerWorkCount,
+  getSessionControllerWorkHolders,
 } from "../sessions/session-controller.lifecycle.js";
 import { getActiveSessionRunCount } from "../sessions/session-controller.queries.js";
 import { getActiveAgentRunContextCount } from "./agent-run-registry.js";
@@ -155,7 +156,12 @@ export function createGatewayActiveWorkSnapshot(
       ? undefined
       : resolved.getRootRequestHolders,
   );
-  add(counts.sessionAdmissions, "session-admission", "admitted session turn(s)");
+  add(
+    counts.sessionAdmissions,
+    "session-admission",
+    "admitted session turn(s)",
+    inspectors.getSessionAdmissions ? undefined : getSessionControllerWorkHolders,
+  );
   add(counts.sessionMutations, "session-mutation", "active session lifecycle mutation(s)");
   add(counts.chatRuns, "chat-run", "active chat run(s)", resolved.getChatRunHolders);
   add(counts.queuedTurns, "queued-turn", "queued chat turn(s)");

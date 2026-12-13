@@ -5,6 +5,10 @@ import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
+import {
   createTestCronReconciliation,
   createTestCronState,
   waitForFast,
@@ -71,6 +75,46 @@ export function registerGatewayCronStartupTests(
     expect(onStartError).toHaveBeenCalledOnce();
     expect(cron.cronReconciliation.complete).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("starts a scheduler whose first start failed, until it runs", async () => {
+    const clock = createGatewaySchedulerClock();
+    const scheduler = createTestGatewayScheduler(clock.clock);
+    let failures = 2;
+    const start = vi.fn(async () => {
+      if (failures-- > 0) {
+        throw new Error("store unavailable");
+      }
+    });
+    const cron = makeCron(start);
+    cron.start({ retry: { scheduler, isCurrent: () => true } });
+    await waitForFast(() => expect(cron.logCron.error).toHaveBeenCalledTimes(1));
+    await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    await clock.advanceBy(5_000);
+    await waitForFast(() => expect(cron.logCron.error).toHaveBeenCalledTimes(2));
+    await clock.advanceBy(14_999);
+    expect(start).toHaveBeenCalledTimes(2);
+    await clock.advanceBy(1);
+    await waitForFast(() => expect(cron.cronReconciliation.complete).toHaveBeenCalledOnce());
+    await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    await clock.advanceBy(10 * 60_000);
+    expect(start).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not restart a scheduler that a reload replaced", async () => {
+    const clock = createGatewaySchedulerClock();
+    const scheduler = createTestGatewayScheduler(clock.clock);
+    let current = true;
+    const start = vi.fn(async () => {
+      throw new Error("store unavailable");
+    });
+    const cron = makeCron(start);
+    cron.start({ retry: { scheduler, isCurrent: () => current } });
+    await waitForFast(() => expect(cron.logCron.error).toHaveBeenCalledOnce());
+    await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    current = false;
+    await clock.advanceBy(10 * 60_000);
+    expect(start).toHaveBeenCalledOnce();
   });
 
   it("keeps one independent root admitted until the reconciliation hook settles", async () => {

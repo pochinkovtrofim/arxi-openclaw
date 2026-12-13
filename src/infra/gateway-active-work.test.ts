@@ -93,6 +93,11 @@ describe("waitForGatewayActiveWork", () => {
         expect((await waitForGatewayActiveWork(0)).drained).toBe(true);
         scheduleFollowupDrain(key, runFollowup);
         expect((await waitForGatewayActiveWork(0)).drained).toBe(false);
+        expect(
+          createGatewayActiveWorkSnapshot().blockers.find(
+            ({ kind }) => kind === "session-admission",
+          )?.message,
+        ).toBe("1 admitted session turn(s): dispatch-timer/direct");
         expect(execute).not.toHaveBeenCalled();
 
         if (outcome === "cancel") {

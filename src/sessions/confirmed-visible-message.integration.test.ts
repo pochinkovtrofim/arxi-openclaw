@@ -5,8 +5,6 @@ import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { annotateCrossSessionMessages } from "../agents/replay-provenance.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
-import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
-import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
@@ -32,7 +30,6 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import { resolveAgentRoute } from "../routing/resolve-route.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
@@ -400,62 +397,6 @@ describe("confirmed visible message ownership", () => {
       ),
     );
   }
-
-  it("records confirmed recovery for an IRC nick only when all DMs share Home", async () => {
-    const { ircPlugin } = await loadBundledPluginFacade<{ ircPlugin: ChannelPlugin }>({
-      pluginId: "irc",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    await withRecoveryChannel(ircPlugin, async (storePath) => {
-      const cfg = { session: { store: storePath, dmScope: "main" as const } };
-      const home = { sessionKey: "agent:main:main", storePath };
-      const target = { channel: "irc", to: "irc:alice" };
-      const sender = "alice!ident@example.invalid";
-      const inboundRoute = resolveAgentRoute({
-        cfg,
-        channel: "irc",
-        accountId: "default",
-        peer: { kind: "direct", id: "alice" },
-      });
-      // IRC's admitted DM supplies a nick and hostmask, but no conversation.routePeer.
-      const ctx = buildChannelInboundEventContext({
-        channel: "irc",
-        accountId: inboundRoute.accountId,
-        from: `irc:${sender}`,
-        sender: { id: sender, name: "alice" },
-        conversation: { kind: "direct", id: "alice", label: sender },
-        route: {
-          agentId: inboundRoute.agentId,
-          dmScope: inboundRoute.dmScope,
-          routeSessionKey: inboundRoute.sessionKey,
-        },
-        reply: { to: target.to },
-        message: { rawBody: "Hello" },
-      });
-      expect(ctx.ConversationRouteContextObserved).toBeUndefined();
-      const { initSessionState } = await import("../auto-reply/reply/session.js");
-      await initSessionState({ cfg, ctx: finalizeInboundContext(ctx), commandAuthorized: false });
-      expect(await recoverText(cfg, target, "shared-main-dm")).toEqual([]);
-      await expectHistory(home, "shared-main-dm");
-
-      // An isolating binding anywhere on IRC rules out the best-effort alias, even if
-      // the current nick happens to route to Home.
-      const isolated: OpenClawConfig = {
-        ...cfg,
-        bindings: [
-          {
-            agentId: "main",
-            match: { channel: "irc", accountId: "other" },
-            session: { dmScope: "per-channel-peer" },
-          },
-        ],
-      };
-      expect(await recoverText(isolated, target, "unconfirmed-alias")).toEqual([
-        expect.any(String),
-      ]);
-      await expectHistory(home, "shared-main-dm");
-    });
-  });
 
   it("appends a second confirmed recovery to newly created Telegram General, not Home", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({

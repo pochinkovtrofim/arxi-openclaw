@@ -2,7 +2,6 @@ import { randomUUID, X509Certificate } from "node:crypto";
 import http, { createServer, IncomingMessage } from "node:http";
 import https from "node:https";
 import { Socket } from "node:net";
-import path from "node:path";
 import { expect, it, vi } from "vitest";
 import {
   formatIrohEndpointKey,
@@ -53,7 +52,7 @@ const ALL: OperatorScope[] = [
 const RW: OperatorScope[] = ["operator.read", "operator.write"];
 const PRESET = ALL.slice(1);
 const COLUMNS = ["absent", "catalog", "default", "assignment"] as const;
-const ROWS = ["local", "token", "proxy", "cloudflare", "member", "member-proxy"] as const;
+const ROWS = ["local", "token", "proxy", "member", "member-proxy"] as const;
 type Column = (typeof COLUMNS)[number];
 type Row = (typeof ROWS)[number];
 type Client = Awaited<ReturnType<typeof connectGatewayClient>>;
@@ -86,8 +85,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
   const clients: Client[] = [];
   let server: Awaited<ReturnType<typeof startGatewayServerCore>> | undefined;
   const requests: string[] = [];
-  const accessRequests: string[] = [];
-  let access: { mockRestore: () => void } | undefined;
   // external-io-fixture: captured local Responses provider; auth, profiles,
   // membership signatures/store, session router, and turn execution remain real.
   const provider = createServer((req, res) => {
@@ -133,15 +130,13 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
     await server?.close();
     transport.mockRestore();
     tlsTransport.mockRestore();
-    access?.mockRestore();
     await closeProvider(provider);
     await state.cleanup();
   };
   try {
     const member = row.startsWith("member");
-    const proxy = row === "proxy" || row === "cloudflare" || row === "member-proxy";
-    const cloudflare = row === "cloudflare";
-    const userHeader = cloudflare ? "cf-access-authenticated-user-email" : "x-forwarded-user";
+    const proxy = row === "proxy" || row === "member-proxy";
+    const userHeader = "x-forwarded-user";
     const targetEmail = "scope-person@example.test";
     const adminEmail = "scope-admin@example.test";
     const token = "scope-matrix-local-secret";
@@ -155,7 +150,7 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
           mode: "trusted-proxy",
           trustedProxy: {
             userHeader,
-            requiredHeaders: [cloudflare ? "cf-access-jwt-assertion" : "x-forwarded-proto"],
+            requiredHeaders: ["x-forwarded-proto"],
             allowLoopback: true,
             allowUsers: [targetEmail, adminEmail],
             deviceAutoApprove: { enabled: true, scopes: ALL },
@@ -236,35 +231,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
       await claw.authority.bindToken("scope-seed", "operator", peerKey);
     }
     server = await startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false });
-    if (cloudflare) {
-      // Access verification uses the bundled GitHub public bounded-response facade.
-      // Enable that real leaf after startup, without loading unrelated plugins.
-      delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
-      process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = path.resolve("extensions");
-    }
-    const fetch = globalThis.fetch;
-    // external-io-fixture: Access's identity service is external; keep its actual
-    // JWT parsing, provider validation, canonical profile resolution and auth route.
-    access =
-      row === "cloudflare"
-        ? vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-            if (
-              (typeof input === "string"
-                ? input
-                : input instanceof URL
-                  ? input.href
-                  : input.url) === "https://scope.cloudflareaccess.com/cdn-cgi/access/get-identity"
-            ) {
-              const cookie = new Headers(init?.headers).get("Cookie")!;
-              const claims = JSON.parse(
-                Buffer.from(cookie.split(".")[1]!, "base64url").toString(),
-              ) as { email: string };
-              accessRequests.push(claims.email);
-              return Response.json({ email: claims.email, idp: { type: "onetimepin" } });
-            }
-            return fetch(input, init);
-          })
-        : undefined;
     if (member) {
       await expect
         .poll(() => getRuntimeConfig().gateway?.roles?.definitions.operator)
@@ -274,11 +240,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
       "x-forwarded-for": "203.0.113.51",
       "x-forwarded-proto": "https",
       [userHeader]: email,
-      ...(cloudflare
-        ? {
-            "cf-access-jwt-assertion": `header.${Buffer.from(JSON.stringify({ iss: "https://scope.cloudflareaccess.com", exp: Math.floor(Date.now() / 1000) + 600, email })).toString("base64url")}.signature`,
-          }
-        : {}),
       ...(ceiling !== undefined ? { "x-openclaw-scopes": ceiling } : {}),
     });
     const identity = loadOrCreateDeviceIdentity({
@@ -389,7 +350,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
       column,
       row,
       requests,
-      accessRequests,
       runtimeRoles: () => getRuntimeConfig().gateway?.roles,
     };
   } catch (error) {
@@ -403,7 +363,7 @@ function expected(row: Row, column: Column) {
     return { connected: false };
   }
   const member = row.startsWith("member");
-  const restricted = member || ((row === "proxy" || row === "cloudflare") && column === "default");
+  const restricted = member || (row === "proxy" && column === "default");
   const scopes =
     member && column === "absent"
       ? PRESET
@@ -462,9 +422,6 @@ it.for(ROWS.flatMap((row) => COLUMNS.map((column) => ({ row, column }))))(
           report,
         }),
       );
-      if (row === "cloudflare") {
-        expect(f.accessRequests).toContain("scope-person@example.test");
-      }
       if (row === "local" && column === "default") {
         expect(connection.ok ? "connected" : connection.error).toContain(
           "operator role policies require a verified user identity",

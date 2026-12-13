@@ -142,6 +142,7 @@ export function createPostReadyMaintenanceScheduleParams(
     applyMaintenance: vi.fn(),
     shouldStartCron: () => true,
     markCronStartHandled: vi.fn(),
+    isCronCurrent: () => true,
     cronState: createTestCronState(),
     cronReconciliation: createTestCronReconciliation(),
     cronConfig: {} as never,

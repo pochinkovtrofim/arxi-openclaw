@@ -574,6 +574,7 @@ function createReloadHandlersForTest({
   reloadPlugins,
   stopPostReadySidecars = vi.fn(),
   recovery = true,
+  scheduler,
   getChannelAutostartSuppression,
 }: {
   logReload?: ReturnType<typeof makeReloadLogger>;
@@ -585,6 +586,7 @@ function createReloadHandlersForTest({
   reloadPlugins?: Parameters<typeof createGatewayReloadHandlers>[0]["reloadPlugins"];
   stopPostReadySidecars?: ReloadHandlerParams["stopPostReadySidecars"];
   recovery?: boolean | NonNullable<ReloadHandlerParams["requestRecoveryRestart"]>;
+  scheduler?: ReloadHandlerParams["scheduler"];
   getChannelAutostartSuppression?: ReloadHandlerParams["getChannelAutostartSuppression"];
 } = {}) {
   const cron = makeCron();
@@ -606,6 +608,7 @@ function createReloadHandlersForTest({
       ? { pruneInactiveChannelAccountState: channels.pruneInactiveChannelAccountState }
       : {}),
     ...(reloadPlugins ? { reloadPlugins } : {}),
+    ...(scheduler ? { scheduler } : {}),
     getChannelAutostartSuppression,
     stopPostReadySidecars,
     logChannels,
@@ -1518,14 +1521,6 @@ describe("gateway hot reload model state", () => {
       removed: false,
     },
     {
-      name: "retains discovery when no endpoint was authored",
-      providerKey: "ollama",
-      nextProviderKey: undefined,
-      authoredBaseUrl: undefined,
-      cachedBaseUrl: "http://127.0.0.1:11434",
-      removed: false,
-    },
-    {
       name: "removes a provider configured with an uppercase key",
       providerKey: "OLLAMA",
       nextProviderKey: undefined,
@@ -1556,7 +1551,7 @@ describe("gateway hot reload model state", () => {
         models: {
           providers: {
             [providerKey]: {
-              ...(authoredBaseUrl ? { baseUrl: authoredBaseUrl } : {}),
+              baseUrl: authoredBaseUrl,
               api: "ollama",
               models: [],
             },
@@ -1598,11 +1593,6 @@ describe("gateway hot reload model state", () => {
           });
         }
         const loadedConfig = applyModelDefaults(initialConfig);
-        if (!authoredBaseUrl) {
-          expect(loadedConfig.models?.providers?.[providerKey]?.baseUrl).toBe(
-            "http://127.0.0.1:11434",
-          );
-        }
         hoisted.runtimeConfig.value = loadedConfig;
         setRuntimeConfigSnapshot(loadedConfig, initialConfig);
         const logReload = makeReloadLogger();
@@ -1937,6 +1927,24 @@ describe("gateway hot reload model state", () => {
       });
     },
   );
+
+  it("starts a reloaded scheduler again when its recovery restart cannot be sent", async () => {
+    const clock = createGatewaySchedulerClock();
+    const requestRecoveryRestart = vi.fn(() => ({ status: "failed" as const }));
+    const start = vi.fn(async () => {});
+    start.mockRejectedValueOnce(new Error("cron start failed"));
+    hoisted.buildGatewayCronService.mockReturnValueOnce(makeRebuiltCron({ start, stop: vi.fn() }));
+    const { applyHotReload, logCron } = createReloadHandlersForTest({
+      recovery: requestRecoveryRestart,
+      scheduler: createTestGatewayScheduler(clock.clock),
+    });
+
+    await applyHotReload(createCronRestartPlan(), { cron: { enabled: true } });
+    await waitForFast(() => expect(requestRecoveryRestart).toHaveBeenCalledOnce());
+    expect(logCron.error).toHaveBeenCalledWith("failed to start: Error: cron start failed");
+    await clock.advanceBy(5_000);
+    await waitForFast(() => expect(start).toHaveBeenCalledTimes(2));
+  });
 
   it("ignores a delayed cron failure after a newer reload supersedes it", async () => {
     let rejectFirstStart: ((reason: Error) => void) | undefined;

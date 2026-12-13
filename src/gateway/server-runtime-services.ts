@@ -62,6 +62,16 @@ type GatewayStartupMaintenance = {
 };
 type GatewayPostReadyLogger = StartupMaintenanceParams["log"];
 
+const CRON_START_RETRY_DELAYS_MS = [5_000, 15_000, 60_000];
+const CRON_START_RETRY_INTERVAL_MS = 5 * 60_000;
+
+type GatewayCronStartRetry = {
+  scheduler: Pick<GatewayScheduler, "schedule">;
+  /** False once shutdown began or a reload replaced this scheduler. */
+  isCurrent: () => boolean;
+  attempt?: number;
+};
+
 /** Starts cron without making the surrounding startup or reload transaction wait. */
 export function startGatewayCronWithLogging(params: {
   cronState: GatewayCronState;
@@ -69,6 +79,8 @@ export function startGatewayCronWithLogging(params: {
   reason: "startup" | "reload";
   config: OpenClawConfig;
   onStartError?: (error: unknown) => void;
+  /** Without a start, no job runs and host suspension refuses until the process ends. */
+  retry?: GatewayCronStartRetry;
   logCron: { error: (message: string) => void };
 }): void {
   // Outside the admission root below: an admitted root would block the suspension
@@ -85,8 +97,10 @@ export function startGatewayCronWithLogging(params: {
   });
   void runInDetachedAsyncContext(() =>
     runWithGatewayIndependentRootWorkAdmission(async () => {
+      let started = false;
       try {
         await params.cronState.cron.start();
+        started = true;
         await reconciliation.complete();
       } catch (err) {
         params.logCron.error(`failed to start: ${String(err)}`);
@@ -97,6 +111,9 @@ export function startGatewayCronWithLogging(params: {
         // Recovery callbacks must run before this independent root releases its
         // admission fence; restart and suspension cannot race past this point.
         params.onStartError?.(err);
+        if (!started) {
+          retryGatewayCronStart(params);
+        }
       }
     }, "runtime:cron-start").catch((err: unknown) => {
       if (!isGatewayRestartDrainError(err)) {
@@ -104,6 +121,23 @@ export function startGatewayCronWithLogging(params: {
       }
     }),
   );
+}
+
+function retryGatewayCronStart(params: Parameters<typeof startGatewayCronWithLogging>[0]): void {
+  const { retry } = params;
+  if (!retry?.isCurrent()) {
+    return;
+  }
+  const attempt = retry.attempt ?? 0;
+  retry.scheduler.schedule({
+    id: "cron-start-retry",
+    delayMs: CRON_START_RETRY_DELAYS_MS[attempt] ?? CRON_START_RETRY_INTERVAL_MS,
+    run: () => {
+      if (retry.isCurrent()) {
+        startGatewayCronWithLogging({ ...params, retry: { ...retry, attempt: attempt + 1 } });
+      }
+    },
+  });
 }
 
 /** Schedules post-ready maintenance and cleans up if shutdown wins the race. */
@@ -119,6 +153,7 @@ export function scheduleGatewayPostReadyMaintenance(params: {
   applyMaintenance: (maintenance: GatewayMaintenanceHandles) => Promise<void> | void;
   shouldStartCron: () => boolean;
   markCronStartHandled: () => void;
+  isCronCurrent: () => boolean;
   cronState: GatewayCronState;
   cronReconciliation: GatewayCronReconciliation;
   cronConfig: OpenClawConfig;
@@ -239,6 +274,10 @@ export function scheduleGatewayPostReadyMaintenance(params: {
               cronReconciliation: params.cronReconciliation,
               reason: "startup",
               config: params.cronConfig,
+              retry: {
+                scheduler: params.scheduler,
+                isCurrent: () => !params.isClosing() && params.isCronCurrent(),
+              },
               logCron: params.logCron,
             });
           }
