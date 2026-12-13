@@ -13,7 +13,11 @@ import { BROWSER_ERROR_REASONS, BrowserProfileUnavailableError } from "./errors.
 import { createBrowserRouteDispatcher } from "./routes/dispatcher.js";
 import { createProfileAvailability } from "./server-context.availability.js";
 import { createBrowserRouteContext } from "./server-context.js";
-import { beginProfileTransition, getProfileLifecycle } from "./server-context.lifecycle.js";
+import {
+  beginProfileTransition,
+  getProfileLifecycle,
+  withProfileOperationLease,
+} from "./server-context.lifecycle.js";
 import {
   makeBrowserProfile,
   makeBrowserServerState,
@@ -291,6 +295,190 @@ describe("browser server-context ensureBrowserAvailable", () => {
       expect(runtime.managedLaunchFailure).toBeUndefined();
     },
   );
+
+  it("finishes a failed stop for the next action and starts again", async () => {
+    const { profile, runtime } = setupEnsureBrowserAvailableHarness();
+    const slow = mockLaunchedChrome(chrome.launch, 1301);
+    await profile.ensureBrowserAvailable();
+    chrome.stop.mockRejectedValueOnce(new Error("Managed Chrome process 1301 survived shutdown."));
+    await expect(profile.stopRunningBrowser()).rejects.toThrow("survived shutdown");
+    expect(runtime.running).toBe(slow);
+
+    const replacement = mockLaunchedChrome(chrome.launch, 1302);
+    chrome.reachable.mockImplementation(async () => Boolean(runtime.running));
+    await Promise.all([profile.ensureBrowserAvailable(), profile.ensureBrowserAvailable()]);
+
+    expect(chrome.stop.mock.calls).toEqual([[slow], [slow]]);
+    expect(chrome.launch).toHaveBeenCalledTimes(2);
+    expect(runtime.running).toBe(replacement);
+    expect(getProfileLifecycle(runtime).blockedReason).toBeNull();
+  });
+
+  it("recovers a browser that died right after its stop gave up", async () => {
+    const { profile, runtime } = setupEnsureBrowserAvailableHarness();
+    const slow = mockLaunchedChrome(chrome.launch, 1303);
+    await profile.ensureBrowserAvailable();
+    chrome.stop.mockRejectedValueOnce(new Error("Managed Chrome process 1303 survived shutdown."));
+    await expect(profile.stopRunningBrowser()).rejects.toThrow("survived shutdown");
+    slow.proc.emit("exit", 0, null);
+    expect(runtime.running).toBeNull();
+
+    const replacement = mockLaunchedChrome(chrome.launch, 1304);
+    chrome.reachable.mockImplementation(async () => Boolean(runtime.running));
+    await profile.ensureBrowserAvailable();
+
+    expect(chrome.stop).toHaveBeenCalledTimes(1);
+    expect(runtime.running).toBe(replacement);
+  });
+
+  it("keeps refusing work while the failed stop still fails", async () => {
+    const { profile, runtime } = setupEnsureBrowserAvailableHarness();
+    const stuck = mockLaunchedChrome(chrome.launch, 1305);
+    await profile.ensureBrowserAvailable();
+    chrome.stop.mockRejectedValue(new Error("Managed Chrome process 1305 survived shutdown."));
+    try {
+      await expect(profile.stopRunningBrowser()).rejects.toThrow("survived shutdown");
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(profile.ensureBrowserAvailable()).rejects.toThrow(
+          "stop requested cleanup failed",
+        );
+      }
+      expect(chrome.stop.mock.calls).toEqual([[stuck], [stuck], [stuck]]);
+      expect(chrome.launch).toHaveBeenCalledTimes(1);
+      expect(runtime.running).toBe(stuck);
+    } finally {
+      chrome.stop.mockReset().mockResolvedValue(undefined);
+    }
+  });
+
+  async function failedStop(pid: number) {
+    const harness = setupEnsureBrowserAvailableHarness();
+    const slow = mockLaunchedChrome(chrome.launch, pid);
+    await harness.profile.ensureBrowserAvailable();
+    chrome.stop.mockRejectedValueOnce(
+      new Error(`Managed Chrome process ${pid} survived shutdown.`),
+    );
+    await expect(harness.profile.stopRunningBrowser()).rejects.toThrow("survived shutdown");
+    return { ...harness, slow };
+  }
+
+  it("lets a stop cancel the action that waits for the retried cleanup", async () => {
+    const { profile, state, runtime, slow } = await failedStop(1306);
+    const { entered, result } = deferResult(chrome.stop);
+    const run = vi.fn(async () => {});
+    const start = expect(profile.ensureBrowserAvailable()).rejects.toThrow("stop requested");
+    const lease = expect(withProfileOperationLease({ state, runtime, run })).rejects.toThrow(
+      "stop requested",
+    );
+    await entered.promise;
+    const stopped = profile.stopRunningBrowser();
+    result.resolve(undefined);
+    await Promise.all([start, lease, stopped]);
+
+    expect(chrome.stop.mock.calls).toEqual([[slow], [slow]]);
+    expect(chrome.launch).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(getProfileLifecycle(runtime).blockedReason).toBeNull();
+  });
+
+  it("waits for a cleanup that is already on its way instead of adding one", async () => {
+    const { profile, state, runtime, slow } = await failedStop(1307);
+    const { entered, result } = deferResult(chrome.stop);
+    const replaced = beginProfileTransition({
+      state,
+      runtime,
+      reason: "profile config changed",
+      exposeReason: true,
+    });
+    const next = mockLaunchedChrome(chrome.launch, 1308);
+    chrome.reachable.mockImplementation(async () => Boolean(runtime.running));
+    const start = profile.ensureBrowserAvailable();
+    await entered.promise;
+    expect(getProfileLifecycle(runtime).transitionReason).toBe("profile config changed");
+    result.resolve(undefined);
+    await Promise.all([replaced, start]);
+
+    expect(chrome.stop.mock.calls).toEqual([[slow], [slow]]);
+    expect(runtime.running).toBe(next);
+  });
+
+  it("shows a newer transition's reason after the retry it replaced settles", async () => {
+    const { ctx, profile, state, runtime, slow } = await failedStop(1311);
+    slow.proc.emit("exit", 0, null);
+    const afterCleanup = vi.fn<() => Promise<void>>();
+    const { entered, result } = deferResult(afterCleanup);
+    const start = expect(profile.ensureBrowserAvailable()).rejects.toThrow("config changed");
+    const listed = ctx.listProfiles();
+    const replaced = beginProfileTransition({
+      state,
+      runtime,
+      reason: "profile config changed",
+      exposeReason: true,
+      afterCleanup,
+    });
+    await entered.promise;
+    expect(getProfileLifecycle(runtime).transitionReason).toBe("profile config changed");
+    result.resolve(undefined);
+    const [profiles] = await Promise.all([listed, start, replaced]);
+
+    expect(profiles[0]?.reconcileReason).toBe("profile config changed");
+    expect(getProfileLifecycle(runtime).transitionReason).toBeNull();
+  });
+
+  it("launches nothing over a Chrome no stop has confirmed gone", async () => {
+    const { profile } = setupEnsureBrowserAvailableHarness({
+      resolvedOverrides: { headless: false },
+    });
+    const stopOwned = vi.mocked(chromeModule.stopOwnedOpenClawChrome);
+    stopOwned.mockResolvedValue({ status: "unverified", reason: "Chrome 1312 holds the profile" });
+    try {
+      await expect(profile.stopRunningBrowser()).rejects.toThrow("holds the profile");
+      await Promise.all([
+        expect(profile.ensureBrowserAvailable({ prewarm: true })).rejects.toThrow("cleanup failed"),
+        expect(profile.ensureBrowserAvailable({ headless: true })).rejects.toThrow("Chrome 1312"),
+      ]);
+      await expect(profile.ensureBrowserAvailable()).rejects.toThrow("cleanup failed");
+      expect(chrome.launch).not.toHaveBeenCalled();
+    } finally {
+      stopOwned.mockReset().mockResolvedValue({ status: "not-running" });
+    }
+    mockLaunchedChrome(chrome.launch, 1313);
+    await profile.ensureBrowserAvailable();
+    expect(chrome.launch).toHaveBeenCalledOnce();
+  });
+
+  it("refuses work that already holds the profile while its cleanup failed", async () => {
+    const { state, runtime } = setupEnsureBrowserAvailableHarness();
+    const nested = vi.fn(async () => {});
+    await expect(
+      withProfileOperationLease({
+        state,
+        runtime,
+        run: async () => {},
+        commit: async () => {
+          getProfileLifecycle(runtime).blockedReason = "managed Chrome cleanup failed";
+          await withProfileOperationLease({ state, runtime, run: nested });
+        },
+      }),
+    ).rejects.toThrow("managed Chrome cleanup failed");
+
+    expect(nested).not.toHaveBeenCalled();
+    await withProfileOperationLease({ state, runtime, run: nested });
+    expect(nested).toHaveBeenCalledOnce();
+  });
+
+  it("still expires an unused warmup that had to finish a failed stop", async () => {
+    const { profile, runtime, slow } = await failedStop(1309);
+    slow.proc.emit("exit", 0, null);
+    const warm = mockLaunchedChrome(chrome.launch, 1310);
+    vi.spyOn(cdp, "fetchJson").mockResolvedValue([{ type: "page", url: "about:blank" }]);
+    await profile.ensureBrowserAvailable({ prewarm: true });
+    expect(runtime.running).toBe(warm);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(chrome.stop.mock.calls).toEqual([[slow], [warm]]);
+    expect(runtime.running).toBeNull();
+  });
 
   it("reuses managed Chrome when a later readiness response takes 750ms", async () => {
     const { profile, runtime } = setupEnsureBrowserAvailableHarness();

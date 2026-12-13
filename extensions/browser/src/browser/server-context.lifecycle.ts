@@ -46,6 +46,8 @@ type ProfileLifecycleActor = {
   terminal: ProfileLifecycleTerminal | null;
   transitionReason: string | null;
   blockedReason: string | null;
+  /** The latest transition that has not settled yet. */
+  transition: Promise<unknown> | null;
 };
 
 type ProfileTransitionOptions = {
@@ -93,6 +95,7 @@ function createProfileLifecycleActor(): ProfileLifecycleActor {
     terminal: null,
     transitionReason: null,
     blockedReason: null,
+    transition: null,
   };
 }
 
@@ -165,6 +168,44 @@ function assertProfileCurrent(params: {
   if (actor.blockedReason && !params.allowBlocked) {
     throw lifecycleError(params.runtime.profile.name, actor.blockedReason);
   }
+}
+
+/**
+ * A failed cleanup keeps new work out until a cleanup succeeds. The next caller retries it and
+ * queues behind it: no operator is there to press stop, and a Chromium that died a moment too
+ * late would otherwise leave the profile refused until a Gateway restart. The retry is an
+ * ordinary transition, so a later stop or reload cancels the caller as usual, and a cleanup
+ * already on its way is the retry. Work that holds a lease is still refused: the cleanup waits
+ * for that lease.
+ */
+function queuesBehindCleanup(params: {
+  state: BrowserServerState;
+  runtime: ProfileRuntimeState;
+}): boolean {
+  const { state, runtime } = params;
+  const actor = getProfileLifecycle(runtime);
+  if (
+    !actor.blockedReason ||
+    actor.terminal ||
+    !isBrowserRuntimeRunning(state) ||
+    actor.leases.size > 0 ||
+    isWithinProfileOperationLease(runtime)
+  ) {
+    return false;
+  }
+  if (!actor.transition) {
+    const { addressWarmupOnly } = actor;
+    beginProfileTransition({
+      state,
+      runtime,
+      reason: actor.blockedReason.replace(/ cleanup failed$/, ""),
+      managedChrome: "stop",
+      // The failed attempt left its adapters on the actor; a retry owns no others.
+      closeSharedAdapters: false,
+    }).catch(() => {});
+    actor.addressWarmupOnly = addressWarmupOnly;
+  }
+  return true;
 }
 
 /** Allow explicit lifecycle operations to repair a failed cleanup. */
@@ -249,6 +290,9 @@ export function prepareAddressWarmupForStart(
       state: current,
       runtime,
       reason: "explicit browser launch mode requested",
+      // The warmup may be queued behind the retry of a failed stop: replacing it must not
+      // clear the block over a Chromium that retry could not confirm gone.
+      managedChrome: actor.blockedReason ? "stop" : undefined,
     });
   }
   return undefined;
@@ -347,6 +391,7 @@ export async function withProfileOperationLease<T>(params: {
 }): Promise<T> {
   params.signal?.throwIfAborted();
   const actor = getProfileLifecycle(params.runtime);
+  const allowBlocked = queuesBehindCleanup(params);
   const inherited = profileLeaseStorage.getStore();
   const parent = params.ownership === "lifecycle" ? undefined : inherited?.get(params.runtime);
   if (parent) {
@@ -361,7 +406,7 @@ export async function withProfileOperationLease<T>(params: {
   }
 
   const lifecycleSignal = actor.controller.signal;
-  assertProfileCurrent(params);
+  assertProfileCurrent({ ...params, allowBlocked });
   const waitForTail = () => waitForProfileOperation(actor.tail, params.signal);
   if (actor.starts.size > 0 && isLocalManagedProfile(params.runtime.profile)) {
     await waitForBrowserStartup(waitForTail);
@@ -373,6 +418,7 @@ export async function withProfileOperationLease<T>(params: {
       ? lifecycleSignal
       : combineSignals(lifecycleSignal, params.signal);
   signal.throwIfAborted();
+  assertProfileCurrent(params);
   const release = createLease(actor);
   const tabTargets = new Set<string>();
   try {
@@ -405,9 +451,9 @@ export function enqueueProfileStart(params: {
   signal?: AbortSignal;
   run: (signal: AbortSignal) => Promise<void>;
 }): Promise<void> {
-  assertProfileCurrent(params);
   params.signal?.throwIfAborted();
   const actor = getProfileLifecycle(params.runtime);
+  assertProfileCurrent({ ...params, allowBlocked: queuesBehindCleanup(params) });
   const existing = actor.starts.get(params.key);
   if (existing) {
     return waitForProfileOperation(existing, params.signal);
@@ -611,8 +657,12 @@ export function beginProfileTransition(
       }
       throw err;
     });
+  actor.transition = transition;
   const settleTransition = () => {
-    actor.transitionReason = null;
+    if (actor.transition === transition) {
+      actor.transitionReason = null;
+      actor.transition = null;
+    }
   };
   actor.tail = transition.then(settleTransition, settleTransition);
   return transition;
