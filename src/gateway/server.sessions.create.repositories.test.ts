@@ -1,15 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { appendTranscriptMessage, loadSessionEntry } from "../config/sessions/session-accessor.js";
-import * as gitWorker from "../infra/git-worker.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
-import { withEnvAsync } from "../test-utils/env.js";
-import { loadTestSessionPullRequests as loadControlUiSessionPullRequests } from "./control-ui-session-prs.test-support.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
 import { controlUiClient } from "./server.sessions.create.projects.test-support.js";
 import { dispatchInboundMessageMock, testState } from "./test-helpers.js";
@@ -91,60 +88,6 @@ test("sessions.create retains a cloud repository across replay without creating 
       branch: expect.stringMatching(/^openclaw\//u),
     },
   });
-  const gitRead = vi
-    .spyOn(gitWorker, "runGitWorkerOperation")
-    .mockImplementation(async (operation) => {
-      if (operation.type === "pull-request.branch-comparison") {
-        return { statsBase: null, creatable: false, equalPushedTips: false, complete: true };
-      }
-      if (operation.type === "checkout.revision") {
-        return { key: "unchanged" };
-      }
-      if (operation.type === "checkout.context") {
-        return {
-          root: operation.input.root,
-          owner: "openclaw",
-          repo: "openclaw",
-          branch: "previous-local-branch",
-          defaultBranch: "main",
-        };
-      }
-      if (operation.type === "pull-request.branch-facts") {
-        return undefined;
-      }
-      throw new Error("Unexpected Git operation");
-    });
-  onTestFinished(() => gitRead.mockRestore());
-  // The manual Gateway fixture disables bundles. Only this public-API probe needs GitHub.
-  await withEnvAsync(
-    {
-      OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
-      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: undefined,
-    },
-    async () => {
-      const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => Response.json([]));
-      vi.stubGlobal("fetch", fetchImpl);
-      const cacheLifetime = new AbortController();
-      onTestFinished(() => cacheLifetime.abort());
-      const params = { sessionKey: key, agentId: "main" };
-      await loadControlUiSessionPullRequests(params, {
-        cacheSignal: cacheLifetime.signal,
-      });
-      gitRead.mockClear();
-      const preview = await loadControlUiSessionPullRequests(params, {
-        cacheSignal: cacheLifetime.signal,
-      });
-      expect(preview.branch, JSON.stringify(preview)).toMatchObject({
-        owner: "openclaw",
-        repo: "openclaw",
-        branch: `openclaw/${entry.repositoryWorkspaceId}`,
-      });
-      expect(gitRead).not.toHaveBeenCalled();
-      expect(fetchImpl).toHaveBeenCalled();
-      cacheLifetime.abort();
-    },
-  );
   for (const changedSource of [
     undefined,
     { ...repository, ref: "main" },

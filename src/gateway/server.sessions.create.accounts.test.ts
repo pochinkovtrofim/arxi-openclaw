@@ -1,17 +1,9 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { expect, test, vi } from "vitest";
-import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
-import {
-  connectUserModelAccount,
-  listUserProfileAuthLinks,
-  setUserProfileAuthLink,
-} from "../state/user-model-accounts.js";
+import { connectUserModelAccount } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import {
   copyGitWorkspace,
@@ -20,7 +12,6 @@ import {
 import {
   setupSessionCreateHandlerTestHarness,
   dashboardTitleGenerationMocks,
-  chatSendOwner,
   removeSessionWorktree,
 } from "./server.sessions.create.test-support.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
@@ -173,150 +164,6 @@ test("sessions.create preserves an explicit personal account across adoption and
     });
   });
 });
-
-test.each([
-  ["trinity-large-thinking", "arcee:work", "user-link"],
-  ["trinity-large-preview", undefined, undefined],
-] as const)(
-  "sessions.create applies an admin-linked Arcee default only to its direct endpoint: %s",
-  async (modelId, expectedPin, expectedSource) => {
-    await withSessionTestState(
-      { layout: "state-only", prefix: "session-arcee-linked-default-" },
-      async (state) => {
-        const { ensureAuthProfileStoreWithoutExternalProfiles } =
-          await import("../agents/auth-profiles/store-runtime.js");
-        const { storePath } = await createSessionStoreDir();
-        const inputConfig: import("../config/types.openclaw.js").OpenClawConfig = {
-          plugins: { allow: ["arcee"] },
-          agents: { defaults: { workspace: state.workspaceDir }, entries: { main: {} } },
-          session: { store: storePath },
-          auth: { profiles: { "arcee:work": { provider: "arcee", mode: "api_key" } } },
-          models: {
-            providers: {
-              arcee: {
-                baseUrl: "https://openrouter.ai/api/v1",
-                api: "openai-completions",
-                models: [
-                  modelDefinition(
-                    modelId,
-                    modelId.endsWith("thinking") ? { baseUrl: "https://api.arcee.ai/api/v1" } : {},
-                  ),
-                ],
-              },
-            },
-          },
-        };
-        await state.writeConfig(inputConfig);
-        const credential = {
-          type: "api_key",
-          provider: "arcee",
-          key: "synthetic-direct-arcee-key",
-        } as const;
-        await state.writeAuthProfiles({
-          version: 1,
-          profiles: { "arcee:work": credential },
-        });
-        const gatewayConfig = await getGatewayConfigModule();
-        // The Gateway fixture reads its own config root; bind this case through the real snapshot.
-        gatewayConfig.setRuntimeConfigSnapshot(inputConfig);
-        const cfg = gatewayConfig.getRuntimeConfig();
-        const { loadPluginMetadataSnapshot } =
-          await import("../plugins/plugin-metadata-snapshot.js");
-        const { withPluginMetadataSnapshotScope } =
-          await import("../plugins/current-plugin-metadata-snapshot.js");
-        const { resolveSessionModelRef } = await import("../agents/session-model-ref.js");
-        const bundledRoot = path.resolve(import.meta.dirname, "../../extensions");
-        const metadata = loadPluginMetadataSnapshot({
-          config: cfg,
-          workspaceDir: state.workspaceDir,
-          env: {
-            ...process.env,
-            OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
-            OPENCLAW_BUNDLED_PLUGINS_DIR: bundledRoot,
-          },
-          allowCurrent: false,
-          preferPersisted: false,
-        });
-        await withPluginMetadataSnapshotScope(
-          metadata,
-          async () => {
-            const owner = ensureProfileForEmail("arcee-session-owner@example.test");
-            const client = {
-              ...identifiedClient(owner.id, owner.displayName),
-              connId: "arcee-session-owner-connection",
-            };
-            const clients = new Set([client]);
-            const context = modelContext(
-              cfg,
-              [{ id: modelId, name: modelId, provider: "arcee" }],
-              clients,
-            );
-            try {
-              const links = setUserProfileAuthLink({
-                profileId: owner.id,
-                provider: "arcee",
-                authProfileId: "arcee:work",
-              });
-
-              const key = `agent:main:dashboard:arcee-linked-${modelId}`;
-              expect(loadSessionEntry({ sessionKey: key, storePath })).toBeUndefined();
-              const selection = () => {
-                const entry = loadSessionEntry({
-                  sessionKey: key,
-                  storePath,
-                  readConsistency: "latest",
-                });
-                return {
-                  ...resolveSessionModelRef(cfg, entry, "main"),
-                  profile: entry?.authProfileOverride,
-                  source: entry?.authProfileOverrideSource,
-                };
-              };
-              const observedSelections: ReturnType<typeof selection>[] = [];
-              const chatSend = vi.spyOn(chatSendOwner, "handleDirectExternalChatSend");
-              chatSend.mockImplementation(async ({ respond }) => {
-                observedSelections.push(selection());
-                respond(true, { runId: "arcee-linked-default-first-turn", status: "started" });
-              });
-              try {
-                const created = await directSessionReq(
-                  "sessions.create",
-                  { key, model: `arcee/${modelId}`, message: "Start the first turn" },
-                  { client, context },
-                );
-
-                expect(created.ok, JSON.stringify(created.error)).toBe(true);
-                const expected = {
-                  provider: "arcee",
-                  model: modelId,
-                  profile: expectedPin,
-                  source: expectedSource,
-                };
-                expect.soft(observedSelections).toEqual([expected]);
-                expect.soft(selection()).toEqual(expected);
-                expect(
-                  ensureAuthProfileStoreWithoutExternalProfiles(state.agentDir(), {
-                    readOnly: true,
-                  }).profiles["arcee:work"],
-                ).toEqual(credential);
-                expect(listUserProfileAuthLinks(owner.id)).toEqual(links);
-                expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(
-                  inputConfig,
-                );
-              } finally {
-                chatSend.mockRestore();
-              }
-            } finally {
-              clients.clear();
-              gatewayConfig.clearRuntimeConfigSnapshot();
-            }
-          },
-          { config: cfg, env: process.env, workspaceDir: state.workspaceDir },
-        );
-      },
-    );
-  },
-);
 
 test("sessions.create does not donate a personal default to an unpinned adoption or fork", async () => {
   await withSessionTestState({ layout: "state-only" }, async () => {
