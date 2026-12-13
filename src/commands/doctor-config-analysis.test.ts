@@ -265,10 +265,10 @@ describe("collectImplicitFallbackClobberWarnings", () => {
 });
 
 describe("deprecated configured models", () => {
-  it("warns with the Google catalog reason and leaves configured refs unchanged", async () => {
+  it("warns with the OpenAI catalog reason and leaves configured refs unchanged", async () => {
     const manifest = JSON.parse(
       readFileSync(
-        new URL("../../extensions/google/openclaw.plugin.json", import.meta.url),
+        new URL("../../extensions/openai/openclaw.plugin.json", import.meta.url),
         "utf8",
       ),
     );
@@ -276,18 +276,18 @@ describe("deprecated configured models", () => {
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
-          model: { primary: "google/gemini-2.5-pro", fallbacks: ["google/gemini-2.5-flash-lite"] },
+          model: { primary: "openai/gpt-4.1", fallbacks: ["openai/gpt-5.5"] },
         },
-        entries: { ops: { model: { primary: "google/gemini-2.5-pro", fallbacks: [] } } },
+        entries: { ops: { model: { primary: "openai/gpt-4.1", fallbacks: [] } } },
       },
     };
 
     expect(await collectWarnings(cfg)).toEqual([
-      "- google/gemini-2.5-pro (agents.defaults.model.primary, agents.entries.ops.model.primary): Google serves gemini-2.5-pro as gemini-3.8-flash from Dec 1, 2026, billed at that model's rate. Choose a replacement model.",
+      "- openai/gpt-4.1 (agents.defaults.model.primary, agents.entries.ops.model.primary): API shutdown is scheduled for January 14, 2027.",
     ]);
     expect(cfg.agents?.defaults?.model).toEqual({
-      primary: "google/gemini-2.5-pro",
-      fallbacks: ["google/gemini-2.5-flash-lite"],
+      primary: "openai/gpt-4.1",
+      fallbacks: ["openai/gpt-5.5"],
     });
   });
 });

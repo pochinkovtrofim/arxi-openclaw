@@ -526,7 +526,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/server-methods/native-hook-relay.test.ts",
   "src/gateway/server-methods/question.own-run.test.ts",
   "src/gateway/server-methods/requester-cron-authority.integration.test.ts",
-  "src/gateway/server-methods/send.scheduled-reads.integration.test.ts",
   "src/gateway/server-methods/send.test.ts",
   "src/gateway/server-methods/sessions-diff.test.ts",
   "src/gateway/server-methods/sessions-github-read.test.ts",

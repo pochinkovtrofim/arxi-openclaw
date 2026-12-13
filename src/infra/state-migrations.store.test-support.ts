@@ -19,15 +19,12 @@ export async function expectFiles(root: string, files: Record<string, string>) {
   }
 }
 
-export async function runPluginMigrations(
-  pluginId: "discord" | "telegram",
+export async function runTelegramMigrations(
   input: Parameters<PluginDoctorStateMigration["detectLegacyState"]>[0],
 ) {
   const { stateMigrations } = coercePluginDoctorContractModule(
     await vi.importActual<PluginDoctorContractModule>(
-      fileURLToPath(
-        new URL(`../../extensions/${pluginId}/doctor-contract-api.ts`, import.meta.url),
-      ),
+      fileURLToPath(new URL("../../extensions/telegram/doctor-contract-api.ts", import.meta.url)),
     ),
   );
   const results = [];

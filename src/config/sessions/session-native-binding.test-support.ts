@@ -135,7 +135,7 @@ export async function createNativeBindingFixture(
   });
   const { createNativeBindingDeletionFixture } =
     await loadBundledPluginFacade<NativeBindingTestApi>({
-      pluginId: kind,
+      pluginId: "codex",
       artifactBasename: "native-session-binding.test-api.js",
     });
   const native = admitted(() => createNativeBindingDeletionFixture(runtime, scope));

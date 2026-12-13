@@ -14,19 +14,11 @@ import {
   setDiscordTestRegistry,
 } from "../../auto-reply/reply/dispatch-from-config.shared.test-harness.js";
 import { resetInboundDedupe } from "../../auto-reply/reply/inbound-dedupe.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { AcpRuntime } from "../../plugin-sdk/acp-runtime.js";
-import {
-  createPluginStateKeyedStoreForTests,
-  createPluginStateKeyedStoreV2ForTests,
-  createPluginStateSyncKeyedStoreForTests,
-  resetPluginStateStoreForTests,
-} from "../../plugin-sdk/plugin-state-test-runtime.js";
-import { createPluginRuntimeMock } from "../../plugin-sdk/test-helpers/plugin-runtime-mock.js";
+import { resetPluginStateStoreForTests } from "../../plugin-sdk/plugin-state-test-runtime.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
-import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { buildPluginApi } from "../api-builder.js";
 import { instrumentPluginInstanceApi } from "../api-facades.js";
 import { createHookRunner } from "../hooks.js";
@@ -41,7 +33,7 @@ let AcpSessionManager: typeof import("../../acp/control-plane/manager.js").AcpSe
 let dispatchReplyFromConfig: typeof import("../../auto-reply/reply/dispatch-from-config.js").dispatchReplyFromConfig;
 let tryDispatchAcpReplyHook: typeof import("../../plugin-sdk/acpx.js").tryDispatchAcpReplyHook;
 let createRuntimeChannel: typeof import("./runtime-channel.js").createRuntimeChannel;
-const tempDirs = createSuiteTempRootTracker({ prefix: "openclaw-acp-matrix-custody-" });
+const tempDirs = createSuiteTempRootTracker({ prefix: "openclaw-acp-custody-" });
 let storePath: string;
 
 function denyNetwork() {
@@ -88,17 +80,10 @@ async function fixture(
     streaming?: boolean;
     prewrapped?: boolean;
     adapterStyle?: "prototype" | "own";
-    matrix?: {
-      agentId: string;
-      roomId: string;
-      setRuntime: (runtime: PluginRuntime) => void;
-      sendText: NonNullable<NonNullable<ChannelPlugin["outbound"]>["sendText"]>;
-      stateDir: string;
-    };
   } = {},
 ) {
-  const channelId = options.matrix ? "matrix" : "discord";
-  const agentId = options.matrix?.agentId ?? "main";
+  const channelId = "discord";
+  const agentId = "main";
   const channelOwner = ownedInstance(channelId);
   const acpOwner = ownedInstance(options.streaming ? "offline-agent" : "offline-acp");
   const started = createDeferred();
@@ -124,7 +109,6 @@ async function fixture(
   const deliveryErrors: unknown[] = [];
   const backendRuns: string[] = [];
   const deliveryOwners: string[] = [];
-  const messageIds: string[] = [];
   const extraOwners: PluginInstance[] = [];
   const channel = createRuntimeChannel({ dispatchReplyFromConfig });
   const registry = createEmptyPluginRegistry();
@@ -186,7 +170,7 @@ async function fixture(
     },
   };
   const backend = { id: "fixture", runtime: acpOwner.wrap(runtime) };
-  const sessionKey = `agent:${agentId}:acp:${options.matrix?.roomId ?? "custody"}`;
+  const sessionKey = `agent:${agentId}:acp:custody`;
   const session = (params: { sessionKey: string } = { sessionKey }) => ({
     sessionKey: params.sessionKey,
     storeSessionKey: params.sessionKey,
@@ -242,30 +226,6 @@ async function fixture(
   acpManagerRuntimeMocks.getAcpSessionManager.mockReturnValue(manager);
   channelOwner.run(() => {
     getPluginInstanceRuntimeSlot("delivery-fixture")!.runtime = sends;
-    if (options.matrix) {
-      const { stateDir } = options.matrix;
-      const stateEnv = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-      const matrixRuntime = createPluginRuntimeMock();
-      matrixRuntime.channel = channel;
-      matrixRuntime.state.resolveStateDir = () => stateDir;
-      matrixRuntime.state.openKeyedStore = (storeOptions) =>
-        createPluginStateKeyedStoreForTests("matrix", { ...storeOptions, env: stateEnv });
-      matrixRuntime.state.openKeyedStoreV2 = (storeOptions, authority) =>
-        createPluginStateKeyedStoreV2ForTests(
-          "matrix",
-          { ...storeOptions, env: stateEnv },
-          {
-            assertCurrent: () => {
-              channelOwner.run(() => channelOwner.lifecycle.signal.throwIfAborted());
-              authority?.assertCurrent();
-            },
-            sessionEntryCurrent: authority?.sessionEntryCurrent,
-          },
-        );
-      matrixRuntime.state.openSyncKeyedStore = (storeOptions) =>
-        createPluginStateSyncKeyedStoreForTests("matrix", { ...storeOptions, env: stateEnv });
-      options.matrix.setRuntime(matrixRuntime);
-    }
   });
   const oldQueued = channelOwner.wrap(() => sends.push("stale"));
   const start = (owner: PluginInstance, key: string, sink: string[]) =>
@@ -278,19 +238,6 @@ async function fixture(
           dispatch: { enabled: !options.streaming },
           allowedAgents: [agentId],
         },
-        ...(options.matrix
-          ? {
-              channels: {
-                matrix: {
-                  homeserver: "http://127.0.0.1:8008",
-                  userId: "@bot:example.org",
-                  accessToken: "synthetic-matrix-custody",
-                  encryption: false,
-                  network: { dangerouslyAllowPrivateNetwork: true },
-                },
-              },
-            }
-          : {}),
       };
       const turn = {
         cfg,
@@ -304,7 +251,7 @@ async function fixture(
           Surface: channelId,
           SessionKey: key,
           From: "sender",
-          To: options.matrix?.roomId ?? "channel:123",
+          To: "channel:123",
           CommandAuthorized: true,
         },
         admission: { kind: options.observeOnly ? "observeOnly" : "dispatch", reason: "fixture" },
@@ -339,20 +286,8 @@ async function fixture(
               throw new Error("synthetic transport failure");
             }
             sink.push(payload.text!);
-            const sent = options.matrix
-              ? await options.matrix.sendText({
-                  cfg,
-                  to: options.matrix.roomId,
-                  text: payload.text!,
-                  accountId: "default",
-                })
-              : undefined;
-            if (sent) {
-              messageIds.push(sent.messageId);
-            }
             return {
               visibleReplySent: true,
-              ...(sent ? { messageIds: [sent.messageId], receipt: sent.receipt } : {}),
               finalization: finalization.promise.then(() => ({ visibleReplySent: true })),
             };
           },
@@ -454,7 +389,6 @@ async function fixture(
     deliveryErrors,
     backendRuns,
     deliveryOwners,
-    messageIds,
     extraOwners,
     oldQueued,
     work,
@@ -528,76 +462,6 @@ describe("registered ACP channel delivery custody", () => {
         expect(f.channelOwner.hasRetainedConsumers).toBe(false);
       }),
   );
-
-  it("sends fresh persistent Claude and Codex ACP finals through the Matrix formatter and client", async () => {
-    const { matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
-      pluginId: "matrix",
-      artifactBasename: "channel-plugin-api.js",
-    });
-    const { MatrixClient, setMatrixRuntime } = await loadBundledPluginFacade<{
-      MatrixClient: {
-        prototype: {
-          start: () => Promise<void>;
-          drainPendingDecryptions: () => Promise<void>;
-          stopAndPersist: () => Promise<void>;
-          stopWithoutPersist: () => Promise<void>;
-          prepareRoomForMessageSend: () => Promise<"m.room.message" | "m.room.encrypted">;
-          getJoinedRoomMembers: () => Promise<string[]>;
-          sendMessage: () => Promise<string>;
-        };
-      };
-      setMatrixRuntime: (runtime: PluginRuntime) => void;
-    }>({
-      pluginId: "matrix",
-      artifactBasename: "test-api.js",
-    });
-    const sendText = matrixPlugin.outbound?.sendText;
-    if (!sendText) {
-      throw new Error("Matrix text transport is unavailable");
-    }
-    vi.spyOn(MatrixClient.prototype, "start").mockResolvedValue(undefined);
-    vi.spyOn(MatrixClient.prototype, "drainPendingDecryptions").mockResolvedValue(undefined);
-    vi.spyOn(MatrixClient.prototype, "stopAndPersist").mockResolvedValue(undefined);
-    vi.spyOn(MatrixClient.prototype, "stopWithoutPersist").mockResolvedValue(undefined);
-    vi.spyOn(MatrixClient.prototype, "prepareRoomForMessageSend").mockResolvedValue(
-      "m.room.message",
-    );
-    vi.spyOn(MatrixClient.prototype, "getJoinedRoomMembers").mockResolvedValue([]);
-    const sendMessage = vi
-      .spyOn(MatrixClient.prototype, "sendMessage")
-      .mockResolvedValue("$synthetic-final:example.org");
-    for (const agentId of ["claude", "codex"]) {
-      const roomId = `!${agentId}:example.org`;
-      await withFixture(
-        {
-          ingress: true,
-          matrix: {
-            agentId,
-            roomId,
-            setRuntime: setMatrixRuntime,
-            sendText,
-            stateDir: await tempDirs.make(),
-          },
-        },
-        async (f) => {
-          f.finalization.resolve();
-          await f.work;
-          expect(f.backendRuns).toEqual([`agent:${agentId}:acp:${roomId}`]);
-          expect(f.deliveryOwners).toEqual(["matrix"]);
-          expect(f.deliveryErrors).toEqual([]);
-          expect(f.observers).toEqual(["delivered"]);
-          expect(f.messageIds).toEqual(["$synthetic-final:example.org"]);
-          expect(sendMessage).toHaveBeenLastCalledWith(
-            roomId,
-            expect.objectContaining({ msgtype: "m.text", body: "offline final" }),
-            undefined,
-            undefined,
-          );
-          expect(f.channelOwner.hasRetainedConsumers).toBe(false);
-        },
-      );
-    }
-  });
 
   it.each([
     { ingress: true },

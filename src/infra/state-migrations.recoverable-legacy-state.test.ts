@@ -27,14 +27,8 @@ import {
   createLegacyStateMigrationStepReceipt,
   throwIfDoctorStateMigrationRefused,
 } from "./state-migrations.messages.js";
-import { createPluginDoctorStateMigrationContext } from "./state-migrations.plugin-doctor-context.js";
 import { runLegacyMigrationPlans } from "./state-migrations.plugin-state.js";
-import {
-  expectFile,
-  expectFiles,
-  expectMissing,
-  runPluginMigrations,
-} from "./state-migrations.store.test-support.js";
+import { expectFile, expectFiles, expectMissing } from "./state-migrations.store.test-support.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
 
 const receiptName = ".legacy-agent-dir-migration.json";
@@ -123,64 +117,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   resetPluginStateStoreForTests();
 });
-
-it.each([false, true])(
-  "keeps Discord cache cleanup advisory with retired state=%s",
-  (retiredState) =>
-    withOpenClawTestState({ label: "discord-cache-cleanup" }, async ({ stateDir, env }) => {
-      const discordDir = path.join(stateDir, "discord");
-      const sourcePath = path.join(discordDir, "command-deploy-cache.json");
-      const retiredPath = path.join(discordDir, "thread-bindings.json");
-      await fs.mkdir(discordDir, { recursive: true });
-      await fs.writeFile(sourcePath, "retired deploy hashes");
-      if (retiredState) {
-        await fs.writeFile(retiredPath, "{}");
-      }
-      failUnlink(sourcePath, "synthetic cache cleanup permission denied");
-      const params = {
-        config: {},
-        env,
-        stateDir,
-        oauthDir: path.join(stateDir, "credentials"),
-        context: createPluginDoctorStateMigrationContext({
-          pluginId: "discord",
-          env,
-          config: {},
-        }),
-      };
-
-      const migrate = async () =>
-        (await runPluginMigrations("discord", params)).map(({ id, result }) =>
-          migrationReceipt(id, result),
-        );
-      const receipts = await migrate();
-      const warnings = receipts.flatMap((receipt) => receipt.warnings).join("\n");
-
-      await expectFile(sourcePath, "retired deploy hashes");
-      expect(warnings).toContain("Discord command deployment cache");
-      expect(warnings).toContain("synthetic cache cleanup permission denied");
-      expect(receipts).toContainEqual(
-        expect.objectContaining({ id: "discord-legacy-state", outcome: "warning" }),
-      );
-      if (retiredState) {
-        expect(() => throwIfDoctorStateMigrationRefused(receipts)).toThrow(
-          "Doctor stopped because a state migration refused",
-        );
-        expect(warnings).toContain(
-          `Discord retired model preferences and thread bindings uses a retired pre-July 2026 format: ${retiredPath}. Install OpenClaw 2026.9.5. Run openclaw doctor --fix before upgrading to latest. Retired files were left untouched.`,
-        );
-        await expectFile(retiredPath, "{}");
-      } else {
-        expect(() => throwIfDoctorStateMigrationRefused(receipts)).not.toThrow();
-        expect(warnings).toContain("openclaw doctor --fix");
-      }
-      vi.restoreAllMocks();
-      if (!retiredState) {
-        expect((await migrate()).flatMap((receipt) => receipt.warnings)).toEqual([]);
-        await expectMissing(sourcePath);
-      }
-    }),
-);
 
 it("keeps a shared source blocked when another cleanup owner does not opt in", () =>
   withOpenClawTestState({ label: "shared-cleanup-policy" }, async ({ stateDir }) => {

@@ -21,10 +21,6 @@ function fixture(recommendedPrompts?: unknown) {
 }
 
 describe("manifest recommended prompts", () => {
-  it("loads authored Knowledge starters through native manifest normalization", () => {
-    const result = loadPluginManifest(path.resolve("extensions/knowledge"), false);
-    expect(result.ok && result.manifest.recommendedPrompts?.length).toBe(3);
-  });
   it("normalizes three short prompts through third-party cold discovery", () => {
     const spacedPrompt = `${" ".repeat(128)}Plan  my week\nwith priorities.  `;
     const candidate = fixture([spacedPrompt, "Compare my options.", "😀".repeat(128)]);

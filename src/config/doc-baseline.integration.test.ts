@@ -93,9 +93,9 @@ describe("config doc baseline integration", () => {
     expect(telegramToken.kind).toBe("channel");
     expect(telegramToken.sensitive).toBe(true);
 
-    const twilioToken = requireEntry(byPath, "plugins.entries.voice-call.config.twilio.authToken");
-    expect(twilioToken.kind).toBe("plugin");
-    expect(twilioToken.sensitive).toBe(true);
+    const codexToken = requireEntry(byPath, "plugins.entries.codex.config.appServer.authToken");
+    expect(codexToken.kind).toBe("plugin");
+    expect(codexToken.sensitive).toBe(true);
   });
 
   it("preserves authored help and security metadata without inferred tags", async () => {

@@ -1,8 +1,6 @@
-import path from "node:path";
 import { afterAll, assert, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
-import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -278,22 +276,11 @@ describe("ClawRouter capacity ownership", () => {
     "openai/gpt-6.2-sol",
     "openai/gpt-6-astra",
   ];
-  // The policy comes from the bundled manifest, not a fixture declaration.
-  const withBundledClawRouter = (run: () => Promise<void>) =>
+  const withClawRouter = (run: () => Promise<void>) =>
     withPluginMetadataSnapshotScope(
-      createPluginMetadataSnapshotFixture(
-        loadPluginManifestRegistryCore({
-          installRecords: {},
-          candidates: [
-            {
-              idHint: "clawrouter",
-              rootDir: path.resolve("extensions", "clawrouter"),
-              source: path.resolve("extensions", "clawrouter", "index.ts"),
-              origin: "bundled" as const,
-            },
-          ],
-        }),
-      ),
+      createPluginMetadataSnapshotFixture({
+        plugins: [{ id: "clawrouter", providers: ["clawrouter"], managesOwnAvailability: true }],
+      }),
       run,
       { trustConfigIdentity: true },
     );
@@ -311,7 +298,7 @@ describe("ClawRouter capacity ownership", () => {
 
   it("keeps OpenAI models admitted after Opus and Fable hit ClawRouter's day-long retry floor", async () => {
     const agentDir = clawRouterFixture();
-    await withBundledClawRouter(async () => {
+    await withClawRouter(async () => {
       const store = loadStore(agentDir);
       // A second model's 429 inside the first window would widen a local
       // cooldown to the shared profile and refuse every OpenAI model.
@@ -359,7 +346,7 @@ describe("ClawRouter capacity ownership", () => {
       cooldownReason: "rate_limit",
       lastRateLimitAt: Date.now(),
     });
-    await withBundledClawRouter(async () => {
+    await withClawRouter(async () => {
       expect(blockedModels(loadStore(agentDir))).toEqual([]);
     });
   });
@@ -380,7 +367,7 @@ describe("ClawRouter capacity ownership", () => {
         failureCounts: { timeout: 2 },
         lastFailureAt: now - 60_000,
       });
-      await withBundledClawRouter(async () => {
+      await withClawRouter(async () => {
         const { failedAt, stats } = await failRouterKey(agentDir);
         // Neither the stored deadline nor the stale count carries into the auth window.
         expect(stats).toMatchObject({

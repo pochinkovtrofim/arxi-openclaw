@@ -18,29 +18,24 @@ import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fi
 
 let noDataMigrations: { pluginId: string; migration: PluginDoctorStateMigration }[];
 let recoveryMigrations: { pluginId: string; migration: PluginDoctorStateMigration }[];
-async function bundledMigrations(pluginIds: string[]) {
-  const result: typeof noDataMigrations = [];
-  for (const pluginId of pluginIds) {
-    const { stateMigrations } = await loadBundledPluginFacade<{
-      stateMigrations: PluginDoctorStateMigration[];
-    }>({ pluginId, artifactBasename: "doctor-contract-api.ts" });
-    result.push(...stateMigrations.map((migration) => ({ pluginId, migration })));
-  }
-  return result;
-}
 beforeAll(async () => {
+  type Contract = { stateMigrations: PluginDoctorStateMigration[] };
+  const memory = await loadBundledPluginFacade<Contract>({
+    pluginId: "memory-core",
+    artifactBasename: "doctor-contract-api.ts",
+  });
   const ids = new Set([
-    "crabbox-warm-profile-v3",
-    "discord-legacy-state",
-    "line-pre-drain-spool-rows",
-    "workboard-28-kv-to-sqlite",
     "memory-core-qmd-workspace-retired",
     "memory-core-qmd-file-locks-to-sqlite-leases",
   ]);
-  noDataMigrations = (
-    await bundledMigrations(["crabbox", "discord", "line", "workboard", "memory-core"])
-  ).filter(({ migration }) => ids.has(migration.id));
-  recoveryMigrations = await bundledMigrations(["codex", "voice-call"]);
+  noDataMigrations = memory.stateMigrations
+    .filter((migration) => ids.has(migration.id))
+    .map((migration) => ({ pluginId: "memory-core", migration }));
+  const codex = await loadBundledPluginFacade<Contract>({
+    pluginId: "codex",
+    artifactBasename: "doctor-contract-api.ts",
+  });
+  recoveryMigrations = codex.stateMigrations.map((migration) => ({ pluginId: "codex", migration }));
 });
 
 const tempDirs: string[] = [];
@@ -110,36 +105,20 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "does not claim missing recovery coverage for bundled core-only and disposable migrations (Discord cache present: %s)",
-  async (cachePresent) => {
-    expect(noDataMigrations).toHaveLength(6);
-    const cachePath = path.join(stateDir, "discord", "command-deploy-cache.json");
-    if (cachePresent) {
-      fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-      fs.writeFileSync(cachePath, '{"legacy":"cache"}');
-    }
-    const result = await preparePluginDoctorMigrationResources(noDataMigrations, input);
-    expect(result.resources).toEqual([]);
-    expect(input.warnings).toEqual([]);
-    expect(fs.existsSync(cachePath)).toBe(cachePresent);
-  },
-);
+it("does not claim missing recovery coverage for bundled core-only and disposable migrations", async () => {
+  expect(noDataMigrations).toHaveLength(2);
+  const result = await preparePluginDoctorMigrationResources(noDataMigrations, input);
+  expect(result.resources).toEqual([]);
+  expect(input.warnings).toEqual([]);
+});
 
-it.each(["absent", "default", "configured"] as const)(
-  "declares Codex sidecars and Voice Call SQLite recovery resources for %s state",
+it.each(["absent", "present"] as const)(
+  "declares Codex sidecar recovery resources for %s state",
   async (layout) => {
-    const store = path.join(stateDir, layout === "configured" ? "custom-calls" : "voice-calls");
-    const database = path.join(store, "state", "openclaw.sqlite");
     const sessions = path.join(stateDir, "agents", "main", "sessions");
     const sidecar = path.join(sessions, "session.jsonl.codex-app-server.json");
     const sharedSidecar = path.join(stateDir, "sessions", "old.jsonl.codex-app-server.json");
-    const sources = [database, sidecar, sharedSidecar];
-    if (layout === "configured") {
-      input.config = {
-        plugins: { entries: { "@openclaw/voice-call": { config: { store } } } },
-      };
-    }
+    const sources = [sidecar, sharedSidecar];
     if (layout !== "absent") {
       for (const file of sources) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -151,7 +130,6 @@ it.each(["absent", "default", "configured"] as const)(
       ...(layout === "absent"
         ? []
         : [
-            { path: database, kind: "sqlite" },
             { path: sidecar, kind: "file" },
             { path: sharedSidecar, kind: "file" },
           ]),

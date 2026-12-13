@@ -1,5 +1,3 @@
-import { once } from "node:events";
-import { createServer } from "node:http";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { UsersChannelIdentityResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
@@ -23,7 +21,6 @@ import {
 } from "../../state/user-channel-identity-operations.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -232,71 +229,27 @@ it("allows a configured bundled adapter to link before its channel runtime is re
   expect(await listCanonicalUserChannelIdentities(owner(alice))).toHaveLength(1);
 });
 
-it("links through the real Discord adapter, rejects replay and conflicts, and disconnects through the canonical store", async ({
+it("rejects replay and conflicts, and disconnects through the canonical store", async ({
   signal,
 }) => {
-  const requests: string[] = [];
+  const exchangeIdentity = exchange.getMockImplementation()!;
   let completed = createDeferred();
-  const server = createServer((req, res) => {
-    requests.push(`${req.method} ${req.url}`);
-    const body =
-      req.method === "POST" && req.url === "/api/v10/oauth2/token"
-        ? { access_token: "fixture-token" }
-        : req.method === "GET" && req.url === "/api/v10/users/@me"
-          ? { id: "123456789012345678" }
-          : undefined;
-    res.writeHead(body ? 200 : 404, { "content-type": "application/json" });
-    res.end(JSON.stringify(body ?? {}));
+  exchange.mockImplementation(async (params) => {
+    // Session close follows terminal publication, including the canonical store write.
+    completed.resolve(waitForAbortSignal(params.signal));
+    return exchangeIdentity(params);
   });
-  onTestFinished(() => server[Symbol.asyncDispose]());
-  await once(server.listen(0, "127.0.0.1"), "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected a loopback HTTP address");
-  }
-  vi.stubEnv("DISCORD_API_URL", `http://127.0.0.1:${address.port}/api/v10`);
-  config = {
-    channels: {
-      discord: {
-        activities: { applicationId: "123456789012345678", clientSecret: "fixture-secret" },
-      },
-    },
-  };
-  setRuntimeConfigSnapshot(config);
-  const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
-    pluginId: "discord",
-    artifactBasename: "api.js",
-  });
-  const identityLink = discordPlugin.identityLink!;
-  const prepare = identityLink.prepare;
-  const observedPrepare = vi.spyOn(identityLink, "prepare").mockImplementation(async (...args) => {
-    const adapter = await prepare(...args);
-    return (
-      adapter && {
-        ...adapter,
-        exchange(params) {
-          // Session close follows terminal publication, including the canonical store write.
-          completed.resolve(waitForAbortSignal(params.signal));
-          return adapter.exchange(params);
-        },
-      }
-    );
-  });
-  onTestFinished(() => observedPrepare.mockRestore());
-  setActivePluginRegistry(
-    createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordPlugin }]),
-  );
   const flow = await start();
   expect(new URL(flow.authorizationUrl!).searchParams.get("redirect_uri")).toBe(
     "https://gateway.example/oauth/provider/callback",
   );
   expect(callback(flow)).toBe(403);
-  expect(requests).toEqual([]);
+  expect(exchange).not.toHaveBeenCalled();
   expect(callback(flow, cookie)).toBe(200);
   expect(callback(flow, cookie)).toBe(410);
   await withinTest(completed.promise, signal);
   expect((await terminal(flow)).status).toBe("linked");
-  expect(requests).toEqual(["POST /api/v10/oauth2/token", "GET /api/v10/users/@me"]);
+  expect(exchange).toHaveBeenCalledOnce();
   expect(await listCanonicalUserChannelIdentities(owner(alice))).toEqual([
     {
       profileId: owner(alice),
@@ -312,19 +265,9 @@ it("links through the real Discord adapter, rejects replay and conflicts, and di
     status: "failed",
     message: expect.stringContaining("another profile"),
   });
-  expect(
-    (
-      await rpc(bob, {
-        action: "poll",
-        channelId: "discord",
-        accountId: "default",
-        requestId: flow.requestId,
-      })
-    )[0],
-  ).toBe(false);
-  expect(
-    (await rpc(alice, { action: "disconnect", channelId: "discord", accountId: "default" }))[0],
-  ).toBe(true);
+  const params = { channelId: "discord", accountId: "default" };
+  expect((await rpc(bob, { action: "poll", ...params, requestId: flow.requestId }))[0]).toBe(false);
+  expect((await rpc(alice, { action: "disconnect", ...params }))[0]).toBe(true);
   expect(await listCanonicalUserChannelIdentities(owner(alice))).toEqual([]);
 });
 

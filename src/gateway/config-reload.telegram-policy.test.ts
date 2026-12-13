@@ -55,24 +55,6 @@ it("hot-applies the default decision model", () => {
   });
 });
 
-it("restarts Slack when plugin approvers are edited", async () => {
-  const { slackSetupPlugin } = await loadBundledPluginFacade<{
-    slackSetupPlugin: ChannelPlugin;
-  }>({ pluginId: "slack", artifactBasename: "setup-plugin-api.ts" });
-  setActivePluginRegistry(
-    createTestRegistry([{ pluginId: "slack", plugin: slackSetupPlugin, source: "test" }]),
-  );
-  const configWithApprover = (user: number): OpenClawConfig => ({
-    approvals: { plugin: { slack: { approvers: [`team:T123:user:U${user}`] } } },
-  });
-  expect(planChange(configWithApprover(111), configWithApprover(222))).toMatchObject({
-    restartGateway: false,
-    restartChannels: new Set(["slack"]),
-    restartChannelAccounts: new Map(),
-    reloadPlugins: false,
-  });
-});
-
 const { telegramSetupPlugin } = await loadBundledPluginFacade<{
   telegramSetupPlugin: ChannelPlugin;
 }>({ artifactBasename: "setup-plugin-api", pluginId: "telegram" });

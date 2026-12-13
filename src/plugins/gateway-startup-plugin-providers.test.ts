@@ -49,17 +49,13 @@ function catalog(id: string, provider: ModelCatalogProvider) {
   return { id, modelCatalog: { providers: { [id]: provider } } };
 }
 
-function loadBundledManifest(pluginId: string) {
-  const result = loadPluginManifest(
-    fileURLToPath(new URL(`../../extensions/${pluginId}/`, import.meta.url)),
-  );
-  if (!result.ok) {
-    throw new Error(result.error);
-  }
-  return result.manifest;
+const codex = loadPluginManifest(
+  fileURLToPath(new URL("../../extensions/codex/", import.meta.url)),
+);
+if (!codex.ok) {
+  throw new Error(codex.error);
 }
-const acpxManifest = loadBundledManifest("acpx");
-const codexManifest = loadBundledManifest("codex");
+const codexManifest = codex.manifest;
 type StartupPlugin = Pick<
   PluginManifestRecord,
   "id" | "enabledByDefault" | "activation" | "contracts"
@@ -128,7 +124,11 @@ it.each(["auto-enable", "Gateway startup"])(
 );
 
 describe("auto-enabled plugin startup", () => {
-  const manifestRegistry = startupRegistry(acpxManifest);
+  const manifestRegistry = startupRegistry({
+    id: "acpx",
+    enabledByDefault: true,
+    activation: { onStartup: true },
+  });
   it.each<[string, OpenClawConfig["plugins"], boolean]>([
     ["without a policy", undefined, true],
     ["excluded from allowlist", { allow: ["other"] }, false],

@@ -21,7 +21,7 @@ vi.mock("../../flows/search-setup.js", () => ({
   listSearchProviderOptions: () => mocks.providers,
 }));
 vi.mock("../../plugins/plugin-registry-contributions.js", () => ({
-  resolveManifestContractOwnerPluginId: () => "parallel",
+  resolveManifestContractOwnerPluginId: () => "exa",
 }));
 // mock-isolation: Fixed providers keep installed plugin discovery out of authority checks.
 vi.mock("../../plugins/web-search-providers.runtime.js", () => ({
@@ -38,18 +38,18 @@ import { webSearchHandlers } from "./web-search.js";
 let config: OpenClawConfig;
 
 beforeAll(async () => {
-  const { createParallelWebSearchProvider } = await loadBundledPluginFacade<{
-    createParallelWebSearchProvider: () => WebSearchProviderPlugin;
-  }>({ pluginId: "parallel", artifactBasename: "web-search-contract-api.js" });
-  mocks.providers = [{ ...createParallelWebSearchProvider(), pluginId: "parallel" }];
+  const { createExaWebSearchProvider } = await loadBundledPluginFacade<{
+    createExaWebSearchProvider: () => WebSearchProviderPlugin;
+  }>({ pluginId: "exa", artifactBasename: "web-search-contract-api.js" });
+  mocks.providers = [{ ...createExaWebSearchProvider(), pluginId: "exa" }];
 });
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.beforeImport.mockResolvedValue(undefined);
   config = {
-    tools: { web: { search: { provider: "parallel", cacheTtlMinutes: 0 } } },
-    plugins: { entries: { parallel: { config: { webSearch: { apiKey: "synthetic" } } } } },
+    tools: { web: { search: { provider: "exa", cacheTtlMinutes: 0 } } },
+    plugins: { entries: { exa: { config: { webSearch: { apiKey: "synthetic" } } } } },
   };
   runtimeMocks.catalog.mockImplementation(async () => preparedCatalog());
   runtimeMocks.runtime.mockReturnValue({ id: "openclaw" });
@@ -75,7 +75,7 @@ it.each([
       await boundary.wait();
       return new Response(null, {
         status: 307,
-        headers: { location: "https://api.parallel.ai/v1/redirected-search" },
+        headers: { location: "https://api.exa.ai/v1/redirected-search" },
       });
     });
   }
@@ -99,7 +99,7 @@ it.each([
   expect(fetch).toHaveBeenCalledTimes(stage === "lazy import" ? 0 : succeeded ? 2 : 1);
   expect(options.respond).toHaveBeenCalledWith(
     succeeded,
-    succeeded ? expect.objectContaining({ status: "ok", provider: "parallel" }) : undefined,
+    succeeded ? expect.objectContaining({ status: "ok", provider: "exa" }) : undefined,
     succeeded ? undefined : expect.objectContaining({ code: "UNAVAILABLE" }),
   );
 });

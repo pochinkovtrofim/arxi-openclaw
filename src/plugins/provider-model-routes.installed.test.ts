@@ -18,6 +18,7 @@ import { loadPluginManifest } from "./manifest.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { createProviderModelCatalogIdNormalizer } from "./provider-model-routes.js";
+import { writeArceePolicyPlugin } from "./provider-policy-custody.test-support.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const logical = { provider: "arcee", model: "trinity-large-thinking" };
@@ -35,13 +36,7 @@ describe("installed Arcee catalog identity", () => {
     const bundled = path.join(root, "bundled");
     const pluginRoot = path.join(root, "installed", "arcee");
     fs.mkdirSync(bundled);
-    fs.mkdirSync(pluginRoot, { recursive: true });
-    for (const file of ["provider-policy-api.ts", "package.json", "openclaw.plugin.json"]) {
-      fs.copyFileSync(
-        path.join(process.cwd(), "extensions", "arcee", file),
-        path.join(pluginRoot, file),
-      );
-    }
+    writeArceePolicyPlugin(pluginRoot);
     const loaded = loadPluginManifest(pluginRoot);
     if (!loaded.ok) {
       throw new Error(loaded.error);

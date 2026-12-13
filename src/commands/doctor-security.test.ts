@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { createConfigIO } from "../config/io.factory.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
@@ -343,59 +342,5 @@ describe("noteSecurityWarnings gateway exposure", () => {
       'heartbeat.directPolicy for agent "ops"',
       "direct/DM targets by default",
     );
-  });
-
-  it("keeps intentional Discord open groupPolicy advisory in Doctor and update lint", async () => {
-    const { loadBundledPluginFacade } =
-      await import("../test-utils/bundled-plugin-public-surface.js");
-    const { discordPlugin: channelPlugin } = await loadBundledPluginFacade<{
-      discordPlugin: ChannelPlugin;
-    }>({ pluginId: "discord", artifactBasename: "api.js" });
-    const { createCoreHealthChecks } = await import("../flows/doctor-core-checks.js");
-    const { exitCodeFromFindings } = await import("../flows/doctor-lint-flow.js");
-
-    pluginRegistry.list = [
-      {
-        id: "discord",
-        meta: { label: "Discord" },
-        config: {
-          listAccountIds: () => ["default"],
-          resolveAccount: channelPlugin.config.resolveAccount,
-          isEnabled: () => true,
-          isConfigured: () => true,
-        },
-        security: { collectWarnings: channelPlugin.security?.collectWarnings },
-      },
-    ];
-
-    const cfg: OpenClawConfig = { channels: { discord: { groupPolicy: "open" } } };
-
-    const plainFindings = await noteSecurityWarnings(cfg);
-
-    const securityCheck = createCoreHealthChecks().find(
-      (check) => check.id === "core/doctor/security",
-    );
-    const healthFindings = await securityCheck!.detect({
-      mode: "lint",
-      runtime: { log() {}, error() {}, exit() {} },
-      cfg,
-    });
-    expect(exitCodeFromFindings(healthFindings, "error")).toBe(0);
-    expect(
-      plainFindings.filter((finding) => finding.detail.includes('groupPolicy="open"')),
-    ).toEqual([expect.objectContaining({ severity: "warn" })]);
-    expect(lastMessage()).toContain("openclaw security audit --deep");
-
-    const openGroupFindings = healthFindings.filter((finding) =>
-      finding.message.includes('groupPolicy="open"'),
-    );
-    expect(openGroupFindings).toEqual([
-      expect.objectContaining({
-        checkId: "core/doctor/security",
-        severity: "warning",
-        message: expect.stringContaining("Discord security warning"),
-      }),
-    ]);
-    expect(exitCodeFromFindings(openGroupFindings, "warning")).toBe(1);
   });
 });

@@ -365,10 +365,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["docs/reference/templates/roles/**"],
   })),
   {
-    testFile: "src/gateway/server-methods/send.scheduled-reads.integration.test.ts",
-    watchGlobs: ["extensions/discord/src/**/*.ts"],
-  },
-  {
     testFile: "src/system-agent/setup-inference.groq-external.integration.test.ts",
     watchGlobs: ["extensions/groq/**"],
   },
@@ -1009,10 +1005,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/state/openclaw-state-read.worker.ts",
       "src/state/user-profiles.worker.ts",
     ],
-  },
-  {
-    testFile: "src/gateway/server-methods/send.scheduled-reads.integration.test.ts",
-    watchGlobs: ["extensions/discord/api.ts"],
   },
   ...[
     "src/gateway/server-methods/sessions-describe-catalog.test.ts",

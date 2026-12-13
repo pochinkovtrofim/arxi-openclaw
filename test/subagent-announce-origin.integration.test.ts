@@ -147,13 +147,8 @@ describe("resolveAnnounceOrigin threaded route targets", () => {
 });
 
 describe("resolveSubagentCompletionOrigin", () => {
-  beforeEach(async () => {
-    const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
-      pluginId: "slack",
-      artifactBasename: "api.js",
-    });
+  beforeEach(() => {
     setPlugins(
-      registered(slackPlugin),
       registered(createChannelTestPluginBase({ id: "discord" })),
       registered(foldedChatPlugin),
       pluginWithMessaging("matrix", {
@@ -178,17 +173,14 @@ describe("resolveSubagentCompletionOrigin", () => {
     });
   }
 
-  it.each(["slack", "folded-chat"])(
-    "preserves a thread for case-folded %s targets",
-    async (channel) => {
-      registerTestSessionBindings(channel, "acct-1", [makeBinding(channel, "C123")]);
-      const requester = { ...destination(channel, "channel:c123", "reply-1"), accountId: "acct-1" };
-      expect(await complete(requester)).toEqual({
-        ...requester,
-        to: channel === "slack" ? "channel:c123" : "channel:C123",
-      });
-    },
-  );
+  it("preserves a thread for case-folded targets", async () => {
+    registerTestSessionBindings("folded-chat", "acct-1", [makeBinding("folded-chat", "C123")]);
+    const requester = {
+      ...destination("folded-chat", "channel:c123", "reply-1"),
+      accountId: "acct-1",
+    };
+    expect(await complete(requester)).toEqual({ ...requester, to: "channel:C123" });
+  });
 
   it("retargets distinct case-sensitive conversations", async () => {
     registerTestSessionBindings("matrix", "acct-1", [makeBinding("matrix", "!room:server")]);

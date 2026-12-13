@@ -46,10 +46,10 @@ beforeAll(async () => {
       ({ collectConfigAssignments } = runtime);
     }),
     loadBundledPluginFacade<object>({
-      pluginId: "mattermost",
+      pluginId: "telegram",
       artifactBasename: "secret-contract-api.js",
     }).then((contract) => {
-      contracts.set("mattermost", contract);
+      contracts.set("telegram", contract);
     }),
   ]);
 });
@@ -75,8 +75,7 @@ const cases: Array<[string, string[], Record<string, unknown>]> = [
       "models.providers.sample.request.proxy.url": "http://proxy.example:8080",
     },
   ],
-  ["channels.mattermost.accounts.sample", ["botToken"], {}],
-  ["plugins.entries.typesafe.config", ["apiKey"], { "plugins.entries.typesafe.enabled": true }],
+  ["channels.telegram.accounts.sample", ["botToken"], {}],
   ["gateway.auth", ["password"], { "gateway.auth.mode": "password" }],
   [
     "gateway.remote",
@@ -110,9 +109,6 @@ test.each(cases)(
     await collectConfigAssignments({
       config: resolvedConfig,
       context,
-      loadablePluginOrigins: prefix.startsWith("plugins.")
-        ? new Map([["typesafe", "bundled" as const]])
-        : undefined,
     });
     const resolved = await resolveSecretRefValues(
       context.assignments.map(({ ref }) => ref),

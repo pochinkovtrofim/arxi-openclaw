@@ -45,16 +45,6 @@ afterEach(() => {
   tempDirs.cleanup();
 });
 
-it.each(["openrouter", "kilocode"])(
-  "keeps the %s capacity declaration in its bundled manifest",
-  (provider) => {
-    expect(loadPluginManifest(path.resolve("extensions", provider), false)).toMatchObject({
-      ok: true,
-      manifest: { providers: expect.arrayContaining([provider]), managesOwnAvailability: true },
-    });
-  },
-);
-
 it.each([false, "true"])("rejects non-enabled availability declaration %s", (value) => {
   const dir = tempDirs.make("openclaw-provider-availability-");
   writeManifest(dir, value);

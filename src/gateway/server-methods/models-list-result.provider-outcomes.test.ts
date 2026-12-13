@@ -1,12 +1,10 @@
-import path from "node:path";
-import { assert, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import { markPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
-import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
@@ -283,11 +281,8 @@ it("does not apply one profile rejection to a different selected profile", () =>
 });
 
 it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (managed) => {
-  const bundled = loadPluginManifest(path.resolve("extensions", "clawrouter"), false);
-  assert(bundled.ok);
-  expect(bundled.manifest.managesOwnAvailability).toBe(true);
   const scopedMetadataSnapshot = createPluginMetadataSnapshotFixture({
-    plugins: [{ ...bundled.manifest, managesOwnAvailability: managed }],
+    plugins: [{ id: "clawrouter", providers: ["clawrouter"], managesOwnAvailability: managed }],
   });
   const limited = "anthropic/limited";
   const sibling = "openai/healthy";

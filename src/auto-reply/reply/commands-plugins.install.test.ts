@@ -278,17 +278,17 @@ describe("handleCommands /plugins install", () => {
     mocks.persist.mockResolvedValue({});
 
     await withInstallWorkspace(async (workspaceDir) => {
-      const result = await runInstall("/plugins install discord", workspaceDir);
+      const result = await runInstall("/plugins install telegram", workspaceDir);
 
-      expect(result?.reply?.text).toContain('Installed plugin "discord"');
-      expect(result?.reply?.text).toContain('Using bundled plugin "discord"');
+      expect(result?.reply?.text).toContain('Installed plugin "telegram"');
+      expect(result?.reply?.text).toContain('Using bundled plugin "telegram"');
       expect(mocks.npm).not.toHaveBeenCalled();
       expect(mocks.path).not.toHaveBeenCalled();
-      expectPersistedInstall("discord", {
+      expectPersistedInstall("telegram", {
         source: "path",
-        spec: "discord",
-        sourcePath: expect.stringContaining("extensions/discord"),
-        installPath: expect.stringContaining("extensions/discord"),
+        spec: "telegram",
+        sourcePath: expect.stringContaining("extensions/telegram"),
+        installPath: expect.stringContaining("extensions/telegram"),
       });
     });
   });
@@ -322,12 +322,12 @@ describe("handleCommands /plugins install", () => {
     // resolve bundled sources to dist/extensions, not the source tree.
     const { getProcessBundledPluginSources } = await import("../../plugins/bundled-sources.js");
     const bundledPath =
-      getProcessBundledPluginSources().get("discord")?.localPath ??
-      path.resolve("extensions/discord");
+      getProcessBundledPluginSources().get("telegram")?.localPath ??
+      path.resolve("extensions/telegram");
     mocks.path.mockResolvedValue({
       ok: true,
-      pluginId: "discord",
-      targetDir: "/tmp/discord",
+      pluginId: "telegram",
+      targetDir: "/tmp/telegram",
       version: "1.0.0",
       extensions: ["index.js"],
     });
@@ -336,16 +336,16 @@ describe("handleCommands /plugins install", () => {
     await withInstallWorkspace(async (workspaceDir) => {
       const result = await runInstall(`/plugins install ${bundledPath}`, workspaceDir);
 
-      expect(result?.reply?.text).toContain('Installed plugin "discord"');
+      expect(result?.reply?.text).toContain('Installed plugin "telegram"');
       expect(result?.reply?.text).not.toContain("outside ClawHub review");
       expectObjectFields(mockFirstObjectArg(mocks.path), {
         path: bundledPath,
         mode: "install",
       });
-      expectPersistedInstall("discord", {
+      expectPersistedInstall("telegram", {
         source: "path",
         sourcePath: bundledPath,
-        installPath: "/tmp/discord",
+        installPath: "/tmp/telegram",
         version: "1.0.0",
       });
     });

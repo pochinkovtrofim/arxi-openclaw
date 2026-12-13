@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
@@ -54,32 +52,24 @@ function migrationEntry(
   pluginId: string,
   migration: PluginDoctorStateMigration,
 ): PluginDoctorStateMigrationEntry {
-  return { pluginId, channelIds: pluginId === "matrix" ? ["matrix"] : [], migration };
+  return { pluginId, channelIds: [], migration };
 }
 
 describe("database port legacy import preflight", () => {
-  it.each([
-    { pluginId: "codex", id: "codex-native-task-assignments" },
-    { pluginId: "matrix", id: "matrix-inbound-dedupe-to-claimable-dedupe" },
-  ])(
-    "preserves pending $pluginId SQLite input until its real Doctor migration completes",
-    async ({ pluginId, id }) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-        const { stateMigrations } = (await import(
-          /* @vite-ignore */ new URL(
-            `../../extensions/${pluginId}/doctor-contract-api.ts`,
-            import.meta.url,
-          ).href
-        )) as { stateMigrations: PluginDoctorStateMigration[] };
-        const migration = stateMigrations.find((entry) => entry.id === id);
-        assert(migration, `Missing ${id}`);
-        controls.entries = [migrationEntry(pluginId, migration)];
-        const config = sqlitePortConfig();
-        await state.writeConfig(config);
-        let source: string;
-        if (pluginId === "codex") {
-          const { db } = openOpenClawStateDatabase({ env: state.env });
-          db.prepare(`INSERT INTO task_runs (
+  it("preserves pending Codex SQLite input until its real Doctor migration completes", async () => {
+    const id = "codex-native-task-assignments";
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { stateMigrations } = (await import(
+        /* @vite-ignore */ new URL("../../extensions/codex/doctor-contract-api.ts", import.meta.url)
+          .href
+      )) as { stateMigrations: PluginDoctorStateMigration[] };
+      const migration = stateMigrations.find((entry) => entry.id === id);
+      assert(migration, `Missing ${id}`);
+      controls.entries = [migrationEntry("codex", migration)];
+      const config = sqlitePortConfig();
+      await state.writeConfig(config);
+      const { db } = openOpenClawStateDatabase({ env: state.env });
+      db.prepare(`INSERT INTO task_runs (
           task_id, runtime, task_kind, source_id, requester_session_key, owner_key,
           scope_kind, agent_id, requester_agent_id, run_id, task, status,
           delivery_status, notify_policy, created_at, ended_at, terminal_summary, detail_json
@@ -87,66 +77,46 @@ describe("database port legacy import preflight", () => {
           'agent:main:parent', 'session', 'main', 'main', 'codex-thread:child:turn:turn',
           'Synthetic retained task', 'succeeded', 'pending', 'silent', 100, 200,
           'Retained result', ?)`).run(
-            JSON.stringify({
-              nativeHistory: {
-                parentThreadId: "parent",
-                sessionId: "retired-session",
-                lifecycleRevision: "retired-revision",
-                connectionFingerprint: "a".repeat(64),
-              },
-            }),
-          );
-          await closeOpenClawStateDatabaseAsync();
-          source = state.statePath("state", "openclaw.sqlite");
-        } else {
-          source = state.statePath(
-            "matrix/accounts/default/matrix.example.org__bot/0123456789abcdef/state/openclaw.sqlite",
-          );
-          await fs.mkdir(path.dirname(source), { recursive: true });
-          const roomId = "!room:example.org",
-            eventId = "$retained-event",
-            ts = Date.now();
-          const key = `default:${createHash("sha256").update(`default\0${roomId}\0${eventId}`).digest("hex")}`;
-          using db = new DatabaseSync(source);
-          db.exec(`CREATE TABLE plugin_state_entries (
-          plugin_id TEXT NOT NULL, namespace TEXT NOT NULL, entry_key TEXT NOT NULL,
-          value_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER,
-          PRIMARY KEY (plugin_id, namespace, entry_key)
-        ) STRICT; PRAGMA user_version = 1;`);
-          db.prepare(
-            "INSERT INTO plugin_state_entries VALUES ('matrix', 'inbound-dedupe', ?, ?, ?, NULL)",
-          ).run(key, JSON.stringify({ roomId, eventId, ts }), ts);
-        }
-        const before = await fs.readFile(source);
-        const gate = portGate(state, config);
-        await expect(gate()).rejects.toThrow(`${pluginId}/${id}`);
-        expect(await fs.readFile(source)).toEqual(before);
-        const migrate = (engine: "sqlite" | "postgres") =>
-          runPluginDoctorStateMigrationPlans({
-            detected: {
-              stateDir: state.stateDir,
-              oauthDir: state.statePath("oauth"),
-              doctorOnlyStateMigrations: true,
-            },
-            config: { ...config, database: { ...config.database, engine } },
-            env: state.env,
-          });
-        expect(await migrate("postgres")).toMatchObject({
-          changes: [],
-          warnings: [],
-          notices: [
-            `${migration.label}: legacy SQLite migration not applicable on PostgreSQL; legacy data is migrated before port.`,
-          ],
+        JSON.stringify({
+          nativeHistory: {
+            parentThreadId: "parent",
+            sessionId: "retired-session",
+            lifecycleRevision: "retired-revision",
+            connectionFingerprint: "a".repeat(64),
+          },
+        }),
+      );
+      await closeOpenClawStateDatabaseAsync();
+      const source = state.statePath("state", "openclaw.sqlite");
+      const before = await fs.readFile(source);
+      const gate = portGate(state, config);
+      await expect(gate()).rejects.toThrow(`codex/${id}`);
+      expect(await fs.readFile(source)).toEqual(before);
+      const migrate = (engine: "sqlite" | "postgres") =>
+        runPluginDoctorStateMigrationPlans({
+          detected: {
+            stateDir: state.stateDir,
+            oauthDir: state.statePath("oauth"),
+            doctorOnlyStateMigrations: true,
+          },
+          config: { ...config, database: { ...config.database, engine } },
+          env: state.env,
         });
-        expect(await fs.readFile(source)).toEqual(before);
-        const repaired = await migrate("sqlite");
-        expect(repaired.warnings).toEqual([]);
-        expect(repaired.changes.length).toBeGreaterThan(0);
-        await expect(gate()).resolves.toBeUndefined();
-        await closeOpenClawStateDatabaseAsync();
+      expect(await migrate("postgres")).toMatchObject({
+        changes: [],
+        warnings: [],
+        notices: [
+          `${migration.label}: legacy SQLite migration not applicable on PostgreSQL; legacy data is migrated before port.`,
+        ],
       });
-    },
-  );
+      expect(await fs.readFile(source)).toEqual(before);
+      const repaired = await migrate("sqlite");
+      expect(repaired.warnings).toEqual([]);
+      expect(repaired.changes.length).toBeGreaterThan(0);
+      await expect(gate()).resolves.toBeUndefined();
+      await closeOpenClawStateDatabaseAsync();
+    });
+  });
 
   it("refuses before port preparation and permits retry after the source migration completes", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

@@ -1,16 +1,45 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { collectPluginSchemaMetadataCore } from "../config/channel-config-metadata.js";
 import { buildConfigSchemaCore, lookupConfigSchema } from "../config/schema.js";
 import { validateConfigObjectRawWithPlugins } from "../config/validation.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
+import { writeArtifacts } from "./public-surface.test-support.js";
+import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
 
-// Load the public manifest only; config validation must not activate provider runtime.
-const rootDir = path.resolve("extensions/vllm");
+const tempDirs: string[] = [];
+afterAll(() => cleanupTrackedTempDirs(tempDirs));
+const rootDir = makeTrackedTempDir("openclaw-model-params", tempDirs);
+writeArtifacts(rootDir, {
+  "index.js": "throw new Error('config validation must not activate provider runtime');",
+  "openclaw.plugin.json": {
+    id: "vllm",
+    providers: ["vllm"],
+    providerRequest: {
+      providers: {
+        vllm: {
+          family: "vllm",
+          modelParamsSchema: {
+            type: "object",
+            additionalProperties: true,
+            properties: {
+              priorityScheduling: {
+                type: "boolean",
+                title: "Priority scheduling",
+                description: "Requires the server to run with --scheduling-policy priority.",
+              },
+            },
+          },
+        },
+      },
+    },
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+  },
+});
 const manifestRegistry = loadPluginManifestRegistryCore({
   installRecords: {},
   candidates: [
-    { idHint: "vllm", rootDir, source: path.join(rootDir, "index.ts"), origin: "bundled" },
+    { idHint: "vllm", rootDir, source: path.join(rootDir, "index.js"), origin: "bundled" },
   ],
 });
 const model = (type: string) => ({

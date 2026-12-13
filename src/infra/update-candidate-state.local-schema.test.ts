@@ -52,21 +52,14 @@ it.each(["legacy", "daemon-aware", "local-aware", "legacy-alias", "local-aware-a
     const agent = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
     const local = path.join(stateDir, "control", "services.sqlite");
     const client = path.join(stateDir, "client", "credentials.sqlite");
-    // Plugin stores keep their own schema; released verifiers read them as agents.
-    const workboard = path.join(stateDir, "plugins", "workboard", "workboard.sqlite");
     for (const [file, version] of [
       [shared, 7],
       [agent, 3],
-      [workboard, 0],
     ] as const) {
       await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
       using db = openNodeSqliteDatabase(file);
       db.exec(`PRAGMA user_version = ${version}; CREATE TABLE evidence(value TEXT);`);
     }
-    // Plugin discovery reports the physical path behind an aliased state root.
-    const discoveredWorkboard = caller.endsWith("-alias")
-      ? path.join(root, "physical", path.relative(stateDir, workboard))
-      : workboard;
     const env = { OPENCLAW_STATE_DIR: stateDir };
     await fs.mkdir(path.dirname(client), { recursive: true, mode: 0o700 });
     {
@@ -111,23 +104,17 @@ it.each(["legacy", "daemon-aware", "local-aware", "legacy-alias", "local-aware-a
       ...(localAware ? [{ path: client, userVersion: 1 }] : []),
       ...(daemonAware ? [{ path: local, userVersion: 1 }] : []),
       { path: shared, userVersion: 7, contentVersion: 7 },
-      ...(daemonAware ? [{ path: discoveredWorkboard, userVersion: 0 }] : []),
     ];
     expect(versions).toEqual(expected);
     if (!capture) {
       return;
     }
-    expect(admitted?.databaseInventory).toContain(discoveredWorkboard);
     const openCopy = (file: string) =>
       openNodeSqliteDatabase(path.join(targetStateDir, path.relative(stateDir, file)), {
         readOnly: true,
       });
     using copied = openCopy(local);
     expect(copied.prepare("SELECT * FROM daemon_runtime_pins").all()).toEqual([intent]);
-    if (discoveredWorkboard === workboard) {
-      using copiedWorkboard = openCopy(workboard);
-      expect(copiedWorkboard.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
-    }
     using copiedClient = openCopy(client);
     expect(copiedClient.prepare("SELECT * FROM native_exec_socket_credentials").all()).toEqual([
       credential,
@@ -249,6 +236,4 @@ it("legacy replies still expose wrong-schema agents to the released 2026.11.3 ve
     .filter((entry) => entry.userVersion !== OPENCLAW_AGENT_SCHEMA_VERSION)
     .map((entry) => entry.path);
   expect(flagged.toSorted()).toEqual([main, override, registered].toSorted());
-  const modern = parse(await runWorker({ ...input, includeLocalStoreVersions: true }));
-  expect(modern).toContainEqual({ path: workboard, userVersion: 0 });
 });

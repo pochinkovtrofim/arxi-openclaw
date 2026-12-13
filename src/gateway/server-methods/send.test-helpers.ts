@@ -1,5 +1,4 @@
-import { onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { onTestFinished } from "vitest";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -219,65 +218,4 @@ export function createMessageActionTurnClientForTests(params: {
       releaseAgentRunDelegatedAuthority(delegatedAuthority);
     },
   };
-}
-
-export function createDeferredJsonResponse(value: unknown) {
-  const accepted = createDeferred(),
-    release = createDeferred();
-  return {
-    accepted,
-    release,
-    respond: async () =>
-      new Response(
-        new ReadableStream<Uint8Array>({
-          async start(controller) {
-            accepted.resolve();
-            await release.promise;
-            controller.enqueue(new TextEncoder().encode(JSON.stringify(value)));
-            controller.close();
-          },
-        }),
-        {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        },
-      ),
-  };
-}
-
-type DiscordHttpRequest = Pick<Request, "method" | "headers"> & { path: string };
-
-export function createDiscordHttpFixture({
-  channelId,
-  guildId,
-  handle,
-}: {
-  channelId: string;
-  guildId: string;
-  handle: (request: DiscordHttpRequest & { init?: RequestInit }) => Promise<Response | undefined>;
-}) {
-  const httpRequests: DiscordHttpRequest[] = [];
-  const unexpectedRequests: string[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn<typeof fetch>(async (input, init) => {
-      const { url: rawUrl, method, headers } = new Request(input, init);
-      const url = new URL(rawUrl);
-      const request = { method, path: url.pathname, headers };
-      httpRequests.push(request);
-      if (url.origin === "https://discord.com") {
-        if (method === "GET" && request.path === `/api/v10/channels/${channelId}`) {
-          return Response.json({ id: channelId, guild_id: guildId, type: 0, name: "fixture" });
-        }
-        const response = await handle({ ...request, init });
-        if (response) {
-          return response;
-        }
-      }
-      const unexpected = `Unexpected fake Discord request: ${method} ${url.pathname}`;
-      unexpectedRequests.push(unexpected);
-      throw new Error(unexpected);
-    }),
-  );
-  return { httpRequests, unexpectedRequests };
 }

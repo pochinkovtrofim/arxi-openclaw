@@ -36,14 +36,19 @@ async function preparePdfTool(
   authMode: "api_key" | "token" = "api_key",
   extra: { activeModel?: PdfToolActiveModel } = {},
 ) {
-  const artifact = { pluginId, artifactBasename: "api.js" };
   const provider =
     pluginId === "openai"
       ? (
-          await loadBundledPluginFacade<{ buildOpenAIProvider: () => ProviderPlugin }>(artifact)
+          await loadBundledPluginFacade<{ buildOpenAIProvider: () => ProviderPlugin }>({
+            pluginId: "openai",
+            artifactBasename: "api.js",
+          })
         ).buildOpenAIProvider()
       : (
-          await loadBundledPluginFacade<{ buildAnthropicProvider: () => ProviderPlugin }>(artifact)
+          await loadBundledPluginFacade<{ buildAnthropicProvider: () => ProviderPlugin }>({
+            pluginId: "anthropic",
+            artifactBasename: "api.js",
+          })
         ).buildAnthropicProvider();
   const pluginRegistry = createEmptyPluginRegistry();
   pluginRegistry.providers.push({
@@ -316,7 +321,9 @@ it("falls back to local extraction when native Anthropic PDF call rejects 401 wi
     const profileId = "anthropic:stale-key";
     await persistAuthProfileBatch({
       agentDir,
-      profiles: [{ profileId, credential: { type: "api_key", provider: "anthropic", key: "bad-key" } }],
+      profiles: [
+        { profileId, credential: { type: "api_key", provider: "anthropic", key: "bad-key" } },
+      ],
     });
     const model = { primary: "anthropic/claude-opus-4-6" };
     const config: OpenClawConfig = {
@@ -358,7 +365,9 @@ it("falls back to local extraction when native Anthropic PDF call rejects 401 wi
     });
     const result = await tool.execute("pdf-401-fallback", { pdf: "/tmp/doc.pdf" });
     expect(analyzeSpy).toHaveBeenCalledTimes(1);
-    expect(result.content).toEqual([{ type: "text", text: "[PDF text]\nRecovered text after 401" }]);
+    expect(result.content).toEqual([
+      { type: "text", text: "[PDF text]\nRecovered text after 401" },
+    ]);
     expect(result.details).toMatchObject({ transport: "native", native: false });
   });
 });

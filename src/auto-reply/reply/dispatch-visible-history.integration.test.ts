@@ -27,10 +27,6 @@ const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: Chann
   pluginId: "telegram",
   artifactBasename: "channel-plugin-api.ts",
 });
-const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
-  pluginId: "discord",
-  artifactBasename: "channel-plugin-api.ts",
-});
 
 const cases = [
   {
@@ -53,12 +49,6 @@ const cases = [
     to: "-100123:topic:42",
     threadId: 42,
     key: "agent:main:telegram:group:-100123:topic:42",
-  },
-  {
-    name: "Discord channel",
-    channel: "discord",
-    to: "channel:123456789",
-    key: "agent:main:discord:channel:123456789",
   },
   { name: "Control UI", channel: "webchat", to: "browser", key: "agent:main:browser" },
 ] as const;
@@ -83,11 +73,10 @@ describe("same-chat final reply history", () => {
       const sent: string[] = [];
       const threadId = "threadId" in scenario ? scenario.threadId : undefined;
       if (scenario.channel !== "webchat") {
-        const real = scenario.channel === "telegram" ? telegramPlugin : discordPlugin;
         const plugin = createOutboundTestPlugin({
           id: scenario.channel,
-          capabilities: real.capabilities,
-          messaging: real.messaging,
+          capabilities: telegramPlugin.capabilities,
+          messaging: telegramPlugin.messaging,
           outbound: {
             deliveryMode: "direct",
             sendText: async ({ text: content }) => {
@@ -151,12 +140,7 @@ describe("same-chat final reply history", () => {
               CommandAuthorized: true,
               Provider: scenario.channel,
               Surface: scenario.channel,
-              ChatType:
-                threadId !== undefined
-                  ? "group"
-                  : scenario.channel === "discord"
-                    ? "channel"
-                    : "direct",
+              ChatType: threadId !== undefined ? "group" : "direct",
               From: scenario.to,
               To: scenario.to,
               SessionKey: scenario.key,

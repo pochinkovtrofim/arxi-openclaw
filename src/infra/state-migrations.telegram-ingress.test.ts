@@ -11,14 +11,14 @@ import { createPluginDoctorStateMigrationContext } from "./state-migrations.plug
 import {
   expectFile as expectBytes,
   expectMissing,
-  runPluginMigrations,
+  runTelegramMigrations,
 } from "./state-migrations.store.test-support.js";
 
 type MigrationInput = Parameters<PluginDoctorStateMigration["detectLegacyState"]>[0];
 const receivedAt = Date.now() - 60_000;
 
 async function runDetectedMigrations(input: MigrationInput) {
-  return (await runPluginMigrations("telegram", input)).map(({ result }) => result);
+  return (await runTelegramMigrations(input)).map(({ result }) => result);
 }
 
 function expectSingleWarning(

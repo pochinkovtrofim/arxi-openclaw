@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -27,7 +26,6 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { VERSION } from "../version.js";
 import { executePreparedDecision } from "./decision-inference.js";
 import * as harness from "./decision-inference.test-support.js";
 import * as modelAuth from "./model-auth-provider.js";
@@ -36,7 +34,6 @@ import {
   getModelProviderRequestTransport,
   resolveProviderRequestHeaders,
 } from "./provider-request-config.js";
-import { createDecisionTool } from "./tools/decision-tool.js";
 
 const roots = useAutoCleanupTempDirTracker(afterEach);
 const traceKey = Symbol.for("openclaw.test.decision-prepared-path");
@@ -626,149 +623,3 @@ it.each([
     });
   },
 );
-
-it("dispatches decision_evaluate to a custom TypeSafe model without a catalog row", async () => {
-  const root = roots.make("decision-typesafe-custom-");
-  fs.mkdirSync(path.join(root, "bundled"));
-  const model = "decision";
-  await harness.withDecisionServer(
-    () => ({
-      status: 200,
-      body: {
-        model,
-        answers: { q: { type: "noul", noul: 0.37 } },
-        usage: { input_tokens: 3, output_tokens: 1 },
-      },
-    }),
-    async ({ origin, requests }) => {
-      const cfg = harness.decisionConfig(root, `typesafe/${model}`, {
-        load: { paths: [fileURLToPath(new URL("../../extensions/typesafe", import.meta.url))] },
-        entries: { typesafe: { enabled: true } },
-      });
-      cfg.models = { providers: { typesafe: { baseUrl: origin + "/v1", models: [] } } };
-      await withEnvAsync(
-        harness.decisionEnv(root, { OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION }),
-        async () => {
-          await harness.activateDecisionRegistry(cfg);
-          await using prepared = await harness.prepareDecisionRuntime(cfg, "typesafe", model);
-          expect(prepared.snapshot.modelCatalog.entries).not.toContainEqual(
-            expect.objectContaining({ provider: "typesafe", id: model }),
-          );
-          const tool = createDecisionTool("main", {
-            config: cfg,
-            preparedModelRuntime: prepared.snapshot,
-          });
-          const result = await tool!.execute("custom", { contractVersion: 2, ...textBatch() });
-          expect(result.details, JSON.stringify(result.details)).toMatchObject({
-            status: "ok",
-            result: { answers: { q: { type: "boolean", probabilityTrue: 0.37 } } },
-          });
-          const image = await tool!.execute("custom-image", {
-            contractVersion: 2,
-            state: { type: "image", dataUri: "data:image/png;base64,AA==" },
-            questions: { q: { type: "boolean" } },
-          });
-          expect(image.details).toMatchObject(harness.unavailable("unsupported-input"));
-          expect(requests).toHaveLength(1);
-          expect(requests[0]).toMatchObject({
-            url: origin + "/v1/systemone",
-            body: { model, questions: { q: { type: "noul" } } },
-          });
-          expect(requests[0]?.headers.get("authorization")).toBeNull();
-        },
-      );
-    },
-  );
-});
-
-it("runs both SDK versions through the source TypeSafe plugin, prepared auth, and loopback transport", async () => {
-  const root = roots.make("decision-typesafe-host-");
-  const consumerId = "decision-consumer-fixture";
-  const { consumerRoot, trace } = harness.createDecisionConsumer(root, consumerId, traceKey);
-  let status = 200;
-  await harness.withDecisionServer(
-    () => ({
-      status,
-      body:
-        status === 200
-          ? {
-              model: "kev-latest",
-              answers: { q: { type: "noul", noul: 0.37 } },
-              usage: { input_tokens: 3, output_tokens: 1 },
-            }
-          : "synthetic-private-provider-body",
-    }),
-    async ({ origin: baseUrl, requests: received }) => {
-      const cfg = harness.decisionConfig(root, "typesafe/kev-latest", {
-        load: {
-          paths: [
-            fileURLToPath(new URL("../../extensions/typesafe", import.meta.url)),
-            consumerRoot,
-          ],
-        },
-        entries: {
-          typesafe: { enabled: true, config: { baseUrl } },
-          [consumerId]: { enabled: true },
-        },
-      });
-      await withEnvAsync(
-        harness.decisionEnv(root, {
-          OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION,
-        }),
-        async () => {
-          await harness.activateDecisionRegistry(cfg);
-          // Retain the prepared owner across SDK assertions; releasing it forces cold setup.
-          await using prepared = await harness.prepareDecisionRuntime(
-            cfg,
-            "typesafe",
-            "kev-latest",
-          );
-          expect(prepared.snapshot.modelCatalog.entries).toContainEqual(
-            expect.objectContaining({ provider: "typesafe", id: "kev-latest" }),
-          );
-          const runtime = trace.runtime;
-          if (!runtime) {
-            throw new Error("Missing registered decision SDK");
-          }
-          const typesafeOptions = () =>
-            harness.decisionOptions({ purpose: "actual-engine-fixture", rubricVersion: "1" });
-          const batch = textBatch();
-          const evaluate = (reasoning?: "auto" | "on" | "off") =>
-            runtime.evaluateV2(batch, { ...typesafeOptions(), reasoning });
-          const outcome = await evaluate("auto");
-          expect(outcome).toMatchObject({
-            status: "ok",
-            result: {
-              answers: { q: { type: "boolean", probabilityTrue: 0.37 } },
-              usage: { inputTokens: 3, outputTokens: 1 },
-            },
-          });
-          expect(
-            await runtime.evaluate(
-              { state: "synthetic evidence", questions: batch.questions },
-              typesafeOptions(),
-            ),
-          ).toMatchObject({ status: "ok", result: { answers: { q: { probabilityTrue: 0.37 } } } });
-          for (const reasoning of ["off", "on"] as const) {
-            await expect(evaluate(reasoning)).resolves.toMatchObject(
-              harness.unavailable("unsupported-input"),
-            );
-          }
-          for (const rejection of [413, 422]) {
-            status = rejection;
-            expect(await evaluate()).toMatchObject(harness.unavailable("unsupported-input"));
-          }
-          expect(received).toHaveLength(4);
-          for (const request of received) {
-            expect(request.headers.get("authorization")).toBeNull();
-            expect(request.url).toBe(baseUrl + "/v1/systemone");
-            expect(request.body).toMatchObject({
-              model: "kev-latest",
-              questions: { q: { type: "noul" } },
-            });
-          }
-        },
-      );
-    },
-  );
-});

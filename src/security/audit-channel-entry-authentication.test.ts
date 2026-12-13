@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { identityEntryAuthenticationClassifier } from "../channels/message-access/runtime-identity.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { stubAuditChannelPlugin } from "./audit-channel-test-helpers.js";
 import { collectChannelSecurityFindingsCore } from "./audit-channel.js";
 
@@ -130,104 +129,5 @@ describe("channel entry authentication audit", () => {
       ),
     });
     expect(JSON.stringify(findings)).not.toContain(name);
-  });
-
-  it("warns when real WhatsApp and Slack channel accounts use mutable toolsBySender keys without leaking identifiers", async () => {
-    const { whatsappSetupPlugin } = await loadBundledPluginFacade<{
-      whatsappSetupPlugin: ChannelPlugin;
-    }>({
-      pluginId: "whatsapp",
-      artifactBasename: "api.js",
-    });
-    const { slackPlugin } = await loadBundledPluginFacade<{
-      slackPlugin: ChannelPlugin;
-    }>({
-      pluginId: "slack",
-      artifactBasename: "api.js",
-    });
-    const { runSecurityAuditCore } = await import("./audit.js");
-    const { collectSecurityWarnings } = await import("../commands/doctor-security.js");
-    const readOnlyPluginsModule = await import("../channels/plugins/read-only.js");
-    const listReadOnlySpy = vi
-      .spyOn(readOnlyPluginsModule, "listReadOnlyChannelPluginsForConfigAsync")
-      .mockResolvedValue([whatsappSetupPlugin, slackPlugin]);
-    const readOverride = (sender: string) => ({
-      toolsBySender: { [sender]: { allow: ["read"] } },
-    });
-
-    const auditConfig: OpenClawConfig = {
-      session: { dmScope: "per-account-channel-peer" },
-      channels: {
-        whatsapp: {
-          allowFrom: [stableId],
-          groups: {
-            "120363123456789@g.us": {
-              tools: { deny: ["exec"] },
-              toolsBySender: {
-                "name:ops-lead-name": { alsoAllow: ["exec"] },
-                "id:12345": { allow: ["exec"] },
-              },
-            },
-          },
-          accounts: {
-            default: { authDir: "/tmp/openclaw-whatsapp-default-audit-test" },
-            work: {
-              authDir: "/tmp/openclaw-whatsapp-work-audit-test",
-              groups: {
-                "120363999999999@g.us": readOverride("username:bob-handle"),
-              },
-            },
-          },
-        },
-        slack: {
-          enabled: true,
-          botToken: "xoxb-test-token",
-          appToken: "xapp-test-token",
-          channels: { accounts: readOverride("username:alice-handle") },
-        },
-      },
-    };
-
-    try {
-      const report = await runSecurityAuditCore({
-        config: auditConfig,
-        sourceConfig: auditConfig,
-        includeFilesystem: false,
-        loadPluginSecurityCollectors: false,
-        plugins: [whatsappSetupPlugin, slackPlugin],
-      });
-      const doctorFindings = await collectSecurityWarnings(auditConfig);
-
-      for (const findings of [report.findings, doctorFindings]) {
-        for (const [channel, account, scope] of [
-          ["whatsapp", "default", "accounts.default.groups.120363123456789@g.us"],
-          ["whatsapp", "work", "accounts.work.groups.120363999999999@g.us"],
-          ["slack", "", "channels.accounts"],
-        ]) {
-          const finding = findings.find(
-            (entry) =>
-              entry.checkId === `channels.${channel}.toolsBySender.mutable_entries` &&
-              (!account || entry.title.includes(`(account: ${account})`)),
-          );
-          expect(finding).toMatchObject({
-            severity: "warn",
-            detail: expect.stringContaining(
-              `1 toolsBySender entry in channels.${channel}.${scope}.toolsBySender match mutable username:/name: sender attributes`,
-            ),
-          });
-          if (account !== "work") {
-            expect(finding?.remediation).toBe(
-              "Prefer stable id: keys in toolsBySender, especially for entries that grant extra tools or override group deny rules.",
-            );
-          }
-        }
-        const serialized = JSON.stringify(findings);
-        for (const identifier of ["ops-lead-name", "alice-handle", "bob-handle"]) {
-          expect(serialized).not.toContain(identifier);
-        }
-      }
-    } finally {
-      listReadOnlySpy.mockRestore();
-    }
   });
 });

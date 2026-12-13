@@ -7,7 +7,6 @@ import {
   createRuntimeConfigWriteApplication,
 } from "../config/runtime-write-application.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
-import * as sqliteRuntime from "../plugin-sdk/sqlite-runtime.js";
 import { getPluginRuntimeGeneration, PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -21,10 +20,7 @@ import {
 import { createServiceRegistration } from "../plugins/services.test-support.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import {
-  loadBundledPluginFacade,
-  resolveBundledPluginPublicModulePath,
-} from "../test-utils/bundled-plugin-public-surface.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { diffGatewayReloadPaths } from "./config-diff.js";
@@ -44,17 +40,9 @@ import {
 } from "./config-reload.test-support.js";
 import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
 
-const loadedPlugins = await Promise.all(
-  ["browser", "workboard", "file-transfer"].map(async (pluginId) => {
-    const surface = { pluginId, artifactBasename: "index.ts" };
-    const { default: plugin } = await loadBundledPluginFacade<{
-      default: OpenClawPluginDefinition;
-    }>(surface);
-    return { pluginId, plugin, runtimeSource: resolveBundledPluginPublicModulePath(surface) };
-  }),
-);
-const browser = loadedPlugins[0]?.plugin;
-const pluginEntries = loadedPlugins.slice(1);
+const { default: browser } = await loadBundledPluginFacade<{
+  default: OpenClawPluginDefinition;
+}>({ pluginId: "browser", artifactBasename: "index.ts" });
 
 export async function createReadyReloader(...args: Parameters<typeof createReloaderHarness>) {
   const harness = createReloaderHarness(...args);
@@ -111,7 +99,7 @@ function agentConfig(
 export function registerPluginServiceReloadTests() {
   const emptyRegistry = createTestRegistry([]);
   it("reloads the registered Browser service for control policy without restarting the Gateway", () => {
-    if (!browser?.register) {
+    if (!browser.register) {
       throw new Error("Browser plugin must expose its registration entry point");
     }
     const registry = createTestRegistry([]);
@@ -154,32 +142,23 @@ export function registerPluginServiceReloadTests() {
     }
   });
 
-  it("keeps sandbox tool-policy writes hot with registered Workboard and node workspace services", async () => {
+  it("keeps sandbox tool-policy writes hot with a registered workspace service", async () => {
     const serviceRegistry = createTestRegistry([]);
-    const disposals: Array<() => void | Promise<void>> = [];
-    // Registration owns its storage admission, but this test exercises reload policy, not SQLite.
-    const storage = vi
-      .spyOn(sqliteRuntime, "openSqliteWorkerStore")
-      .mockRejectedValue(new Error("Storage is unavailable in the registration-only fixture"));
+    serviceRegistrar(
+      serviceRegistry,
+      "workspace-fixture",
+    )({
+      id: "workspaces",
+      reload: {
+        configPrefixes: [
+          "agents.defaults.workspace",
+          "agents.entries.*.workspace",
+          "agents.ownership",
+        ],
+      },
+      start() {},
+    });
     try {
-      for (const { pluginId, plugin, runtimeSource } of pluginEntries) {
-        if (!plugin.register) {
-          throw new Error(`${pluginId} must expose its registration entry point`);
-        }
-        plugin.register(
-          createTestPluginApi({
-            id: pluginId,
-            runtimeSource,
-            registerService: serviceRegistrar(serviceRegistry, pluginId),
-            registerRuntimeLifecycle({ dispose }) {
-              if (dispose) {
-                disposals.push(dispose);
-              }
-            },
-          }),
-        );
-      }
-      storage.mockRestore();
       setActivePluginRegistry(serviceRegistry);
       vi.useFakeTimers();
       const initialConfig = agentConfig({ tools: { sandbox: { tools: {} } } });
@@ -224,16 +203,14 @@ export function registerPluginServiceReloadTests() {
           expect(plan).toMatchObject({
             restartGateway: false,
             reloadPlugins: plugins,
-            restartServices: new Set(reload ? ["file-transfer-workspaces"] : []),
+            restartServices: new Set(reload ? ["workspaces"] : []),
           });
         }
       }
     } finally {
-      storage.mockRestore();
       await closeTestConfigReloaders();
       vi.useRealTimers();
       resetPluginRuntimeStateForTest();
-      await Promise.all(disposals.map(async (dispose) => await dispose()));
     }
   });
 }

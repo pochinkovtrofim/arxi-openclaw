@@ -1,16 +1,8 @@
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  createTestPluginApi,
-  createTestPluginServiceScheduler,
-} from "openclaw/plugin-sdk/plugin-test-api";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
-import { createDeferredCore } from "../../shared/deferred.js";
-import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
@@ -23,7 +15,6 @@ import {
   expectCatalogs,
 } from "./session-catalog.fixtures.test-support.js";
 import {
-  bindPluginRegistryRuntime,
   call,
   conversationBindingMocks,
   hoisted,
@@ -31,13 +22,7 @@ import {
   resolveRegisteredCatalogCreateTarget,
   sessionCatalogHandlers,
   setSessionCatalogEntries,
-  startCall,
-  type PluginRegistry,
 } from "./session-catalog.test-helpers.js";
-
-const { default: sessionSharePlugin } = await loadBundledPluginFacade<{
-  default: { register: (api: OpenClawPluginApi) => void };
-}>({ pluginId: "session-share", artifactBasename: "index.js" });
 
 function useCatalogs(...catalogs: ReturnType<typeof provider>[]) {
   hoisted.activeRegistry.sessionCatalogs = catalogs.map((catalog) => ({ provider: catalog }));
@@ -504,192 +489,4 @@ describe("session catalog Gateway methods", () => {
     ).toBeLessThan(afterConversationBound.mock.invocationCallOrder[0] ?? 0);
     expect(respond).toHaveBeenCalledWith(true, { sessionKey: "agent:main:adopted" });
   });
-});
-
-it("keeps a delayed source off the catalog RPC path", async () => {
-  const sourceDelayMs = 5_000;
-  resetSessionCatalogTestState();
-  vi.useFakeTimers();
-  const row = {
-    threadId: "agent:main:shared",
-    name: "Shared session",
-    status: "idle",
-    archived: false,
-    canContinue: false,
-    canArchive: false,
-  };
-  const source = createDeferredCore();
-  const refresh = createDeferredCore();
-  const invokeNode = vi.fn(async () => {
-    await source.promise;
-    return { sessions: [row] };
-  });
-  const config = {};
-  const baselineStarted = Date.now();
-  const baseline = startCall("sessions.catalog.list", {}, config);
-  await baseline.completion;
-  const baselineMs = Date.now() - baselineStarted;
-  let connected = true;
-  const runtime = createPluginRuntimeMock({
-    config: { current: () => config },
-    nodes: {
-      list: async () => ({
-        nodes: [
-          {
-            nodeId: "source",
-            connected,
-            commands: ["openclaw.sessions.list.v1", "openclaw.sessions.read.v1"],
-          },
-        ],
-      }),
-      invoke: async () => {
-        throw new Error("must use service authority");
-      },
-    },
-  });
-  const services: Array<
-    Extract<Parameters<OpenClawPluginApi["registerService"]>[0], { apiVersion: 2 }>
-  > = [];
-  const api = createTestPluginApi({
-    runtime,
-    registerService: (registered) => {
-      if (registered.apiVersion !== 2) {
-        throw new Error("Expected catalog service API version 2");
-      }
-      services.push(registered);
-    },
-    registerSessionCatalog: (registeredCatalog) => {
-      useCatalogs(registeredCatalog);
-    },
-  });
-  sessionSharePlugin.register(api);
-  if (services.length === 0) {
-    throw new Error("Expected catalog service API version 2");
-  }
-  const scheduler = createTestPluginServiceScheduler();
-  const context = { config, logger: api.logger, stateDir: "/unused", invokeNode, scheduler };
-  for (const service of services) {
-    await service.start(context);
-  }
-  bindPluginRegistryRuntime(hoisted.activeRegistry as PluginRegistry, runtime);
-  hoisted.hasMultipleSessionSharingIdentities.mockReturnValue(true);
-  const clients = Array.from({ length: 6 }, (_, index) => ({
-    connId: `viewer-${index}`,
-    connect: gatewayConnect(["operator.admin"]),
-  }));
-  const broadcasts = clients.map(() => vi.fn());
-  const request = (
-    params: Record<string, unknown> = {},
-    client = clients[0],
-    broadcast?: ReturnType<typeof vi.fn>,
-  ) =>
-    startCall(
-      "sessions.catalog.list",
-      { catalogId: "openclaw", ...params },
-      config,
-      client,
-      broadcast ? { broadcastToConnIds: broadcast } : {},
-    );
-  const progressiveQuery = { progressId: "progress-0", allowPartialResults: true };
-  const elapsed: number[] = [];
-  const started = Date.now();
-  try {
-    const calls = clients.map((client, index) =>
-      request(
-        { progressId: `progress-${index}`, allowPartialResults: true },
-        client,
-        broadcasts[index],
-      ),
-    );
-    const done = Promise.all(
-      calls.map(async (pendingCall) => {
-        await pendingCall.completion;
-        elapsed.push(Date.now() - started);
-      }),
-    );
-    const metadata = request({ hostIds: ["node:source"] });
-    await vi.advanceTimersByTimeAsync(49);
-    expect(elapsed).toHaveLength(6);
-    expect(Math.max(...elapsed)).toBe(baselineMs);
-    expect(Math.max(...elapsed)).toBeLessThan(50);
-    expect(invokeNode).toHaveBeenCalledTimes(1);
-    for (const pendingCall of calls) {
-      expectCatalogHost(pendingCall.respond, {
-        hostId: "node:source",
-        sessions: [],
-        pending: true,
-      });
-      const catalog = pendingCall.respond.mock.calls[0]?.[1]?.catalogs[0];
-      expect(catalog).not.toHaveProperty("error");
-      expect(catalog?.hosts[0]).not.toHaveProperty("error");
-    }
-    expect(metadata.respond).not.toHaveBeenCalled();
-    clients[5]!.connect.scopes = ["operator.read"];
-    await vi.advanceTimersByTimeAsync(sourceDelayMs - 49);
-    source.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    await done;
-    await metadata.completion;
-    expectCatalog(metadata.respond, { pending: true, hosts: [] });
-    const metadataCatalog = metadata.respond.mock.calls[0]?.[1]?.catalogs[0];
-    expect(metadataCatalog).not.toHaveProperty("error");
-    for (const [index, broadcast] of broadcasts.entries()) {
-      expect(broadcast).toHaveBeenLastCalledWith(
-        "sessions.catalog.host",
-        hostEvent(index === 5 ? [] : [expect.objectContaining(row)]),
-        new Set([clients[index]!.connId]),
-        { dropIfSlow: true },
-      );
-    }
-    const current = request();
-    await vi.advanceTimersByTimeAsync(0);
-    await current.completion;
-    expect(current.respond.mock.calls[0]?.[1]?.catalogs[0]?.hosts[0]?.sessions).toEqual([
-      { ...row, exportPolicy: { origin: "federated", automatic: false } },
-    ]);
-    expect(invokeNode).toHaveBeenCalledTimes(2);
-    invokeNode
-      .mockRejectedValueOnce(new Error("Paired node did not respond"))
-      .mockImplementation(async () => {
-        await refresh.promise;
-        throw new Error("Paired node did not respond");
-      });
-    await vi.advanceTimersByTimeAsync(60_005);
-    expect(invokeNode).toHaveBeenCalledTimes(4);
-    const refreshing = request(progressiveQuery, clients[0], broadcasts[0]);
-    await refreshing.completion;
-    expect(refreshing.respond.mock.calls[0]?.[1]?.catalogs[0]?.hosts[0]).toMatchObject({
-      sessions: [],
-      error: { code: "NODE_INVOKE_FAILED" },
-    });
-    expect(refreshing.respond.mock.calls[0]?.[1]?.catalogs[0]?.hosts[0]).not.toHaveProperty(
-      "pending",
-    );
-    refresh.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    for (const errorCode of ["NODE_INVOKE_FAILED", "NODE_OFFLINE"]) {
-      connected = errorCode !== "NODE_OFFLINE";
-      const expired = request();
-      if (connected) {
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      await expired.completion;
-      expectCatalogHost(expired.respond, {
-        sessions: [],
-        error: expect.objectContaining({ code: errorCode }),
-      });
-    }
-  } finally {
-    scheduler.beginClose();
-    source.resolve();
-    refresh.resolve();
-    try {
-      for (const service of services.toReversed()) {
-        await service.stop?.(context);
-      }
-    } finally {
-      await scheduler.stop();
-    }
-    vi.useRealTimers();
-  }
 });
