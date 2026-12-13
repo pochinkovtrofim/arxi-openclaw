@@ -105,7 +105,7 @@ export function startGatewayRestartTrace(name: string, metrics?: RestartTraceMet
   emitRestartTrace(name, 0, 0, metrics);
 }
 
-function isGatewayRestartTraceActive(): boolean {
+export function isGatewayRestartTraceActive(): boolean {
   return isRestartTraceEnabled() && active;
 }
 

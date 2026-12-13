@@ -296,8 +296,12 @@ async function startPreparedPluginServices({
       ? reversed
       : reversed.filter((entry) => entry.diagnosticsExporter);
     const producers = oneShotTimeouts ? [] : reversed.filter((entry) => !entry.diagnosticsExporter);
-    for (const entry of producers) {
-      await stopService(entry, failures, resolveDeadline());
+    if (strict || deadline !== undefined) {
+      for (const entry of producers) {
+        await stopService(entry, failures, resolveDeadline());
+      }
+    } else {
+      await Promise.all(producers.map((entry) => stopService(entry, failures, resolveDeadline())));
     }
     let exporterReady: Promise<unknown> | undefined;
     if (afterDrain.length > 0) {
@@ -694,12 +698,12 @@ async function startPreparedPluginServices({
   const startupSettled = (async () => {
     // The previous owner's completion clears every marker, including later retained services.
     const reloads = new Map(ownedServices.map((entry) => [entry.registration, entry.reloading]));
-    for (const entry of registry.services) {
+    const startEntry = async (entry: (typeof registry.services)[number]) => {
       if (owner.closed) {
-        break;
+        return;
       }
       if (deferStartForPluginIds?.has(entry.pluginId)) {
-        continue;
+        return;
       }
       if (!canStart(entry)) {
         if (throwOnStartError && owner.stopped.has(entry)) {
@@ -707,17 +711,17 @@ async function startPreparedPluginServices({
             `Previous plugin service cleanup remains pending (${entry.pluginId}/${entry.id})`,
           );
         }
-        continue;
+        return;
       }
       const retained = ownedServices.find((service) => service.registration === entry);
       if (retained) {
         const reloading = reloads.get(entry);
         if (!reloading && !retained.pendingReload) {
-          continue;
+          return;
         }
         await reloading;
         if (!retained.cleaned || !canStart(entry)) {
-          continue;
+          return;
         }
         delete retained.pendingReload;
       }
@@ -728,6 +732,16 @@ async function startPreparedPluginServices({
           throw new AggregateError(failures, "plugin services failed to start");
         }
       }
+    };
+    if (throwOnStartError) {
+      for (const entry of registry.services) {
+        if (owner.closed) {
+          break;
+        }
+        await startEntry(entry);
+      }
+    } else {
+      await Promise.all(registry.services.map((entry) => startEntry(entry)));
     }
   })();
   await startupSettled;

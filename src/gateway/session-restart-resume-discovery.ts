@@ -77,41 +77,46 @@ async function prepareRestartStore(
   target: RestartStoreTarget,
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
+  const [summariesResult, orphanedResult] = await Promise.allSettled([
+    readSessionEntrySummariesInWorker(target),
+    listOrphanedSessionPendingInputTargets(target),
+  ]);
   let summaries: PreparedRestartStore["entries"];
   let entries: PreparedRestartStore["entries"];
-  try {
-    summaries = await readSessionEntrySummariesInWorker(target);
-    entries = summaries.filter(({ sessionKey, entry }) => {
-      if (entry.resumeAfterRestart || entry.mainRestartRecovery || entry.lifecycleRunId) {
-        return true;
-      }
-      // A settled requester has no run marker but can still owe a child result.
-      for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-        if (
-          child.requesterSettleWake ||
-          child.delivery?.status === "pending" ||
-          child.delivery?.status === "in_progress"
-        ) {
-          return true;
-        }
-      }
-      return false;
-    });
-    signal.throwIfAborted();
-  } catch (error) {
+  if (summariesResult.status === "rejected") {
     signal.throwIfAborted();
     log.warn(
-      `Agent ${target.agentId} resume deferred: agent database unavailable: ${String(error)}`,
+      `Agent ${target.agentId} resume deferred: agent database unavailable: ${String(summariesResult.reason)}`,
     );
     return undefined;
   }
+  summaries = summariesResult.value;
+  entries = summaries.filter(({ sessionKey, entry }) => {
+    if (entry.resumeAfterRestart || entry.mainRestartRecovery || entry.lifecycleRunId) {
+      return true;
+    }
+    // A settled requester has no run marker but can still owe a child result.
+    for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+      if (
+        child.requesterSettleWake ||
+        child.delivery?.status === "pending" ||
+        child.delivery?.status === "in_progress"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
+  signal.throwIfAborted();
   let orphaned: PreparedRestartStore["orphaned"] = [];
-  try {
-    orphaned = await listOrphanedSessionPendingInputTargets(target);
+  if (orphanedResult.status === "rejected") {
     signal.throwIfAborted();
-  } catch (error) {
+    log.warn(
+      `Skipped queued input recovery for agent ${target.agentId}: ${String(orphanedResult.reason)}`,
+    );
+  } else {
+    orphaned = orphanedResult.value;
     signal.throwIfAborted();
-    log.warn(`Skipped queued input recovery for agent ${target.agentId}: ${String(error)}`);
   }
   const windows = params.context.restartResumeWindows;
   return {
@@ -142,15 +147,11 @@ export async function prepareRestartStores(
   params: RestartStorePreparation,
   targets: RestartStoreTarget[],
 ): Promise<PreparedRestartStore[] | undefined> {
-  const prepared: PreparedRestartStore[] = [];
-  for (const target of targets) {
-    const store = await prepareRestartStore(params, target);
-    if (!store) {
-      return undefined;
-    }
-    prepared.push(store);
+  const results = await Promise.all(targets.map((target) => prepareRestartStore(params, target)));
+  if (results.some((store) => store === undefined)) {
+    return undefined;
   }
-  return prepared;
+  return results as PreparedRestartStore[];
 }
 
 // Old shutdown bumped updatedAt, but abandoned cycles can survive for weeks. Limit adoption

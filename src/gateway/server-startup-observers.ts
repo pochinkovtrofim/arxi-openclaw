@@ -53,10 +53,14 @@ export async function runGatewayStartupObservers(params: {
       if (!context || params.signal.aborted || params.isClosing?.()) {
         return;
       }
-      await params.startDurableProcesses?.();
-      const { resumeAgentDeletions } = await import("./server-agent-deletion-recovery.js");
-      await resumeAgentDeletions(context, params.signal);
-      const activateSubagentRegistry = await params.loadSubagentRegistryActivation();
+      const [, , activateSubagentRegistry, { resumeMarkedSessions }] = await Promise.all([
+        params.startDurableProcesses?.(),
+        import("./server-agent-deletion-recovery.js").then(({ resumeAgentDeletions }) =>
+          resumeAgentDeletions(context, params.signal),
+        ),
+        Promise.resolve(params.loadSubagentRegistryActivation()),
+        import("./session-restart-resume.js"),
+      ]);
       if (params.signal.aborted || params.isClosing?.()) {
         return;
       }
@@ -64,7 +68,6 @@ export async function runGatewayStartupObservers(params: {
       if (params.signal.aborted || params.isClosing?.()) {
         return;
       }
-      const { resumeMarkedSessions } = await import("./session-restart-resume.js");
       const unlock = async () => {
         if (!params.signal.aborted && !params.isClosing?.()) {
           await params.unlockStartupMethods?.();

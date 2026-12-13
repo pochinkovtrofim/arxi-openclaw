@@ -404,41 +404,51 @@ async function closeGatewayResources(
     }
     await measureGatewayCloseStep("restart.close.channels", async () => {
       const channelIds = params.channelIds ?? listChannelPlugins().map((plugin) => plugin.id);
-      for (const channelId of channelIds) {
-        await shutdownStep(`channel/${channelId}`, () => params.stopChannel(channelId));
-      }
-    });
-    await disposeRuntime("cli-live-sessions", disposeAllCliLiveSessions);
-    await disposeRuntime("agent-harnesses", disposeRegisteredAgentHarnesses);
-    await shutdownStep("ai-session-resources", () => cleanupSessionResources());
-    await measureGatewayCloseStep("restart.close.bundle-runtimes", async () => {
-      await Promise.all([
-        disposeRuntime("bundle-mcp", disposeAllSessionMcpRuntimes),
-        disposeRuntime("bundle-lsp", params.disposeAllBundleLspRuntimes),
-      ]);
-    });
-    await shutdownStep("artifact-downloads", clearArtifactDownloads);
-    await shutdownStep("periodic-maintenance", () => params.maintenance?.stopPeriodicTasks());
-    await shutdownStep("skill-usage", () => params.maintenance?.skillUsageCleanup());
-    try {
-      mediaCleanupStopResult = await measureCloseStep("media-cleanup", () =>
-        params.stopMediaCleanup(),
+      await Promise.all(
+        channelIds.map((channelId) =>
+          shutdownStep(`channel/${channelId}`, () => params.stopChannel(channelId)),
+        ),
       );
-    } catch (err) {
-      shutdownLog.warn(`media-cleanup: ${err instanceof Error ? err.message : String(err)}`);
-      recordShutdownWarning(warnings, "media-cleanup");
-    }
-    if (mediaCleanupStopResult !== "drained") {
-      // Timed-out cleanup still owns shared SQLite. Keep the process store open
-      // so late completion cannot resume against a database torn down by shutdown.
-      recordShutdownWarning(warnings, "media-cleanup");
-    }
-    await shutdownStep("gmail-watcher", () => params.stopGmailWatcher());
-    await shutdownStep("scheduled-services", params.stopScheduledServices);
-    await shutdownStep("cron", () =>
-      params.cron.stopAndDrain ? params.cron.stopAndDrain() : params.cron.stop(),
-    );
-    await shutdownStep("cron-maintenance", () => params.stopCronMaintenance?.());
+    });
+    await Promise.all([
+      disposeRuntime("cli-live-sessions", disposeAllCliLiveSessions),
+      disposeRuntime("agent-harnesses", disposeRegisteredAgentHarnesses),
+      shutdownStep("ai-session-resources", () => cleanupSessionResources()),
+      measureGatewayCloseStep("restart.close.bundle-runtimes", async () => {
+        await Promise.all([
+          disposeRuntime("bundle-mcp", disposeAllSessionMcpRuntimes),
+          disposeRuntime("bundle-lsp", params.disposeAllBundleLspRuntimes),
+        ]);
+      }),
+    ]);
+    await Promise.all([
+      shutdownStep("artifact-downloads", clearArtifactDownloads),
+      shutdownStep("periodic-maintenance", () => params.maintenance?.stopPeriodicTasks()),
+      shutdownStep("skill-usage", () => params.maintenance?.skillUsageCleanup()),
+      (async () => {
+        try {
+          mediaCleanupStopResult = await measureCloseStep("media-cleanup", () =>
+            params.stopMediaCleanup(),
+          );
+        } catch (err) {
+          shutdownLog.warn(`media-cleanup: ${err instanceof Error ? err.message : String(err)}`);
+          recordShutdownWarning(warnings, "media-cleanup");
+        }
+        if (mediaCleanupStopResult !== "drained") {
+          // Timed-out cleanup still owns shared SQLite. Keep the process store open
+          // so late completion cannot resume against a database torn down by shutdown.
+          recordShutdownWarning(warnings, "media-cleanup");
+        }
+      })(),
+      shutdownStep("gmail-watcher", () => params.stopGmailWatcher()),
+      shutdownStep("scheduled-services", params.stopScheduledServices),
+      (async () => {
+        await shutdownStep("cron", () =>
+          params.cron.stopAndDrain ? params.cron.stopAndDrain() : params.cron.stop(),
+        );
+        await shutdownStep("cron-maintenance", () => params.stopCronMaintenance?.());
+      })(),
+    ]);
     if (params.agentUnsub) {
       await shutdownStep("agent-unsub", () => params.agentUnsub!());
     }
@@ -587,14 +597,13 @@ async function closeGatewayResources(
             "plugin-metadata",
             () =>
               params.pluginMetadata.close(async (retire) => {
-                await measureCloseStep("shared-swarm-scheduler", () =>
-                  closeSwarmScheduler().catch(recordResourceCleanupFailure),
-                );
-                await measureCloseStep("prepared-models", closePreparedModelRuntimeSnapshots);
-                await measureCloseStep(
-                  "transcript-workers",
-                  closeSessionTranscriptReconcileWorkerPool,
-                );
+                await Promise.all([
+                  measureCloseStep("shared-swarm-scheduler", () =>
+                    closeSwarmScheduler().catch(recordResourceCleanupFailure),
+                  ),
+                  measureCloseStep("prepared-models", closePreparedModelRuntimeSnapshots),
+                  measureCloseStep("transcript-workers", closeSessionTranscriptReconcileWorkerPool),
+                ]);
                 await measureCloseStep("metadata-retirement", retire);
                 await measureCloseStep("retirement-cleanup", () =>
                   cleanupWork.runWhenIdle(() => {}),

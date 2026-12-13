@@ -11,7 +11,12 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { getProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { settlesWithin } from "../shared/settle-within.js";
-import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
+import {
+  isArtifactPreservingStateRead,
+  withLiveStateReads,
+} from "../state/artifact-preserving-state-reads.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { hasOpenOpenClawStateDatabase } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { formatGatewayPendingCloseSteps, measureGatewayCloseStep } from "./restart-trace.js";
 import type { GatewayServer, GatewayServerOptions } from "./server-public.js";
@@ -176,11 +181,17 @@ async function startGatewayServerWithRuntime(
         return withAgentDatabaseStartupAdmission(
           async (admission) => {
             stopDatabaseAdmission = () => admission.stop();
-            await using stateSchemaReader = admission.hasPreparedStateSchema()
-              ? undefined
-              : (
-                  await import("../state/openclaw-agent-schema-inspection-worker.js")
-                ).prestartGatewayStateSchemaReader(process.env);
+            const canInspectStateInProcess =
+              !opts.updateCanary &&
+              !isArtifactPreservingStateRead() &&
+              !getOpenClawDatabaseMaintenanceScope() &&
+              !hasOpenOpenClawStateDatabase(resolveOpenClawStateSqlitePath());
+            await using stateSchemaReader =
+              admission.hasPreparedStateSchema() || canInspectStateInProcess
+                ? undefined
+                : (
+                    await import("../state/openclaw-agent-schema-inspection-worker.js")
+                  ).prestartGatewayStateSchemaReader(process.env);
             const mod = await loadServerStart();
             opts.gatewayStateOwner?.assertDatabaseAccess(resolveOpenClawStateSqlitePath());
             const { readmitAbandonedAgentDatabases } =

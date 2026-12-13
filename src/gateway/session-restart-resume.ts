@@ -346,13 +346,19 @@ export async function resumeMarkedSessions(
       stores.push(target);
       byAgent.set(target.physicalAgentId, stores);
     }
-    for (const [agentId, stores] of byAgent) {
-      params.signal.throwIfAborted();
-      if (!recovery.agents.has(agentId) && !owner?.isAgentInputRecoveryPending(agentId)) {
-        const batch = await prepareRestartStores(params, stores);
-        if (batch) {
-          prepared.set(agentId, batch);
+    const agentBatches = await Promise.all(
+      [...byAgent].map(async ([agentId, stores]) => {
+        params.signal.throwIfAborted();
+        if (recovery.agents.has(agentId) || owner?.isAgentInputRecoveryPending(agentId)) {
+          return undefined;
         }
+        const batch = await prepareRestartStores(params, stores);
+        return batch ? ([agentId, batch] as const) : undefined;
+      }),
+    );
+    for (const entry of agentBatches) {
+      if (entry) {
+        prepared.set(entry[0], entry[1]);
       }
     }
   } finally {

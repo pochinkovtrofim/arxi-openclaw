@@ -65,7 +65,13 @@ export async function logGatewayStartup(params: {
   params.log.info(
     `http server listening (${formatReadyDetails(params.loadedPluginIds, startupDurationLabel)})`,
   );
-  params.log.info(`log file: ${(await getResolvedLoggerSettings()).file ?? "unavailable"}`);
+  const [loggerSettings, gatewayRoot, blockerModule, presencePolicyModule] = await Promise.all([
+    getResolvedLoggerSettings(),
+    resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }).catch(() => undefined),
+    import("../commands/doctor/shared/channel-plugin-blockers.js"),
+    import("../plugins/channel-presence-policy.js"),
+  ]);
+  params.log.info(`log file: ${loggerSettings.file ?? "unavailable"}`);
   params.log.info(
     "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
   );
@@ -76,13 +82,9 @@ export async function logGatewayStartup(params: {
       params.env,
       { useCache: false },
     );
-    if (cliPath) {
-      const [gatewayRoot, cli] = await Promise.all([
-        resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }),
-        summarizeGatewayServiceLayout({ programArguments: [cliPath, "gateway"] }),
-      ]);
+    if (cliPath && gatewayRoot) {
+      const cli = await summarizeGatewayServiceLayout({ programArguments: [cliPath, "gateway"] });
       if (
-        gatewayRoot &&
         cli?.packageRootReal &&
         cli.packageVersion &&
         ((await inspectGatewayServiceInstallationDrift(cli, gatewayRoot)) ||
@@ -97,9 +99,8 @@ export async function logGatewayStartup(params: {
     // Optional PATH/package inspection must never prevent Gateway startup.
   }
   try {
-    const packageRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-    const nodePrefixSkew = packageRoot
-      ? formatGatewayNodePrefixStartupWarning({ nodePath: process.execPath, packageRoot })
+    const nodePrefixSkew = gatewayRoot
+      ? formatGatewayNodePrefixStartupWarning({ nodePath: process.execPath, packageRoot: gatewayRoot })
       : undefined;
     if (nodePrefixSkew) {
       params.log.warn(nodePrefixSkew);
@@ -140,10 +141,6 @@ export async function logGatewayStartup(params: {
   }
 
   const { cfg, activationSourceConfig, ambientEnvTriggers, env, manifestRecords } = params;
-  const [blockerModule, presencePolicyModule] = await Promise.all([
-    import("../commands/doctor/shared/channel-plugin-blockers.js"),
-    import("../plugins/channel-presence-policy.js"),
-  ]);
   const hits = blockerModule.scanConfiguredChannelPluginBlockers(cfg, env, activationSourceConfig, {
     manifestRecords,
     ambientEnvTriggers,

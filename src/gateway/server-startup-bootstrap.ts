@@ -61,6 +61,7 @@ import {
   resolveGatewayReloadPluginActivationCandidate,
 } from "./plugin-activation-runtime-config.js";
 import {
+  isGatewayRestartTraceActive,
   resumeGatewayRestartTraceFromEnv,
   resumeGatewayRestartTraceFromHandoff,
 } from "./restart-trace.js";
@@ -122,6 +123,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
   const startupConfigSnapshotRead = await withLiveStateReads(() =>
     withArtifactPreservingStateReads(async () => {
       if (
+        !isGatewayRestartTraceActive() &&
         !resumeGatewayRestartTraceFromEnv(process.env, [["source", "env"]]) &&
         isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_RESTART_TRACE)
       ) {
@@ -162,13 +164,17 @@ async function prepareGatewayServerBootstrapSelected(input: {
       signal,
     });
   };
+  const runStateOwnership = (signal?: AbortSignal) =>
+    opts.updateCanary
+      ? inspectStateOwnership(signal)
+      : withLiveStateReads(() => inspectStateOwnership(signal));
   // Reuse child imports while each check still acquires a fresh source snapshot.
   // Join the worker before starting any network or plugin runtime.
   await withSqliteReadOnlyWorkerScope(async () => {
     await startupTrace.measure("state.ownership", () =>
       opts.startupOperation
-        ? opts.startupOperation(inspectStateOwnership)
-        : inspectStateOwnership(),
+        ? opts.startupOperation(runStateOwnership)
+        : runStateOwnership(),
     );
     const {
       OPENCLAW_DATABASE_SCHEMA_DOCS_URL,
@@ -326,6 +332,11 @@ async function prepareGatewayServerBootstrapSelected(input: {
   });
   const startupActivationSourceConfig = configSnapshot.sourceConfig;
   const startupRuntimeConfig = captureConfigOverrideApplier()(startupConfigSnapshot.config);
+  const initialResources = startupRuntimeConfig.gateway?.resources;
+  initializeWorkerMemoryBudget(
+    initializeGatewayResourceProfile(initialResources),
+    initialResources,
+  );
   startupTrace.setConfig(startupRuntimeConfig);
   const { prepareGatewayStartupConfig } = await import("./server-startup-config-helpers.js");
   const authBootstrap = await startupTrace.measure(
@@ -342,10 +353,16 @@ async function prepareGatewayServerBootstrapSelected(input: {
     { omitErrorMessage: true },
   );
   const cfgAtStart = authBootstrap.cfg;
-  initializeWorkerMemoryBudget(
-    initializeGatewayResourceProfile(cfgAtStart.gateway?.resources),
-    cfgAtStart.gateway?.resources,
-  );
+  const effectiveResources = cfgAtStart.gateway?.resources;
+  if (
+    effectiveResources?.profile !== initialResources?.profile ||
+    effectiveResources?.memoryBudgetMiB !== initialResources?.memoryBudgetMiB
+  ) {
+    initializeWorkerMemoryBudget(
+      initializeGatewayResourceProfile(effectiveResources),
+      effectiveResources,
+    );
+  }
   startupTrace.setConfig(cfgAtStart);
   if (!opts.updateCanary) {
     try {
