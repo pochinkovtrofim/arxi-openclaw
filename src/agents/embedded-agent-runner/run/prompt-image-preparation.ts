@@ -7,7 +7,13 @@ import type { RunEmbeddedAgentParams } from "./params.js";
 
 type PromptExecutionAttempt = Pick<
   RunEmbeddedAgentParams,
-  "config" | "imageOrder" | "images" | "media" | "userTurnTranscriptRecorder" | "workspaceDir"
+  | "config"
+  | "imageLimitsOverride"
+  | "imageOrder"
+  | "images"
+  | "media"
+  | "userTurnTranscriptRecorder"
+  | "workspaceDir"
 > & { model: { input?: string[] } };
 type PromptImageResult = Awaited<ReturnType<typeof detectAndLoadPromptImages>>;
 
@@ -40,6 +46,7 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   }
 
   const { attempt } = input;
+  const imageLimits = resolveImageSanitizationLimits(attempt.config, attempt.imageLimitsOverride);
   const result = await detectAndLoadPromptImages({
     prompt: input.prompt,
     workspaceDir: input.effectiveWorkspace,
@@ -49,7 +56,8 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
     imageOrder: attempt.imageOrder,
     media: attempt.media,
     userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
-    maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
+    maxDimensionPx: imageLimits.maxDimensionPx,
+    ...(imageLimits.maxBytes !== undefined ? { maxBytes: imageLimits.maxBytes } : {}),
     workspaceOnly: input.effectiveFsWorkspaceOnly,
     localRoots: input.effectiveFsWorkspaceOnly
       ? undefined

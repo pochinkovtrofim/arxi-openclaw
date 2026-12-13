@@ -80,6 +80,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   codexAppServerRecoveryRetryAvailable: boolean;
   codexAppServerRecoveryRetries: number;
   preparedRuntimeSupersededRetries?: number;
+  imageShrinkRetried?: boolean;
   lastRetryFailoverReason: FailoverReason | null;
   traceAttempts: TraceAttempt[];
   sessionAgentId: string;
@@ -92,6 +93,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       codexAppServerRecoveryRetries: number;
       lastRetryFailoverReason: FailoverReason | null;
       thinkLevel: ReturnType<PreparedRuntime["snapshot"]>["thinkLevel"];
+      imageLimitsOverride?: import("../../image-sanitization.js").ImageSanitizationLimits;
     }
   | {
       action: "proceed";
@@ -253,6 +255,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     codexAppServerRecoveryRetries?: number;
     lastRetryFailoverReason?: FailoverReason | null;
     thinkLevel?: typeof runtime.thinkLevel;
+    imageLimitsOverride?: import("../../image-sanitization.js").ImageSanitizationLimits;
   }) => ({
     action: "retry" as const,
     authRetryPending: updates?.authRetryPending ?? false,
@@ -263,6 +266,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? input.lastRetryFailoverReason
         : updates.lastRetryFailoverReason,
     thinkLevel: updates?.thinkLevel ?? runtime.thinkLevel,
+    ...(updates?.imageLimitsOverride ? { imageLimitsOverride: updates.imageLimitsOverride } : {}),
   });
   const buildAttemptErrorMeta = () =>
     buildErrorAgentMeta({
@@ -547,6 +551,15 @@ export async function recoverEmbeddedRunAttempt(input: {
     (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
     toolsAllowContinuation;
+  const backgroundRetryTrigger = new Set<string>(["cron", "heartbeat", "memory"]);
+  const triggerKind: string | undefined = params.trigger;
+  const preDeliveryInteractive =
+    (triggerKind === undefined || !backgroundRetryTrigger.has(triggerKind)) &&
+    currentAttemptReplaySafe &&
+    !attempt.didSendViaMessagingTool &&
+    !attempt.didSendDeterministicApprovalPrompt &&
+    (rejectedWithoutOutput ||
+      (Boolean(promptError) && (!attemptAssistant || attemptAssistant.content.length === 0)));
   // The finished attempt has released its tools. Continue its transcript, including
   // partial output and uncertain effects; never resubmit the original user request.
   if (
@@ -578,6 +591,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       // This attempt cannot be replayed unless its tools are replay-safe.
       failoverEligible: currentAttemptReplaySafe,
+      preDeliveryInteractive,
       onRetry: emitRetryStatus,
     }))
   ) {
@@ -780,6 +794,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       buildErrorAgentMeta: buildAttemptErrorMeta,
       failover: failoverRetryController,
       rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
+      imageShrinkRetried: input.imageShrinkRetried,
       getThinkLevel: () => preparedRuntime.snapshot().thinkLevel,
       traceAttempts: input.traceAttempts,
       previousRetryFailoverReason: input.lastRetryFailoverReason,
@@ -794,6 +809,9 @@ export async function recoverEmbeddedRunAttempt(input: {
       authRetryPending: promptFailureOutcome.authRetryPending,
       lastRetryFailoverReason: promptFailureOutcome.lastRetryFailoverReason,
       thinkLevel: promptFailureOutcome.thinkLevel,
+      ...(promptFailureOutcome.imageLimitsOverride
+        ? { imageLimitsOverride: promptFailureOutcome.imageLimitsOverride }
+        : {}),
     });
   }
   recordRecoveryDecision("rejected", "no_recovery");

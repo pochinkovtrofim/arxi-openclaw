@@ -19,9 +19,13 @@ import { cronStoreKey } from "../store/key.js";
 import type { CronStoredJob } from "../types.js";
 import {
   computeJobNextRunAtMs,
+  cronScheduleFingerprint,
   needsCronTimerMaintenance,
+  nextWakeAtMs,
+  recomputeSingleJobForMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
+import { applyJobPatch } from "./jobs.js";
 import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
@@ -922,4 +926,139 @@ it("tells an unrouted one-shot's agent session that its run ended without an acc
   expect(notices[0]?.kind === "auto-disabled" ? notices[0].text : "").toContain(
     "This one-time run has ended; sign in, then run it again.",
   );
+});
+
+it("keeps consecutiveErrors at 1 across repeat quota-hold errors and persists quotaHoldUntilMs", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "every", everyMs: 60 * 60_000, anchorMs: startedAt },
+  });
+  const firstResetAt = startedAt + 30 * 60_000;
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: firstResetAt,
+  });
+  expect(job.state.consecutiveErrors).toBe(1);
+  expect(job.state.quotaHoldUntilMs).toBe(firstResetAt);
+  expect(job.state.quotaHoldScheduleFingerprint).toBe(cronScheduleFingerprint(job.schedule));
+
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const runAt = firstResetAt + attempt * 60 * 60_000;
+    const nextResetAt = runAt + 30 * 60_000;
+    apply({
+      status: "error",
+      error: "429 rate limited",
+      provider: "openai",
+      startedAt: runAt,
+      endedAt: runAt + 10,
+      rateLimitResetAt: nextResetAt,
+    });
+    expect(job.state.consecutiveErrors).toBe(1);
+    expect(job.state.quotaHoldUntilMs).toBe(nextResetAt);
+  }
+  expect(job.state.autoDisabled).toBeUndefined();
+});
+
+it("grants one-shot recovery at reset for a sparse weekly job (>= 24h) and preserves it across maintenance", () => {
+  const weeklyStart = Date.parse("2026-10-05T06:00:00.000Z"); // Monday 06:00 UTC
+  const resetAt = weeklyStart + 2 * 60 * 60_000; // 2 hours later
+  const { state, job, apply } = outcomeFixture(weeklyStart, {
+    schedule: { kind: "cron", expr: "0 6 * * 1", tz: "UTC", staggerMs: 0 },
+  });
+  // Test non-retryable quota error classification too.
+  apply({
+    status: "error",
+    error: "quota exceeded",
+    provider: "openai",
+    errorClassification: { kind: "permanent", reason: "auth" },
+    rateLimitResetAt: resetAt,
+  });
+  expect(job.enabled).toBe(true);
+  expect(job.state.quotaHoldUntilMs).toBe(resetAt);
+  expect(job.state.quotaHoldRecoveryUsed).toBe(true);
+  expect(job.state.nextRunAtMs).toBe(resetAt);
+  expect(needsCronTimerMaintenance(job, weeklyStart + 10 * 60_000)).toBe(false);
+
+  // Explicit maintenance must keep the granted one-shot recovery slot until resetAt.
+  const changed = recomputeSingleJobForMaintenance(
+    state,
+    job,
+    { nowMs: weeklyStart + 10 * 60_000, deferredNotifications: [], repairFutureCronNextRunAtMs: true },
+    { reservations: new Map(), isJobActive: () => false },
+  );
+  expect(changed).toBe(false);
+  expect(job.state.nextRunAtMs).toBe(resetAt);
+});
+
+it("falls back to the next natural weekly slot when the one-shot recovery also hits quota", () => {
+  const weeklyStart = Date.parse("2026-10-05T06:00:00.000Z");
+  const firstResetAt = weeklyStart + 2 * 60 * 60_000;
+  const { job, apply } = outcomeFixture(weeklyStart, {
+    schedule: { kind: "cron", expr: "0 6 * * 1", tz: "UTC", staggerMs: 0 },
+  });
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: firstResetAt,
+  });
+  expect(job.state.nextRunAtMs).toBe(firstResetAt);
+  expect(job.state.quotaHoldRecoveryUsed).toBe(true);
+
+  const secondResetAt = firstResetAt + 2 * 60 * 60_000;
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    startedAt: firstResetAt,
+    endedAt: firstResetAt + 10,
+    rateLimitResetAt: secondResetAt,
+  });
+  const nextNaturalMonday = Date.parse("2026-10-12T06:00:00.000Z");
+  expect(job.state.nextRunAtMs).toBe(nextNaturalMonday);
+  expect(job.state.quotaHoldUntilMs).toBe(secondResetAt);
+  expect(job.state.consecutiveErrors).toBe(1);
+});
+
+it("honors quotaHoldUntilMs in nextWakeAtMs and clears quota hold on success or schedule edit", () => {
+  const { state, job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "every", everyMs: 60 * 60_000, anchorMs: startedAt },
+  });
+  state.store = { version: 1, jobs: [job] };
+  const resetAt = startedAt + 3 * 60 * 60_000;
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetAt,
+  });
+  expect(nextWakeAtMs(state)).toBeGreaterThanOrEqual(resetAt);
+
+  // Schedule edit invalidates quota hold immediately.
+  applyJobPatch(job, { schedule: { kind: "every", everyMs: 2 * 60 * 60_000, anchorMs: startedAt } });
+  expect(job.state.quotaHoldUntilMs).toBeUndefined();
+  expect(job.state.quotaHoldScheduleFingerprint).toBeUndefined();
+  expect(job.state.quotaHoldRecoveryUsed).toBeUndefined();
+
+  // Re-establish hold and verify success clears all fields.
+  const resetAt2 = startedAt + 4 * 60 * 60_000;
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    startedAt: startedAt + 60_000,
+    endedAt: startedAt + 60_010,
+    rateLimitResetAt: resetAt2,
+  });
+  expect(job.state.quotaHoldUntilMs).toBe(resetAt2);
+  apply({
+    status: "ok",
+    startedAt: resetAt2,
+    endedAt: resetAt2 + 10,
+  });
+  expect(job.state.quotaHoldUntilMs).toBeUndefined();
+  expect(job.state.quotaHoldScheduleFingerprint).toBeUndefined();
+  expect(job.state.quotaHoldRecoveryUsed).toBeUndefined();
+  expect(job.state.consecutiveErrors).toBe(0);
 });

@@ -49,3 +49,72 @@ it("supplies the retained result as data without changing job instructions", asy
   expect(commandBody).toContain("Do not record no_change or return NO_REPLY for a required report");
   expect(commandBody).toContain('{"action":"record_result","outcome":"no_change"}');
 });
+
+it("adds no delivery caveat when lastDeliveryStatus is absent or delivered, or when previousResult is absent", async () => {
+  const result = { outcome: "progress" as const, summary: "Ready.", atMs: 1234 };
+  for (const state of [
+    undefined,
+    { lastMeaningfulResult: result },
+    { lastMeaningfulResult: result, lastDeliveryStatus: "delivered" as const },
+    { lastDeliveryStatus: "not-delivered" as const },
+  ]) {
+    const { commandBody } = await buildCronCommandBody({
+      job: {
+        id: "delivered-check",
+        name: "Delivered check",
+        payload: { kind: "agentTurn", message: "Check status." },
+        ...(state ? { state } : {}),
+      },
+      cfg: {},
+      message: "Check status.",
+      baseSessionKey: "cron:delivered-check",
+      formattedTime: "2026-10-26T00:00:00Z",
+      timeLine: "Current time: 2026-10-26T00:00:00Z",
+    });
+    expect(commandBody).not.toContain("was not delivered to the user");
+  }
+});
+
+it.each([
+  {
+    name: "not-delivered status",
+    state: {
+      lastMeaningfulResult: { outcome: "progress" as const, summary: "Drafted.", atMs: 1234 },
+      lastDeliveryStatus: "not-delivered" as const,
+    },
+    expected: "status=not-delivered",
+  },
+  {
+    name: "unknown status",
+    state: {
+      lastMeaningfulResult: { outcome: "progress" as const, summary: "Drafted.", atMs: 1234 },
+      lastDeliveryStatus: "unknown" as const,
+    },
+    expected: "status=unknown",
+  },
+  {
+    name: "suppressed delivery reason",
+    state: {
+      lastMeaningfulResult: { outcome: "progress" as const, summary: "Drafted.", atMs: 1234 },
+      deliverySuppressionReason: "channel_transform" as const,
+    },
+    expected: "status=not-delivered, reason=channel_transform",
+  },
+])("appends a factual caveat when previous output was undelivered ($name)", async ({ state, expected }) => {
+  const { commandBody } = await buildCronCommandBody({
+    job: {
+      id: "undelivered-check",
+      name: "Undelivered check",
+      payload: { kind: "agentTurn", message: "Check status." },
+      state,
+    },
+    cfg: {},
+    message: "Check status.",
+    baseSessionKey: "cron:undelivered-check",
+    formattedTime: "2026-10-26T00:00:00Z",
+    timeLine: "Current time: 2026-10-26T00:00:00Z",
+  });
+  expect(commandBody).toContain(
+    `Note: the previous run's output was not delivered to the user (${expected}); do not assume the user saw it.`,
+  );
+});

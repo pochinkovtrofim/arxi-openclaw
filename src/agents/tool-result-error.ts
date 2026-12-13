@@ -50,6 +50,36 @@ export function isToolResultError(result: unknown): boolean {
   return resolveToolResultFailureKind(result) !== undefined;
 }
 
+const FALSY_ERROR_STRINGS = new Set(["", "false", "0", "none", "null", "[]", "{}"]);
+
+/** Returns true only when an `error` field carries a substantive error value rather than empty/falsy boilerplate. */
+export function hasTruthyToolErrorValue(value: unknown): boolean {
+  if (value === undefined || value === null || value === false || value === 0) {
+    return false;
+  }
+  if (typeof value === "string") {
+    return !FALSY_ERROR_STRINGS.has(value.trim().toLowerCase());
+  }
+  if (Array.isArray(value)) {
+    return value.length > 0;
+  }
+  if (typeof value === "object") {
+    return Object.keys(value).length > 0;
+  }
+  return Boolean(value);
+}
+
+const TEXT_FAILURE_MARKER_RE =
+  /(?:(?:^|[\s{,])"error"\s*:\s*(?!\s*(?:null|false|0|""|\[\]|\{\})(?:\s|$|[,}]))\S|(?:^|\n|\s)(?:error\s*:\s*(?!\s*(?:null|false|0|none|""|\[\]|\{\})(?:\s|$|[,}]))\S|\[error\]|traceback \(most recent call last\)|command exited with code [1-9]\d*))/i;
+
+/** Detects genuine failure markers in plain text tool output while ignoring falsy `"error": null/false/0/""/[]/{}` fields. */
+export function hasToolResultTextFailureMarker(text: string): boolean {
+  if (!text) {
+    return false;
+  }
+  return TEXT_FAILURE_MARKER_RE.test(text);
+}
+
 export type ToolResultFailureKind = "blocked" | "cancelled" | "failed" | "timed_out";
 
 /** Classify a resolved structured tool result through the shared terminal contract. */
@@ -69,7 +99,7 @@ export function resolveToolResultFailureKind(result: unknown): ToolResultFailure
     success !== false &&
     (!statusKind || ok === true || success === true) &&
     !timedOut &&
-    !readToolErrorField(details, "error") &&
+    !hasTruthyToolErrorValue(readToolErrorField(details, "error")) &&
     (status === "completed" ||
       typeof exitCode !== "number" ||
       !Number.isFinite(exitCode) ||

@@ -2,6 +2,7 @@ import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContextPruningConfig } from "../../config/types.agent-defaults.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
 import { serializeCacheTtlToolResultProjections as snapshot } from "./cache-ttl-checkpoint.js";
 import { appendAttemptCacheTtlIfNeeded } from "./run/attempt-thread-helpers.js";
 import {
@@ -459,5 +460,58 @@ describe("cache-TTL tool-result projection", () => {
     expect(
       project(messages, { contextWindowTokens: 20_000, dropThinkingBlocksForEstimate: true }),
     ).toBe(messages);
+  });
+
+  it("applies 16K-token soft-pruning hysteresis on >=64K windows and preserves spill/stub on hardClear", () => {
+    // On a 100K-token window (charWindow=400K), 3 old results saving ~27K (< 64K chars) skip churn.
+    const lowSavings = prunableHistory([
+      tool({ id: "low-0", text: "l".repeat(12_000) }),
+      tool({ id: "low-1", text: "l".repeat(12_000) }),
+      tool({ id: "low-2", text: "l".repeat(12_000) }),
+      user("big"),
+      assistant(),
+    ]);
+    // Put a 160K char user prompt before the tail so total >= 30% of 100K-token window (120K chars).
+    const padded = [
+      user("u".repeat(160_000)),
+      assistant(),
+      ...lowSavings.slice(2),
+    ];
+    expect(project(padded, { contextWindowTokens: 100_000 })).toBe(padded);
+
+    // Once hardClear fires, lossless stub preserves disclosed spill pointer + <unread_excerpt_stub> + details.spill.
+    const spillPath = "/tmp/spill-hard-clear-proof.log";
+    const fullOutput = `HEAD-${"H".repeat(800)}-MID-${"T".repeat(800)}-TAIL\n\n${formatFullOutputFooter(spillPath)}`;
+    const spilledMsg: AgentMessage = {
+      role: "toolResult",
+      toolCallId: "spilled-0",
+      toolName: "read",
+      content: [{ type: "text", text: fullOutput }],
+      details: { spill: { path: spillPath, chars: fullOutput.length, truncated: false } },
+      isError: false,
+      timestamp: 42,
+    } as AgentMessage;
+    const heavy = prunableHistory([
+      spilledMsg,
+      ...Array.from({ length: 18 }, (_, index) =>
+        tool({ id: `heavy-${index}`, text: "x".repeat(6_000) }),
+      ),
+    ]);
+    const state = newState();
+    const hardResult = project(heavy, { contextWindowTokens: 1_000, projectionState: state });
+    const clearedText = toolText(hardResult, "spilled-0");
+    expect(clearedText).toContain("content cleared");
+    expect(clearedText).toContain(`[read ${spillPath}]`);
+    expect(clearedText).toContain("<unread_excerpt_stub>");
+    expect(clearedText).toContain("HEAD-");
+    expect(clearedText).toContain("-TAIL");
+    const clearedMsg = hardResult.find(
+      (message) => message.role === "toolResult" && message.toolCallId === "spilled-0",
+    );
+    expect((clearedMsg as { details?: { spill?: { path?: string } } })?.details?.spill?.path).toBe(
+      spillPath,
+    );
+    // Keep checkpoint lean: full stub text is re-derived on restart, not serialized into checkpoint.
+    expect(JSON.stringify(snapshot(state))).not.toContain("HEAD-");
   });
 });

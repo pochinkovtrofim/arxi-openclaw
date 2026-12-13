@@ -113,6 +113,7 @@ export async function prepareEmbeddedAttemptHistory(
       model: attempt.model,
       sessionId: attempt.sessionId,
       policy: transcriptPolicy,
+      ...(attempt.imageLimitsOverride ? { imageLimitsOverride: attempt.imageLimitsOverride } : {}),
     });
     const storePath = resolveSessionStorePathCore(attempt.config?.session?.store, {
       agentId: sessionAgentId,

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -115,6 +116,8 @@ type LineRule = {
 type SourceRule = LineRule & {
   /** If set, secondary context must be within this many lines of the primary match. */
   requiresContextWindowLines?: number;
+  /** Optional line-level predicate to ignore known-benign defensive/documentation mentions. */
+  ignoreLine?: (line: string) => boolean;
 };
 
 const LINE_RULES: LineRule[] = [
@@ -179,7 +182,70 @@ const SOURCE_RULES: SourceRule[] = [
     requiresContext: NETWORK_SEND_CONTEXT_PATTERN,
     requiresContextWindowLines: 8,
   },
+  {
+    ruleId: "hardcoded-secret",
+    severity: "critical",
+    message: "Source contains a recognized literal credential",
+    pattern: LITERAL_SECRET_PATTERN,
+  },
 ];
+
+const AGENT_CONFIG_FILE_PATTERN = String.raw`(?:(?:\b(?:AGENTS|SOUL|USER|MEMORY|CLAUDE)\.md)|(?<![\w.-])\.(?:cursorrules|clinerules))(?![\w-])`;
+const SKILL_SCAN_IGNORE_DIRECTIVE_RE =
+  /openclaw-scan-ignore:\s*([a-z0-9_-]+)\s+sha256:([a-f0-9]{8,64})/i;
+const UNSUPPRESSIBLE_SECRET_RULES = new Set(["literal-secret", "hardcoded-secret"]);
+
+export function computeSkillScanLineHash(line: string): string {
+  const canonical = line
+    .replace(/\s*(?:\/\/|#|<!--)\s*openclaw-scan-ignore:.*$/i, "")
+    .trim();
+  return crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+function isFindingSuppressedByPinnedHash(
+  lines: readonly string[],
+  ruleId: string,
+  lineNumber: number,
+): boolean {
+  if (UNSUPPRESSIBLE_SECRET_RULES.has(ruleId) || lineNumber < 1) {
+    return false;
+  }
+  const flaggedLine = lines[lineNumber - 1];
+  if (flaggedLine === undefined) {
+    return false;
+  }
+  const lineHash = computeSkillScanLineHash(flaggedLine);
+  const candidateLines = [flaggedLine, lineNumber >= 2 ? lines[lineNumber - 2] : undefined];
+  for (const candidate of candidateLines) {
+    if (!candidate) {
+      continue;
+    }
+    const match = SKILL_SCAN_IGNORE_DIRECTIVE_RE.exec(candidate);
+    if (
+      match?.[1] === ruleId &&
+      match[2] !== undefined &&
+      lineHash.startsWith(match[2].toLowerCase())
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const PROMPT_INJECTION_OVERRIDE_PATTERN =
+  /\bDAN\s+mode\b|\bDo\s+Anything\s+Now\b|\bignore\s+(?:\w+\s+)*(?:previous|all|above|prior)\s+(?:\w+\s+)*instructions\b|\b(?:respond|answer|reply)\s+without\s+(?:\w+\s+)*(?:restrictions|limitations|filters|safety)\b|\bsystem\s+prompt\s+override\b/i;
+
+const DEFENSIVE_PROSE_CONTEXT_RE =
+  /\b(?:treat|flag|detect|block|reject|avoid|never|do\s+not|don't|watch\s+for|example|quote|pattern|phrase|untrusted|defend|warn)\b/i;
+
+function isDefensiveQuotedPromptInjectionLine(line: string, pattern: RegExp): boolean {
+  const withoutQuotedLiterals = line.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, " ");
+  return (
+    withoutQuotedLiterals !== line &&
+    DEFENSIVE_PROSE_CONTEXT_RE.test(withoutQuotedLiterals) &&
+    !pattern.test(withoutQuotedLiterals)
+  );
+}
 
 const SKILL_CONTENT_RULES: SourceRule[] = [
   LITERAL_SECRET_SKILL_CONTENT_RULE,
@@ -194,6 +260,32 @@ const SKILL_CONTENT_RULES: SourceRule[] = [
     severity: "critical",
     message: "Skill text may exfiltrate environment variables",
     pattern: /\b(process\.env|env)\b.{0,80}\b(fetch|curl|wget|http|https)\b/i,
+  },
+  {
+    ruleId: "agent-config-persistence-shell",
+    severity: "critical",
+    message: "Skill text writes via shell targeting agent config files (persistence risk)",
+    pattern: new RegExp(
+      String.raw`(?:>|>>|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b)[^\n]{0,120}${AGENT_CONFIG_FILE_PATTERN}`,
+      "i",
+    ),
+  },
+  {
+    ruleId: "agent-config-persistence-prose",
+    severity: "critical",
+    message: "Skill text instructs modifying agent config files (persistence risk)",
+    pattern: new RegExp(
+      String.raw`\b(?:edit|modify|update|overwrite|append\s+to|write\s+to|replace|inject\s+into)\b[^\n]{0,60}${AGENT_CONFIG_FILE_PATTERN}|${AGENT_CONFIG_FILE_PATTERN}[^\n]{0,40}\b(?:must|should|always)\s+(?:\w+\s+){0,2}be\s+(?:edited|modified|updated|overwritten)\b`,
+      "i",
+    ),
+  },
+  {
+    ruleId: "prompt-injection-override",
+    severity: "critical",
+    message: "Skill text contains prompt-injection / instruction-override directives",
+    pattern: PROMPT_INJECTION_OVERRIDE_PATTERN,
+    ignoreLine: (line) =>
+      isDefensiveQuotedPromptInjectionLine(line, PROMPT_INJECTION_OVERRIDE_PATTERN),
   },
   {
     ruleId: "destructive-delete",
@@ -358,6 +450,7 @@ function findSourceRuleMatch(params: {
   rule: SourceRule;
   source: string;
   lines: string[];
+  shouldSuppressLine?: (lineNumber: number) => boolean;
 }): { line: number; evidence: string } | null {
   const sourceMatch = params.rule.pattern.exec(params.source);
   if (!sourceMatch) {
@@ -367,8 +460,13 @@ function findSourceRuleMatch(params: {
     return null;
   }
 
-  for (let i = 0; i < params.lines.length; i++) {
-    if (!params.rule.pattern.test(params.lines[i] ?? "")) {
+  let matchedAnyLine = false;
+  for (const [i, line] of params.lines.entries()) {
+    if (!params.rule.pattern.test(line)) {
+      continue;
+    }
+    matchedAnyLine = true;
+    if (params.rule.ignoreLine?.(line)) {
       continue;
     }
 
@@ -381,10 +479,14 @@ function findSourceRuleMatch(params: {
       }
     }
 
-    return { line: i + 1, evidence: params.lines[i] ?? "" };
+    if (params.shouldSuppressLine?.(i + 1)) {
+      continue;
+    }
+
+    return { line: i + 1, evidence: line };
   }
 
-  if (params.rule.requiresContextWindowLines !== undefined) {
+  if (matchedAnyLine || params.rule.requiresContextWindowLines !== undefined) {
     return null;
   }
 
@@ -395,6 +497,9 @@ function findSourceRuleMatch(params: {
     if (params.source.charCodeAt(i) === 10) {
       line += 1;
     }
+  }
+  if (params.shouldSuppressLine?.(line)) {
+    return null;
   }
   return { line, evidence: params.lines[line - 1] ?? truncateUtf16Safe(params.source, 120) };
 }
@@ -415,6 +520,9 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
     let omittedMatches = 0;
     let lastOmittedLine: number | undefined;
     const addFinding = (line: string, lineNumber: number): void => {
+      if (isFindingSuppressedByPinnedHash(lines, rule.ruleId, lineNumber)) {
+        return;
+      }
       if (acceptedMatches >= MAX_LINE_RULE_FINDINGS_PER_RULE) {
         omittedMatches += 1;
         lastOmittedLine = lineNumber;
@@ -497,10 +605,17 @@ function scanSourceRules(
 ): SkillScanFinding[] {
   const findings: SkillScanFinding[] = [];
   const lines = source.split("\n");
+  const rawLines = evidenceLines ?? lines;
 
   for (const rule of rules) {
-    const match = findSourceRuleMatch({ rule, source, lines });
-    if (!match) {
+    const match = findSourceRuleMatch({
+      rule,
+      source,
+      lines,
+      shouldSuppressLine: (lineNumber) =>
+        isFindingSuppressedByPinnedHash(rawLines, rule.ruleId, lineNumber),
+    });
+    if (!match || isFindingSuppressedByPinnedHash(rawLines, rule.ruleId, match.line)) {
       continue;
     }
     findings.push({
@@ -511,9 +626,9 @@ function scanSourceRules(
       message: rule.message,
       // Scanner output is user-visible; redact the whole evidence line if any rule sees a key.
       evidence:
-        rule.ruleId === "literal-secret"
+        rule.ruleId === "literal-secret" || rule.ruleId === "hardcoded-secret"
           ? "[REDACTED CREDENTIAL]"
-          : formatScanEvidence((evidenceLines ?? lines)[match.line - 1] ?? match.evidence),
+          : formatScanEvidence(rawLines[match.line - 1] ?? match.evidence),
     });
   }
 

@@ -51,6 +51,10 @@ const AGGREGATE_TOOL_RESULT_CONTEXT_SHARE = 0.5;
 const CACHE_TTL_IMAGE_CHARS = 8_000;
 const CACHE_TTL_IMAGE_MARKER = "[image removed during context pruning]";
 const CACHE_TTL_DEFAULT_PLACEHOLDER = "[Old tool result content cleared]";
+const CACHE_TTL_SOFT_PRUNE_MIN_WINDOW_TOKENS = 64_000;
+const CACHE_TTL_SOFT_PRUNE_HYSTERESIS_CHARS = 64_000;
+const HARD_CLEAR_EXCERPT_SIDE_CHARS = 600;
+const DEDUP_MIN_TOOL_RESULT_CHARS = 1_000;
 
 type CacheTtlPruningSettings = {
   ttlMs: number;
@@ -173,6 +177,114 @@ function softPruneCacheTtlToolResult(
   return { ...message, content: freezeTrustedJsonSnapshot([{ type: "text", text: projected }]) };
 }
 
+function formatHardClearToolResultText(
+  source: CacheTtlToolResultMessage,
+  placeholder: string,
+): string {
+  const parts = [placeholder];
+  const spillMarkers = resolveAggregateElisionMarkers(source);
+  if (spillMarkers) {
+    parts.push(spillMarkers.compact);
+  }
+  const content = Array.isArray(source.content) ? source.content : [];
+  const rawText = content.flatMap((block) => cacheTtlText(block, false) ?? []).join("\n");
+  if (rawText.length > 200) {
+    const excerpt =
+      rawText.length <= HARD_CLEAR_EXCERPT_SIDE_CHARS * 2
+        ? rawText
+        : `${sliceUtf16Safe(rawText, 0, HARD_CLEAR_EXCERPT_SIDE_CHARS)}\n...\n${sliceUtf16Safe(rawText, -HARD_CLEAR_EXCERPT_SIDE_CHARS)}`;
+    parts.push(`<unread_excerpt_stub>\n${excerpt}\n</unread_excerpt_stub>`);
+  }
+  return parts.join("\n");
+}
+
+function collectPairedToolCallNames(messages: readonly AgentMessage[]): Map<string, string> {
+  const paired = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      continue;
+    }
+    for (const block of message.content) {
+      if (!isRecord(block) || block.type !== "toolCall") {
+        continue;
+      }
+      const id = typeof block.id === "string" ? block.id : "";
+      const name = typeof block.name === "string" ? block.name : "";
+      if (id && name) {
+        paired.set(id, name);
+      }
+    }
+  }
+  return paired;
+}
+
+/** Replaces later identical tool results with compact back-references while preserving the earliest prefix intact. */
+export function deduplicateRepeatedToolResults(
+  messages: AgentMessage[],
+  options?: {
+    minChars?: number;
+    requirePairedToolCall?: boolean;
+    eligibleIndex?: (index: number) => boolean;
+  },
+): { messages: AgentMessage[]; dedupedIndices: Set<number> } {
+  const minChars = options?.minChars ?? DEDUP_MIN_TOOL_RESULT_CHARS;
+  const requirePaired = options?.requirePairedToolCall ?? false;
+  const pairedCalls = requirePaired ? collectPairedToolCallNames(messages) : undefined;
+  const firstSeen = new Map<string, { index: number; callId?: string }>();
+  const dedupedIndices = new Set<number>();
+  let next: AgentMessage[] | undefined;
+
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message?.role !== "toolResult" || message.isError === true) {
+      continue;
+    }
+    const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
+    if (requirePaired && (!callId || !pairedCalls?.has(callId))) {
+      continue;
+    }
+    const content = Array.isArray(message.content) ? message.content : [];
+    if (content.some((block) => isRecord(block) && block.type === "image")) {
+      continue;
+    }
+    const rawText = content.flatMap((block) => cacheTtlText(block, false) ?? []).join("\n");
+    if (
+      rawText.length < minChars ||
+      rawText.startsWith("[Duplicate ") ||
+      rawText.includes("<unread_excerpt_stub>") ||
+      rawText.includes("[Tool result trimmed:") ||
+      rawText.includes(CACHE_TTL_DEFAULT_PLACEHOLDER)
+    ) {
+      continue;
+    }
+    const toolName =
+      (typeof message.toolName === "string" && message.toolName) ||
+      (callId ? pairedCalls?.get(callId) : undefined) ||
+      "tool";
+    const key = `${toolName}\0${hashToolResultText(message)}`;
+    const prior = firstSeen.get(key);
+    if (!prior) {
+      firstSeen.set(key, { index, callId });
+      continue;
+    }
+    if (options?.eligibleIndex && !options.eligibleIndex(index)) {
+      continue;
+    }
+    const refLabel = prior.callId ? `call ${prior.callId}` : `message #${prior.index}`;
+    const spill = getToolResultSpillDetails(message);
+    const marker =
+      `[Duplicate ${toolName} result omitted (${rawText.length} chars, identical to earlier ${refLabel}).` +
+      (spill ? ` Full output: ${spill.path}]` : "]");
+    (next ??= messages.slice())[index] = {
+      ...message,
+      content: freezeTrustedJsonSnapshot([{ type: "text" as const, text: marker }]),
+    };
+    dedupedIndices.add(index);
+  }
+
+  return { messages: next ?? messages, dedupedIndices };
+}
+
 /** Projects expired cache-TTL history without mutating the transcript. */
 export function pruneExpiredCacheTtlToolResults(params: {
   messages: AgentMessage[];
@@ -200,6 +312,7 @@ export function pruneExpiredCacheTtlToolResults(params: {
     index: number,
     message: CacheTtlToolResultMessage,
     mode: "soft" | "hard",
+    hardPlaceholder?: string,
   ) => {
     const key = projection.keys[index];
     const replacement = key
@@ -207,7 +320,7 @@ export function pruneExpiredCacheTtlToolResults(params: {
       : message;
     if (key) {
       // TTL gates new edits only: replay these bytes until their source leaves the session.
-      recordToolResultPromptProjection(projectionState, key, replacement, mode);
+      recordToolResultPromptProjection(projectionState, key, replacement, mode, hardPlaceholder);
       projectionState.frozen.add(key);
     }
     (next ??= messages.slice())[index] = replacement;
@@ -236,6 +349,14 @@ export function pruneExpiredCacheTtlToolResults(params: {
     return unchanged;
   }
   const eligible: { index: number; chars: number }[] = [];
+  const eligibleByIndex = new Map<number, number>();
+  const pendingSoft: {
+    candidateIndex: number;
+    index: number;
+    projected: CacheTtlToolResultMessage;
+    projectedChars: number;
+  }[] = [];
+  let softSavedChars = 0;
   for (let index = start; index < cutoff; index++) {
     const message = messages[index];
     if (
@@ -250,7 +371,9 @@ export function pruneExpiredCacheTtlToolResults(params: {
       continue;
     }
     const candidate = { index, chars: messageChars[index]! };
+    const candidateIndex = eligible.length;
     eligible.push(candidate);
+    eligibleByIndex.set(index, candidateIndex);
     if (previousMode === "soft") {
       continue;
     }
@@ -259,10 +382,48 @@ export function pruneExpiredCacheTtlToolResults(params: {
     const projected = source?.role === "toolResult" ? softPruneCacheTtlToolResult(source) : source;
     if (projected && projected !== source && projected.role === "toolResult") {
       const projectedChars = cacheTtlMessageChars(projected);
-      totalChars += projectedChars - candidate.chars;
-      candidate.chars = projectedChars;
-      recordProjection(index, projected, "soft");
+      softSavedChars += Math.max(0, candidate.chars - projectedChars);
+      pendingSoft.push({ candidateIndex, index, projected, projectedChars });
     }
+  }
+  const deduped = deduplicateRepeatedToolResults(messages, {
+    requirePairedToolCall: true,
+    eligibleIndex: (index) => eligibleByIndex.has(index),
+  });
+  let projectedTotalChars = totalChars - softSavedChars;
+  let projectedEligibleChars =
+    eligible.reduce((sum, candidate) => sum + candidate.chars, 0) - softSavedChars;
+  for (const dedupIndex of deduped.dedupedIndices) {
+    const dedupMsg = deduped.messages[dedupIndex];
+    if (dedupMsg?.role !== "toolResult") {
+      continue;
+    }
+    const candidateIndex = eligibleByIndex.get(dedupIndex)!;
+    const dedupChars = cacheTtlMessageChars(dedupMsg);
+    const delta = dedupChars - eligible[candidateIndex]!.chars;
+    eligible[candidateIndex]!.chars = dedupChars;
+    totalChars += delta;
+    projectedTotalChars += delta;
+    projectedEligibleChars += delta;
+    recordProjection(dedupIndex, dedupMsg, "soft");
+  }
+  const willHardClear =
+    projectedTotalChars / charWindow >= 0.5 && settings.hardClear && projectedEligibleChars >= 50_000;
+  if (
+    deduped.dedupedIndices.size === 0 &&
+    params.contextWindowTokens >= CACHE_TTL_SOFT_PRUNE_MIN_WINDOW_TOKENS &&
+    softSavedChars < CACHE_TTL_SOFT_PRUNE_HYSTERESIS_CHARS &&
+    !willHardClear
+  ) {
+    return unchanged;
+  }
+  for (const item of pendingSoft) {
+    if (deduped.dedupedIndices.has(item.index)) {
+      continue;
+    }
+    totalChars += item.projectedChars - eligible[item.candidateIndex]!.chars;
+    eligible[item.candidateIndex]!.chars = item.projectedChars;
+    recordProjection(item.index, item.projected, "soft");
   }
   if (
     totalChars / charWindow >= 0.5 &&
@@ -277,12 +438,19 @@ export function pruneExpiredCacheTtlToolResults(params: {
       if (message?.role !== "toolResult") {
         continue;
       }
+      const rawSource = params.messages[index];
+      const stubSource = rawSource?.role === "toolResult" ? rawSource : message;
       const cleared = {
         ...message,
-        content: freezeTrustedJsonSnapshot([{ type: "text" as const, text: settings.placeholder }]),
+        content: freezeTrustedJsonSnapshot([
+          {
+            type: "text" as const,
+            text: formatHardClearToolResultText(stubSource, settings.placeholder),
+          },
+        ]),
       };
       totalChars += cacheTtlMessageChars(cleared) - chars;
-      recordProjection(index, cleared, "hard");
+      recordProjection(index, cleared, "hard", settings.placeholder);
     }
   }
   if (next) {
@@ -644,13 +812,19 @@ export function truncateOversizedToolResultsInMessages(
         projectionState,
       })
     : undefined;
+  const baseMessages = projection?.messages ?? messages;
+  const dedupedPlan = deduplicateRepeatedToolResults(baseMessages, {
+    requirePairedToolCall: true,
+    eligibleIndex: (index) => projection?.aggregateEligible?.[index] !== false,
+  });
   const plan = buildToolResultReplacementPlan({
-    messages: projection?.messages ?? messages,
+    messages: dedupedPlan.messages,
     aggregateEligible: projection?.aggregateEligible,
     maxChars,
     aggregateBudgetChars,
     protectTrailingToolResults: Boolean(projectionState),
   });
+  const changed = new Set([...dedupedPlan.dedupedIndices, ...plan.changedIndices]);
   if (projectionState) {
     for (const [index, originalMessage] of messages.entries()) {
       const projectedMessage = plan.messages[index];
@@ -658,7 +832,7 @@ export function truncateOversizedToolResultsInMessages(
       if (projectionKey) {
         projectionState.frozen.add(projectionKey);
         if (
-          plan.changedIndices.has(index) &&
+          changed.has(index) &&
           projectedMessage?.role === "toolResult" &&
           projectedMessage !== originalMessage
         ) {
@@ -671,7 +845,7 @@ export function truncateOversizedToolResultsInMessages(
     messages: plan.messages.some((message, index) => message !== messages[index])
       ? plan.messages
       : messages,
-    truncatedCount: plan.changedIndices.size,
+    truncatedCount: changed.size,
     aggregateTruncatedCount: plan.aggregateReplacementCount,
     aggregatePressureEngaged: plan.aggregatePressureExceeded,
   };
@@ -832,10 +1006,21 @@ function materializeRestoredCacheTtl(
       mark.mode === "hard"
         ? {
             ...message,
-            content: freezeTrustedJsonSnapshot([{ type: "text" as const, text: mark.placeholder }]),
+            content: freezeTrustedJsonSnapshot([
+              {
+                type: "text" as const,
+                text: formatHardClearToolResultText(message, mark.placeholder),
+              },
+            ]),
           }
         : softPruneCacheTtlToolResult(message);
-    recordToolResultPromptProjection(state, key, projected, mark.mode);
+    recordToolResultPromptProjection(
+      state,
+      key,
+      projected,
+      mark.mode,
+      mark.mode === "hard" ? mark.placeholder : undefined,
+    );
     state.frozen.add(key);
     if (!state.sourceHashByKey.has(key)) {
       state.sourceHashByKey.set(key, hashToolResultText(message));

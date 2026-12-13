@@ -272,6 +272,8 @@ export type RunEmbeddedAgentParams = Pick<
   /** Keep an internal continuation prompt from being replaced by the original prepared turn. */
   skipPreparedUserTurnMessage?: boolean;
   onUserMessagePersistenceInvalidated?: () => void;
+  /** Attempt-local COW image limit tightening applied after a provider image dimension/size error. */
+  imageLimitsOverride?: import("../../image-sanitization.js").ImageSanitizationLimits;
 } & AgentRunExecutionContext;
 
 export type EmbeddedForegroundPromptContext = Pick<

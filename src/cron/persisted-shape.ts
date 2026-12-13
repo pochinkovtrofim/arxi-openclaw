@@ -32,6 +32,7 @@ const CRON_STATE_TIMESTAMP_FIELDS = [
   "lastTriggerFireAtMs",
   "streamLastStartedAtMs",
   "streamLastExitAtMs",
+  "quotaHoldUntilMs",
 ] as const satisfies readonly (keyof CronJobState)[];
 
 function isValidStateTimestamp(value: unknown): boolean {
@@ -91,7 +92,8 @@ export function getInvalidPersistedCronJobReason(
   if (typeof id !== "string" || !id.trim()) {
     return "missing-id";
   }
-  const lastMeaningfulResult = asRecord(candidate.state).lastMeaningfulResult;
+  const stateRecord = asRecord(candidate.state);
+  const lastMeaningfulResult = stateRecord.lastMeaningfulResult;
   if (
     lastMeaningfulResult !== undefined &&
     !isAutomationLastMeaningfulResult(lastMeaningfulResult)
@@ -99,6 +101,18 @@ export function getInvalidPersistedCronJobReason(
     return "invalid-state";
   }
   if (getInvalidCronJobStateTimestampField(candidate.state)) {
+    return "invalid-state";
+  }
+  if (
+    stateRecord.quotaHoldScheduleFingerprint !== undefined &&
+    typeof stateRecord.quotaHoldScheduleFingerprint !== "string"
+  ) {
+    return "invalid-state";
+  }
+  if (
+    stateRecord.quotaHoldRecoveryUsed !== undefined &&
+    typeof stateRecord.quotaHoldRecoveryUsed !== "boolean"
+  ) {
     return "invalid-state";
   }
   if (candidate.pluginCommand !== undefined) {

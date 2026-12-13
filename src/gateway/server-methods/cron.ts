@@ -15,6 +15,7 @@ import {
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
+import { assertSafeCronPromptPayload } from "../../cron/prompt-scan.js";
 import {
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
@@ -253,6 +254,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
       });
+      if (definitionPatch.payload !== undefined) {
+        assertSafeCronPromptPayload(nextJob.payload);
+      }
       targetAccess?.release();
       targetAccess = undefined;
       targetAccess = await prepareHumanCronTargetAccess(

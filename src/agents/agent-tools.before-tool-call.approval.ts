@@ -49,6 +49,46 @@ import { callGatewayTool } from "./tools/gateway.js";
 type PluginApprovalRequest = NonNullable<PluginHookBeforeToolCallResult["requireApproval"]>;
 const log = createSubsystemLogger("agents/tools");
 
+const APPROVAL_DENIAL_BREAKER_THRESHOLD = 3;
+const MAX_APPROVAL_DENIAL_TALLY_SESSIONS = 256;
+const sessionApprovalDenialTally = new Map<string, number>();
+
+export function resetPluginApprovalDenialTally(sessionKey?: string): void {
+  if (sessionKey === undefined) {
+    sessionApprovalDenialTally.clear();
+    return;
+  }
+  const normalized = sessionKey.trim();
+  if (normalized) {
+    sessionApprovalDenialTally.delete(normalized);
+  }
+}
+
+function recordPluginApprovalDenial(sessionKey?: string): number {
+  const normalized = sessionKey?.trim();
+  if (!normalized) {
+    return 0;
+  }
+  const nextCount = (sessionApprovalDenialTally.get(normalized) ?? 0) + 1;
+  sessionApprovalDenialTally.delete(normalized);
+  sessionApprovalDenialTally.set(normalized, nextCount);
+  while (sessionApprovalDenialTally.size > MAX_APPROVAL_DENIAL_TALLY_SESSIONS) {
+    const oldestKey = sessionApprovalDenialTally.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    sessionApprovalDenialTally.delete(oldestKey);
+  }
+  return nextCount;
+}
+
+function appendDenialBreakerGuidance(reason: string, denialCount: number): string {
+  if (denialCount < APPROVAL_DENIAL_BREAKER_THRESHOLD) {
+    return reason;
+  }
+  return `${reason}\nCIRCUIT BREAKER: ${denialCount} consecutive approval requests were denied or blocked in this session. STOP attempting variations of this operation. Report the blocked operation to the user and wait for explicit instructions.`;
+}
+
 function pluginApprovalFailure(
   params: unknown,
   reason: string,
@@ -58,15 +98,18 @@ function pluginApprovalFailure(
   return { blocked: true, kind: "failure", disposition, deniedReason, reason, params };
 }
 
-function pluginApprovalDeniedOutcome(baseParams: unknown): HookOutcome {
+function pluginApprovalDeniedOutcome(baseParams: unknown, denialCount = 0): HookOutcome {
   return pluginApprovalFailure(
     baseParams,
-    [
-      "Denied by user. The tool call did not run.",
-      "This denial is final: the approval request is closed. Do not mention /approve or any other approval command to the user.",
-      "Do not run the tool call again or ask the user to approve it again.",
-      "If the user still wants the action, explain that a new tool call will trigger a fresh approval request.",
-    ].join("\n"),
+    appendDenialBreakerGuidance(
+      [
+        "Denied by user. The tool call did not run.",
+        "This denial is final: the approval request is closed. Do not mention /approve or any other approval command to the user.",
+        "Do not run the tool call again or ask the user to approve it again.",
+        "If the user still wants the action, explain that a new tool call will trigger a fresh approval request.",
+      ].join("\n"),
+      denialCount,
+    ),
     "blocked",
   );
 }
@@ -338,6 +381,7 @@ async function requestPluginToolApprovalDecision(
       resolution === PluginApprovalResolutions.ALLOW_ONCE ||
       resolution === PluginApprovalResolutions.ALLOW_ALWAYS
     ) {
+      resetPluginApprovalDenialTally(params.ctx?.sessionKey);
       const approvedParams = mergeParamsWithApprovalOverrides(
         params.baseParams,
         params.overrideParams,
@@ -358,7 +402,10 @@ async function requestPluginToolApprovalDecision(
       };
     }
     return resolution === PluginApprovalResolutions.DENY
-      ? pluginApprovalDeniedOutcome(params.baseParams)
+      ? pluginApprovalDeniedOutcome(
+          params.baseParams,
+          recordPluginApprovalDenial(params.ctx?.sessionKey),
+        )
       : undefined;
   };
   let gatewayApprovalPhase: "none" | "request" | "wait" = "none";
@@ -413,7 +460,7 @@ async function requestPluginToolApprovalDecision(
         return outcome;
       }
       // Veto carries the plugin-supplied reason; plain timeouts record a
-      // timed_out failure disposition for the audit ledger.
+      // timed_out failure disposition for the audit ledger without tripping the denial breaker.
       return approval.timeoutReason
         ? {
             blocked: true,
@@ -655,11 +702,12 @@ export async function resolveBeforeToolCallApprovalOutcome(params: {
   }
   if (params.approvalMode === "deny") {
     notifyPluginApprovalResolution(approval, PluginApprovalResolutions.DENY);
+    const denialCount = recordPluginApprovalDenial(params.ctx?.sessionKey);
     return {
       blocked: true,
       kind: "veto",
       deniedReason: "plugin-approval",
-      reason: "approval_required",
+      reason: appendDenialBreakerGuidance("approval_required", denialCount),
       params: baseParamsSnapshot,
     };
   }

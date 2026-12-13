@@ -6,7 +6,15 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { withAgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
-import { parseImageSizeError } from "../../embedded-agent-helpers/image-errors.js";
+import {
+  parseImageDimensionError,
+  parseImageSizeError,
+} from "../../embedded-agent-helpers/image-errors.js";
+import {
+  resolveImageSanitizationLimits,
+  resolveShrunkImageLimits,
+  type ImageSanitizationLimits,
+} from "../../image-sanitization.js";
 import { pickFallbackThinkingLevel } from "../../embedded-agent-helpers/thinking.js";
 import {
   coerceToFailoverError,
@@ -24,6 +32,7 @@ import { resolveSessionSuspensionReason } from "../../session-suspension.js";
 import { log } from "../logger.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
+import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import { buildEmbeddedRunBlockedResult } from "./blocked-run-result.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import { createFailoverDecisionLogger } from "./failover-observation.js";
@@ -37,6 +46,7 @@ type PromptFailureOutcome =
       thinkLevel: ThinkLevel;
       authRetryPending: boolean;
       lastRetryFailoverReason: FailoverReason | null;
+      imageLimitsOverride?: ImageSanitizationLimits;
     }
   | { action: "complete"; result: EmbeddedAgentRunResult };
 
@@ -91,6 +101,7 @@ export async function handleEmbeddedPromptFailure(input: {
   traceAttempts: TraceAttempt[];
   previousRetryFailoverReason: FailoverReason | null;
   rateLimitRetriesExhausted?: number;
+  imageShrinkRetried?: boolean;
 }): Promise<PromptFailureOutcome> {
   const { runInput, preparedRuntime, normalizedAttempt, runtime, terminal } = input;
   if (
@@ -162,6 +173,33 @@ export async function handleEmbeddedPromptFailure(input: {
       authRetryPending: true,
       lastRetryFailoverReason: input.previousRetryFailoverReason,
     };
+  }
+
+  if (!recordedTerminalStop && !input.imageShrinkRetried && !terminal.aborted && !terminal.externalAbort && !terminal.timedOutByRunBudget) {
+    const imageDimensionError = parseImageDimensionError(errorText);
+    const imageSizeError = parseImageSizeError(errorText);
+    if (
+      (imageDimensionError || imageSizeError) &&
+      !normalizedAttempt.attempt.didSendViaMessagingTool &&
+      !normalizedAttempt.attempt.didSendDeterministicApprovalPrompt &&
+      isCurrentAttemptReplaySafe(normalizedAttempt.attempt)
+    ) {
+      const imageLimitsOverride = resolveShrunkImageLimits({
+        current: resolveImageSanitizationLimits(
+          runInput.runParams.config,
+          runInput.runParams.imageLimitsOverride,
+        ),
+        reportedMaxDimensionPx: imageDimensionError?.maxDimensionPx,
+        reportedMaxMb: imageSizeError?.maxMb,
+      });
+      return {
+        action: "retry",
+        thinkLevel: runtime.thinkLevel,
+        authRetryPending: false,
+        lastRetryFailoverReason: input.previousRetryFailoverReason,
+        imageLimitsOverride,
+      };
+    }
   }
 
   const blockedResult = recordedTerminalStop

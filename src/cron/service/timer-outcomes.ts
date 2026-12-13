@@ -14,7 +14,9 @@ import {
   resolveFailureAlert,
 } from "./failure-alerts.js";
 import {
+  clearCronQuotaHoldState,
   computeJobNextRunAtMs,
+  cronScheduleFingerprint,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
   isJobEnabled,
@@ -187,6 +189,20 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const scheduleFingerprint = cronScheduleFingerprint(job.schedule);
+  if (
+    (job.state.quotaHoldUntilMs !== undefined ||
+      job.state.quotaHoldScheduleFingerprint !== undefined ||
+      job.state.quotaHoldRecoveryUsed !== undefined) &&
+    job.state.quotaHoldScheduleFingerprint !== scheduleFingerprint
+  ) {
+    clearCronQuotaHoldState(job);
+  }
+  const hasQuotaReset =
+    result.status === "error" &&
+    typeof result.rateLimitResetAt === "number" &&
+    Number.isFinite(result.rateLimitResetAt) &&
+    result.rateLimitResetAt > result.endedAt;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
   const computeNaturalNext = (
     restartInterval: boolean,
@@ -210,7 +226,14 @@ export function applyJobResult(
   const alertConfig = resolveFailureAlert(state, job);
   if (result.status === "error") {
     if (runFailed) {
-      job.state.consecutiveErrors = previousConsecutiveErrors + 1;
+      if (hasQuotaReset) {
+        job.state.consecutiveErrors =
+          previousConsecutiveErrors === 0 ? 1 : previousConsecutiveErrors;
+        job.state.quotaHoldUntilMs = result.rateLimitResetAt;
+        job.state.quotaHoldScheduleFingerprint = scheduleFingerprint;
+      } else {
+        job.state.consecutiveErrors = previousConsecutiveErrors + 1;
+      }
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
@@ -219,6 +242,7 @@ export function applyJobResult(
   } else {
     job.state.consecutiveErrors = 0;
     job.state.consecutiveSkipped = 0;
+    clearCronQuotaHoldState(job);
     if (completionStatus === "succeeded") {
       job.state.lastFailureAlertAtMs = undefined;
     }
@@ -489,9 +513,42 @@ export function applyJobResult(
         }
         return normalNext;
       };
+      const estimateRecurringPeriodMs = (): number | undefined => {
+        if (job.schedule.kind === "every") {
+          return typeof job.schedule.everyMs === "number" && Number.isFinite(job.schedule.everyMs)
+            ? job.schedule.everyMs
+            : undefined;
+        }
+        if (job.schedule.kind === "cron") {
+          const firstSlot = computeNaturalNext(true, result.endedAt);
+          const secondSlot =
+            firstSlot !== undefined ? computeNaturalNext(true, firstSlot) : undefined;
+          return firstSlot !== undefined && secondSlot !== undefined
+            ? secondSlot - firstSlot
+            : undefined;
+        }
+        return undefined;
+      };
+      const periodMs = hasQuotaReset ? estimateRecurringPeriodMs() : undefined;
+      const naturalAtReset = hasQuotaReset ? computeNaturalNext(true, retryFloorMs - 1) : undefined;
+      const sparseRecoveryEligible =
+        hasQuotaReset &&
+        isRecurringTimeSchedule(job.schedule) &&
+        !job.state.quotaHoldRecoveryUsed &&
+        periodMs !== undefined &&
+        periodMs >= 24 * 60 * 60_000 &&
+        naturalAtReset !== undefined &&
+        naturalAtReset - retryFloorMs > periodMs / 2 &&
+        retryFloorMs - result.endedAt < periodMs;
+      const suppressRepeatQuotaRecovery =
+        hasQuotaReset &&
+        Boolean(job.state.quotaHoldRecoveryUsed) &&
+        retryDecision.backoffMs !== undefined &&
+        retryFloorMs > result.endedAt + retryDecision.backoffMs;
       if (
         retryDecision.retryable &&
         retryDecision.backoffMs !== undefined &&
+        !suppressRepeatQuotaRecovery &&
         (retryFloorMs <= result.endedAt + retryDecision.backoffMs ||
           retryFloorMs < (computeNaturalNext(true, result.endedAt) ?? 0))
       ) {
@@ -507,6 +564,9 @@ export function applyJobResult(
             return finish();
           }
           if (retryNextRunAtMs < normalNext) {
+            if (sparseRecoveryEligible) {
+              job.state.quotaHoldRecoveryUsed = true;
+            }
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(
               {
@@ -523,6 +583,13 @@ export function applyJobResult(
             return finish();
           }
         }
+      }
+      if (sparseRecoveryEligible) {
+        const recoveryNext = scheduleNextRun(retryFloorMs);
+        if (recoveryNext !== undefined) {
+          job.state.quotaHoldRecoveryUsed = true;
+        }
+        return finish();
       }
       // Apply exponential backoff for errored jobs to prevent retry storms.
       const backoff = errorBackoffMs(

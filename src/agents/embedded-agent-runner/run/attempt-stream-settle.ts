@@ -499,6 +499,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
+  const imageLimits = resolveImageSanitizationLimits(attempt.config, attempt.imageLimitsOverride);
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     (messages) => messages,
@@ -511,7 +512,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
         workspaceOnly: input.workspaceOnly,
-        maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
+        maxDimensionPx: imageLimits.maxDimensionPx,
+        ...(imageLimits.maxBytes !== undefined ? { maxBytes: imageLimits.maxBytes } : {}),
         localRoots: input.workspaceOnly
           ? undefined
           : sessionMediaLocalRoots({

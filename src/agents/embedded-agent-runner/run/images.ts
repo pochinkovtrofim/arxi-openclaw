@@ -764,7 +764,7 @@ export async function hydratePromptMediaMessages(
 
 /** Materializes one transient provider context from exact-message media facts. */
 export async function materializeProviderContext(
-  params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
+  params: Omit<PromptMediaOptions, "provider" | "model"> & {
     context: Context;
   },
 ): Promise<ProviderContext> {

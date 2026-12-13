@@ -210,4 +210,20 @@ describe("session-owned spill reads", () => {
       await realpath(refreshedFile),
     );
   });
+
+  it("evicts oldest spill files when an owner exceeds the 32 MiB byte cap", async () => {
+    const owner = freshOwner();
+    const elevenMb = "a".repeat(11 * 1024 * 1024);
+    const first = await writePrivateTempFile("openclaw-tool-result", elevenMb, { owner });
+    const second = await writePrivateTempFile("openclaw-tool-result", elevenMb, { owner });
+    cleanupPaths.push(first, second);
+    expect(await resolveOwnSpillFile(owner, first)).toBe(await realpath(first));
+
+    // A third 11 MiB spill pushes total to 33 MiB (> 32 MiB), evicting the oldest spill.
+    const third = await writePrivateTempFile("openclaw-tool-result", elevenMb, { owner });
+    cleanupPaths.push(third);
+    expect(await resolveOwnSpillFile(owner, first)).toBeUndefined();
+    expect(await resolveOwnSpillFile(owner, second)).toBe(await realpath(second));
+    expect(await resolveOwnSpillFile(owner, third)).toBe(await realpath(third));
+  });
 });

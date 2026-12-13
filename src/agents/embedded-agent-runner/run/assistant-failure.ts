@@ -22,7 +22,15 @@ import {
   formatUserFacingAssistantError,
   GENERIC_ASSISTANT_ERROR_TEXT,
 } from "../../embedded-agent-helpers/error-text.js";
-import { parseImageDimensionError } from "../../embedded-agent-helpers/image-errors.js";
+import {
+  parseImageDimensionError,
+  parseImageSizeError,
+} from "../../embedded-agent-helpers/image-errors.js";
+import {
+  resolveImageSanitizationLimits,
+  resolveShrunkImageLimits,
+  type ImageSanitizationLimits,
+} from "../../image-sanitization.js";
 import { pickFallbackThinkingLevel } from "../../embedded-agent-helpers/thinking.js";
 import {
   FailoverError,
@@ -68,6 +76,7 @@ type EmbeddedRunAssistantFailureOutcome = {
   overloadProfileRotations: number;
   lastRetryFailoverReason: FailoverReason | null;
   assistantProfileFailureReason: AuthProfileFailureReason | null;
+  imageLimitsOverride?: ImageSanitizationLimits;
 };
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
@@ -117,6 +126,8 @@ export async function handleEmbeddedAssistantFailure(input: {
   traceAttempts: TraceAttempt[];
   suspensionSessionId: string;
   rateLimitRetriesExhausted?: number;
+  /** Whether this run has already attempted a one-shot COW image shrink-and-retry. */
+  imageShrinkRetried?: boolean;
   /** Recovery proved this replay-unsafe rate limit may continue on the next model fallback. */
   transcriptContinuationFallback?: { unsettledTail: boolean };
 }): Promise<EmbeddedRunAssistantFailureOutcome> {
@@ -209,6 +220,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   }
   const cloudCodeAssistFormatError = attempt.cloudCodeAssistFormatError;
   const imageDimensionError = parseImageDimensionError(failedAssistant?.errorMessage ?? "");
+  const imageSizeError = parseImageSizeError(failedAssistant?.errorMessage ?? "");
   // Transient failures already consumed their recovery budget. Only unclassified
   // empty errors use this separate response-repair limit.
   const unclassifiedError =
@@ -334,6 +346,33 @@ export async function handleEmbeddedAssistantFailure(input: {
     log.warn(
       `Profile ${runtime.lastProfileId} rejected image payload${details ? ` (${details})` : ""}.`,
     );
+  }
+  if (
+    (imageDimensionError || imageSizeError) &&
+    !input.imageShrinkRetried &&
+    !continuationFallback &&
+    !signalOwnedInterruption &&
+    !terminalInterrupted &&
+    !attempt.didSendViaMessagingTool &&
+    !attempt.didSendDeterministicApprovalPrompt
+  ) {
+    const imageLimitsOverride = resolveShrunkImageLimits({
+      current: resolveImageSanitizationLimits(
+        runInput.runParams.config,
+        runInput.runParams.imageLimitsOverride,
+      ),
+      reportedMaxDimensionPx: imageDimensionError?.maxDimensionPx,
+      reportedMaxMb: imageSizeError?.maxMb,
+    });
+    log.warn(
+      `Retrying ${provider}/${modelId} once with tighter COW image limits ` +
+        `(${imageLimitsOverride.maxDimensionPx ?? "default"}px, ${imageLimitsOverride.maxBytes ?? "default"}B).`,
+    );
+    return buildOutcome(input, {
+      action: "retry",
+      assistantProfileFailureReason: null,
+      imageLimitsOverride,
+    });
   }
 
   const resolveDecision = (profileRotated: boolean) =>
@@ -621,5 +660,6 @@ function buildOutcome(
     overloadProfileRotations: override.overloadProfileRotations ?? input.overloadProfileRotations,
     lastRetryFailoverReason: override.lastRetryFailoverReason ?? input.previousRetryFailoverReason,
     assistantProfileFailureReason: override.assistantProfileFailureReason,
+    ...(override.imageLimitsOverride ? { imageLimitsOverride: override.imageLimitsOverride } : {}),
   };
 }

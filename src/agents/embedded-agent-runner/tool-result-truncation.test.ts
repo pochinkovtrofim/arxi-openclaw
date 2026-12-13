@@ -33,6 +33,7 @@ import {
 } from "./session-prompt-state.js";
 import { getToolResultTextBudget } from "./tool-result-text-budget.js";
 import {
+  deduplicateRepeatedToolResults,
   toolResultWarningDedupe,
   truncateToolResultMessage,
   truncateOversizedToolResultsInMessages as truncate,
@@ -1070,5 +1071,33 @@ describe("truncateToolResultText head+tail strategy", () => {
     expect(result).toMatch(/^record-0 \| payload\n/u);
     expect(result.match(/\[\.\.\. \d+ chars omitted\]/gu)).toHaveLength(1);
     expect(result).not.toContain("record-99");
+  });
+
+  it("deduplicates repeated paired tool results while keeping the earliest prefix intact", () => {
+    const body = `${"alpha\n".repeat(300)}end`;
+    const first = toolResult(body, "call_a");
+    const duplicate = toolResult(body, "call_b");
+    const edited = toolResult(`${body}\nextra`, "call_c");
+    const messages: AgentMessage[] = [
+      makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id: "call_a", name: "read", arguments: { path: "a.ts" } }],
+      }),
+      first,
+      makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id: "call_b", name: "read", arguments: { path: "a.ts" } }],
+      }),
+      duplicate,
+      makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id: "call_c", name: "read", arguments: { path: "a.ts" } }],
+      }),
+      edited,
+    ];
+
+    const deduped = deduplicateRepeatedToolResults(messages, { requirePairedToolCall: true });
+    expect(deduped.dedupedIndices).toEqual(new Set([3]));
+    expect(toolText(deduped.messages[1]!)).toBe(body);
+    expect(toolText(deduped.messages[3]!)).toContain("Duplicate read result omitted");
+    expect(toolText(deduped.messages[3]!)).toContain("call call_a");
+    expect(toolText(deduped.messages[5]!)).toBe(`${body}\nextra`);
   });
 });

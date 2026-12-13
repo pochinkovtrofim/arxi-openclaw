@@ -5,7 +5,12 @@ import {
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "./tool-execution-error.js";
-import { isToolResultError, resolveToolResultFailureKind } from "./tool-result-error.js";
+import {
+  hasToolResultTextFailureMarker,
+  hasTruthyToolErrorValue,
+  isToolResultError,
+  resolveToolResultFailureKind,
+} from "./tool-result-error.js";
 import { ToolInputError } from "./tools/common.js";
 
 // Bun's built-in Undici shim does not carry the installed package's error codes.
@@ -187,6 +192,17 @@ describe("resolveToolResultFailureKind", () => {
     [{ status: "completed", exitCode: 1 }, undefined],
     [{ exitCode: 1 }, "failed"],
     [{ exitCode: Number.NaN }, undefined],
+    [{ status: "completed", error: "" }, undefined],
+    [{ status: "completed", error: "   " }, undefined],
+    [{ status: "completed", error: "null" }, undefined],
+    [{ status: "completed", error: "false" }, undefined],
+    [{ status: "completed", error: "0" }, undefined],
+    [{ status: "completed", error: "none" }, undefined],
+    [{ status: "completed", error: false }, undefined],
+    [{ status: "completed", error: 0 }, undefined],
+    [{ status: "completed", error: [] }, undefined],
+    [{ status: "completed", error: {} }, undefined],
+    [{ status: "completed", error: { message: "boom" } }, "failed"],
   ] as const)("classifies structured outcome %j as %s", (details, expected) => {
     const result = { details };
     expect(resolveToolResultFailureKind(result)).toBe(expected);
@@ -213,5 +229,27 @@ describe("resolveToolResultFailureKind", () => {
 
     expect(resolveToolResultFailureKind({ details: hostileDetails })).toBeUndefined();
     expect(resolveToolResultFailureKind(hostileResult)).toBeUndefined();
+  });
+
+  it("ignores empty or falsy error values and detects real text failure markers", () => {
+    for (const empty of [undefined, null, false, 0, "", "null", "FALSE", "0", "None", [], {}]) {
+      expect(hasTruthyToolErrorValue(empty)).toBe(false);
+    }
+    expect(hasTruthyToolErrorValue("ENOENT")).toBe(true);
+    expect(hasTruthyToolErrorValue(["fail"])).toBe(true);
+
+    expect(hasToolResultTextFailureMarker('{"ok": true, "error": null}')).toBe(false);
+    expect(hasToolResultTextFailureMarker('{"ok": true, "error": false}')).toBe(false);
+    expect(hasToolResultTextFailureMarker('{"ok": true, "error": 0}')).toBe(false);
+    expect(hasToolResultTextFailureMarker('{"ok": true, "error": ""}')).toBe(false);
+    expect(hasToolResultTextFailureMarker('{"ok": true, "error": []}')).toBe(false);
+    expect(hasToolResultTextFailureMarker('{"ok": true, "error": {}}')).toBe(false);
+    expect(hasToolResultTextFailureMarker("error: none")).toBe(false);
+
+    expect(hasToolResultTextFailureMarker('{"error": "permission denied"}')).toBe(true);
+    expect(hasToolResultTextFailureMarker('{"ok":false,"error":"boom"}')).toBe(true);
+    expect(hasToolResultTextFailureMarker('{"error":0}')).toBe(false);
+    expect(hasToolResultTextFailureMarker("Traceback (most recent call last):")).toBe(true);
+    expect(hasToolResultTextFailureMarker("Command exited with code 2")).toBe(true);
   });
 });

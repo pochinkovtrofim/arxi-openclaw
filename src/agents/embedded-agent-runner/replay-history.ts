@@ -94,6 +94,7 @@ export async function sanitizeSessionHistory(
     sessionId: string;
     policy?: TranscriptPolicy;
     preserveLatestAssistantThinking?: boolean;
+    imageLimitsOverride?: import("../image-sanitization.js").ImageSanitizationLimits;
   },
 ): Promise<AgentMessage[]> {
   // Keep docs/reference/transcript-hygiene.md in sync with any logic changes here.
@@ -129,7 +130,7 @@ export async function sanitizeSessionHistory(
       messages: withCrossSessionMarkers,
       allowedToolNames: params.allowedToolNames,
       policy,
-      imageLimits: resolveImageSanitizationLimits(params.config),
+      imageLimits: resolveImageSanitizationLimits(params.config, params.imageLimitsOverride),
       signedThinkingProvider,
       allowProviderOwnedThinkingReplay,
       isOpenAIResponsesApi: responsesApi,

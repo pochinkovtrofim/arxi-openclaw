@@ -28,7 +28,9 @@ import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import {
+  clearCronQuotaHoldState,
   computeJobNextRunAtMs,
+  cronScheduleFingerprint,
   normalizeStreamScheduleBounds,
   resolveEveryAnchorMs,
 } from "./jobs-scheduling.js";
@@ -237,6 +239,9 @@ export function createJob(
   delete initialState.lastMeaningfulResult;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
+  delete initialState.quotaHoldUntilMs;
+  delete initialState.quotaHoldScheduleFingerprint;
+  delete initialState.quotaHoldRecoveryUsed;
   assertCronJobStateTimestamps(initialState);
   const job: CronStoredJob = {
     id,
@@ -372,8 +377,12 @@ export function applyJobPatch(
   ) {
     delete job.deleteAfterRun;
   }
+  const prevScheduleFp = cronScheduleFingerprint(job.schedule);
   if (patch.schedule) {
     job.schedule = normalizeJobSchedule(patch.schedule, { kind: "patch", previous: job.schedule });
+  }
+  if (cronScheduleFingerprint(job.schedule) !== prevScheduleFp) {
+    clearCronQuotaHoldState(job);
   }
   if ("trigger" in patch) {
     if (patch.trigger === null || patch.trigger === undefined) {
@@ -499,6 +508,9 @@ export function applyJobPatch(
     delete statePatch.lastMeaningfulResult;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
+    delete statePatch.quotaHoldUntilMs;
+    delete statePatch.quotaHoldScheduleFingerprint;
+    delete statePatch.quotaHoldRecoveryUsed;
     assertCronJobStateTimestamps(statePatch);
     job.state = { ...job.state, ...statePatch };
   }
@@ -565,12 +577,16 @@ export function applyDeclarativeJobSpec(
     delete job.displayName;
   }
 
+  const prevScheduleFp = cronScheduleFingerprint(job.schedule);
   job.schedule = normalizeJobSchedule(input.schedule, {
     kind: "declarative",
     previous: job.schedule,
     nowMs: opts.nowMs,
     fallbackAnchorMs: job.createdAtMs,
   });
+  if (cronScheduleFingerprint(job.schedule) !== prevScheduleFp) {
+    clearCronQuotaHoldState(job);
+  }
   if (input.pacing !== undefined) {
     job.pacing = structuredClone(input.pacing);
   } else {

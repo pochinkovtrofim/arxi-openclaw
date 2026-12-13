@@ -497,12 +497,14 @@ export function installEmbeddedAttemptContextGuards(input: {
   );
 
   const previousContextTransform = activeSession.agent.transformContext;
+  const imageLimits = resolveImageSanitizationLimits(attempt.config, attempt.imageLimitsOverride);
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,
-      maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
+      maxDimensionPx: imageLimits.maxDimensionPx,
+      ...(imageLimits.maxBytes !== undefined ? { maxBytes: imageLimits.maxBytes } : {}),
       workspaceOnly: input.effectiveFsWorkspaceOnly,
       localRoots: input.effectiveFsWorkspaceOnly
         ? undefined

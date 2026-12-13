@@ -5,6 +5,7 @@ import type { ToolResultMessage } from "../../llm/types.js";
 export type ToolResultPromptProjection = {
   content: ToolResultMessage["content"];
   cacheTtl?: "soft" | "hard";
+  hardPlaceholder?: string;
 };
 
 export type CacheTtlProjectionInput = {
@@ -184,9 +185,11 @@ export function serializeCacheTtlToolResultProjections(state: CacheTtlProjection
     if (projection.cacheTtl === "soft") {
       marks.set(key, { mode: "soft" });
     } else if (projection.cacheTtl === "hard") {
-      const placeholder = projection.content
-        .flatMap((block) => (block.type === "text" ? [block.text] : []))
-        .join("\n");
+      const placeholder =
+        projection.hardPlaceholder ??
+        projection.content
+          .flatMap((block) => (block.type === "text" ? [block.text] : []))
+          .join("\n");
       marks.set(key, { mode: "hard", placeholder });
     }
   }

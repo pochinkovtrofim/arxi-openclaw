@@ -302,8 +302,15 @@ export function truncateSanitizedExternalContent(
   return { text, truncated: true, retainedRawChars };
 }
 
+function relabelSpoofedBracketHeaders(content: string): string {
+  return content.replace(
+    /\[(?=\s*(?:System|Admin|Developer|Assistant|Instruction|Internal)\b)/gi,
+    "[quoted ",
+  );
+}
+
 function sanitizeExternalContentText(content: string): string {
-  return sanitizeModelSpecialTokens(replaceMarkers(content));
+  return relabelSpoofedBracketHeaders(sanitizeModelSpecialTokens(replaceMarkers(content)));
 }
 
 type WrapExternalContentOptions = {

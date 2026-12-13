@@ -179,6 +179,8 @@ export async function runPreparedEmbeddedLoop(
   let lastRetryFailoverReason: FailoverReason | null = null;
   let codexAppServerRecoveryRetries = 0;
   let emptyErrorRetries = 0;
+  let imageShrinkRetried = false;
+  let imageLimitsOverride: import("../image-sanitization.js").ImageSanitizationLimits | undefined;
   const sessionPromptState = await createEmbeddedRunSessionPromptState({
     runParams: params,
     sessionAgentId,
@@ -299,6 +301,7 @@ export async function runPreparedEmbeddedLoop(
         ...admittedRunInput,
         runParams: {
           ...params,
+          ...(imageLimitsOverride ? { imageLimitsOverride } : {}),
           onCompactionRequestBudget: accounting.onCompactionRequestBudget,
           onContextAccountingEvent: accounting.onContextAccountingEvent,
         },
@@ -497,6 +500,7 @@ export async function runPreparedEmbeddedLoop(
           codexAppServerRecoveryRetryAvailable,
           codexAppServerRecoveryRetries,
           preparedRuntimeSupersededRetries: refresh.supersededRuntimeRetries,
+          imageShrinkRetried,
           lastRetryFailoverReason,
           traceAttempts,
           sessionAgentId,
@@ -523,6 +527,10 @@ export async function runPreparedEmbeddedLoop(
           authRetryPending = recovery.authRetryPending;
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
+          if (recovery.imageLimitsOverride) {
+            imageShrinkRetried = true;
+            imageLimitsOverride = recovery.imageLimitsOverride;
+          }
           continue;
         }
         const preparedModelRuntime = admittedRunInput.preparedModelRuntime;
@@ -545,6 +553,7 @@ export async function runPreparedEmbeddedLoop(
           previousRetryFailoverReason: lastRetryFailoverReason,
           failover: failoverRetryController,
           rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
+          imageShrinkRetried,
           traceAttempts,
           suspensionSessionId: sessionPromptState.sessionId ?? params.sessionId,
           transcriptContinuationFallback: recovery.transcriptContinuationFallback,
@@ -554,6 +563,10 @@ export async function runPreparedEmbeddedLoop(
         emptyErrorRetries = assistantFailureOutcome.emptyErrorRetries;
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
+        if (assistantFailureOutcome.imageLimitsOverride) {
+          imageShrinkRetried = true;
+          imageLimitsOverride = assistantFailureOutcome.imageLimitsOverride;
+        }
         if (assistantFailureOutcome.action === "retry") {
           continue;
         }

@@ -104,6 +104,52 @@ function isFiniteTimestamp(value: unknown): value is number {
   return asDateTimestampMs(value) !== undefined;
 }
 
+export function cronScheduleFingerprint(schedule: CronSchedule): string {
+  switch (schedule.kind) {
+    case "cron":
+      return `cron:${schedule.expr}|${schedule.tz ?? ""}|${schedule.staggerMs ?? ""}`;
+    case "every":
+      return `every:${schedule.everyMs}|${schedule.anchorMs ?? ""}`;
+    case "at":
+      return `at:${schedule.at}`;
+    default:
+      return JSON.stringify(schedule);
+  }
+}
+
+export function clearCronQuotaHoldState(job: CronJob): boolean {
+  let cleared = false;
+  if (job.state.quotaHoldUntilMs !== undefined) {
+    delete job.state.quotaHoldUntilMs;
+    cleared = true;
+  }
+  if (job.state.quotaHoldScheduleFingerprint !== undefined) {
+    delete job.state.quotaHoldScheduleFingerprint;
+    cleared = true;
+  }
+  if (job.state.quotaHoldRecoveryUsed !== undefined) {
+    delete job.state.quotaHoldRecoveryUsed;
+    cleared = true;
+  }
+  return cleared;
+}
+
+export function resolveActiveCronQuotaHoldUntilMs(
+  job: CronJob,
+  opts?: { clearStale?: boolean },
+): number | undefined {
+  if (!isFiniteTimestamp(job.state.quotaHoldUntilMs)) {
+    return undefined;
+  }
+  if (job.state.quotaHoldScheduleFingerprint !== cronScheduleFingerprint(job.schedule)) {
+    if (opts?.clearStale) {
+      clearCronQuotaHoldState(job);
+    }
+    return undefined;
+  }
+  return job.state.quotaHoldUntilMs;
+}
+
 /** Returns whether a stored next-run timestamp is finite and schedulable. */
 export function hasScheduledNextRunAtMs(value: unknown): value is number {
   return isFiniteTimestamp(value) && value > 0;
@@ -306,8 +352,13 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
 
   // Retry and trigger floors can fall between expression slots.
   const backoffUntilMs = resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS);
+  const quotaHoldUntilMs = resolveActiveCronQuotaHoldUntilMs(job);
   if (
     (backoffUntilMs !== undefined && nowMs < backoffUntilMs && nextRun <= backoffUntilMs) ||
+    (quotaHoldUntilMs !== undefined && nowMs < quotaHoldUntilMs && nextRun <= quotaHoldUntilMs) ||
+    (job.state.quotaHoldRecoveryUsed &&
+      quotaHoldUntilMs !== undefined &&
+      nextRun === quotaHoldUntilMs) ||
     hasPendingCronTriggerInterval(job, nowMs)
   ) {
     return false;
@@ -574,6 +625,16 @@ export function recomputeJobNextRunAtMs(params: {
 }) {
   let changed = false;
   try {
+    const hadStaleQuotaHold =
+      (params.job.state.quotaHoldUntilMs !== undefined ||
+        params.job.state.quotaHoldScheduleFingerprint !== undefined ||
+        params.job.state.quotaHoldRecoveryUsed !== undefined) &&
+      params.job.state.quotaHoldScheduleFingerprint !==
+        cronScheduleFingerprint(params.job.schedule);
+    if (hadStaleQuotaHold) {
+      changed = clearCronQuotaHoldState(params.job) || changed;
+    }
+    const quotaHoldFloor = resolveActiveCronQuotaHoldUntilMs(params.job);
     let newNext = computeJobNextRunAtMs(params.job, params.nowMs);
     if (
       params.job.schedule.kind !== "at" &&
@@ -586,6 +647,27 @@ export function recomputeJobNextRunAtMs(params: {
       );
       if (newNext !== undefined) {
         newNext = backoffFloor !== undefined ? Math.max(newNext, backoffFloor) : newNext;
+      }
+    }
+    if (
+      params.job.schedule.kind !== "at" &&
+      quotaHoldFloor !== undefined &&
+      params.nowMs < quotaHoldFloor
+    ) {
+      if (
+        params.job.state.quotaHoldRecoveryUsed &&
+        (params.job.state.nextRunAtMs === undefined ||
+          params.job.state.nextRunAtMs === quotaHoldFloor)
+      ) {
+        if (newNext === undefined || quotaHoldFloor < newNext) {
+          newNext = quotaHoldFloor;
+        }
+      } else if (params.job.schedule.kind === "cron") {
+        if (newNext !== undefined && newNext < quotaHoldFloor) {
+          newNext = computeJobNextRunAtMs(params.job, quotaHoldFloor - 1);
+        }
+      } else if (newNext !== undefined) {
+        newNext = Math.max(newNext, quotaHoldFloor);
       }
     }
     if (params.job.state.nextRunAtMs !== newNext) {
@@ -829,7 +911,11 @@ export function nextWakeAtMs(
     ) {
       nextWake = Math.min(
         nextWake ?? Infinity,
-        Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0),
+        Math.max(
+          job.state.nextRunAtMs,
+          job.state.admissionDeferred?.retryAtMs ?? 0,
+          resolveActiveCronQuotaHoldUntilMs(job) ?? 0,
+        ),
       );
     }
   }

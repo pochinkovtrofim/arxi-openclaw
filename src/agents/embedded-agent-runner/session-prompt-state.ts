@@ -656,11 +656,13 @@ export function recordToolResultPromptProjection(
   key: string,
   message: ToolResultMessage,
   cacheTtl = state.replacements.get(key)?.cacheTtl,
+  hardPlaceholder = state.replacements.get(key)?.hardPlaceholder,
 ): void {
   // Ordinary replay merges canonical metadata and non-text blocks. Keeping them
   // here would pin full read/web payloads after attempt teardown; TTL owns exact content.
   state.replacements.set(key, {
     cacheTtl,
+    ...(hardPlaceholder !== undefined ? { hardPlaceholder } : {}),
     content: cacheTtl
       ? message.content
       : freezeJsonSnapshot(

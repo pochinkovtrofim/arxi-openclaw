@@ -14,23 +14,58 @@ import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 
 export type SpillOwner = { agentId: string; sessionKey: string };
 
-// Process-local exact paths only: restart or cap eviction makes old notices unreadable.
-const ownSpillFiles = new Map<string, Set<string>>();
+const MAX_OWN_SPILL_FILES = 64;
+const MAX_OWN_SPILL_BYTES = 32 * 1024 * 1024;
 
-export async function recordOwnSpillFile(owner: SpillOwner, filePath: string): Promise<void> {
-  const resolved = await realpath(filePath);
-  const key = JSON.stringify([owner.agentId, owner.sessionKey]);
-  const files = ownSpillFiles.get(key) ?? new Set<string>();
-  files.delete(resolved);
-  files.add(resolved);
-  if (files.size > 64) {
-    files.delete(files.values().next().value!);
+// Process-local exact paths only: restart or cap eviction makes old notices unreadable.
+const ownSpillFiles = new Map<string, Map<string, number>>();
+
+function ownerSpillBytes(files: Map<string, number>): number {
+  let total = 0;
+  for (const size of files.values()) {
+    total += size;
   }
+  return total;
+}
+
+function enforceOwnerSpillCaps(files: Map<string, number>, protectedPath: string): string[] {
+  const evicted: string[] = [];
+  for (const candidate of files.keys()) {
+    if (files.size <= MAX_OWN_SPILL_FILES && ownerSpillBytes(files) <= MAX_OWN_SPILL_BYTES) {
+      break;
+    }
+    if (candidate === protectedPath && files.size === 1) {
+      break;
+    }
+    if (candidate === protectedPath) {
+      continue;
+    }
+    files.delete(candidate);
+    evicted.push(candidate);
+  }
+  return evicted;
+}
+
+export async function recordOwnSpillFile(
+  owner: SpillOwner,
+  filePath: string,
+  bytes = 0,
+): Promise<void> {
+  const resolved = await realpath(filePath);
+  const safeBytes = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+  const key = JSON.stringify([owner.agentId, owner.sessionKey]);
+  const files = ownSpillFiles.get(key) ?? new Map<string, number>();
+  files.delete(resolved);
+  files.set(resolved, safeBytes);
+  const evicted = enforceOwnerSpillCaps(files, resolved);
   // Registration, not reads, refreshes owner recency.
   ownSpillFiles.delete(key);
   ownSpillFiles.set(key, files);
   if (ownSpillFiles.size > 256) {
     ownSpillFiles.delete(ownSpillFiles.keys().next().value!);
+  }
+  if (evicted.length > 0) {
+    await Promise.all(evicted.map((oldPath) => unlink(oldPath).catch(() => undefined)));
   }
 }
 
@@ -111,7 +146,7 @@ export async function writePrivateTempFile(
       throw new Error("Private output disappeared during creation");
     }
     if (options?.owner) {
-      await recordOwnSpillFile(options.owner, filePath);
+      await recordOwnSpillFile(options.owner, filePath, Buffer.byteLength(content, "utf8"));
     }
     await file.writeFile(content);
     await file.close();
@@ -148,12 +183,13 @@ export function openPrivateTempFileStream(
   // An exclusive open never grants custody of an existing path.
   const stream = createWriteStream(path, { flags: "wx", mode: 0o600 });
   const { promise: registered, resolve: resolveRegistered } = Promise.withResolvers<boolean>();
+  let bytes = 0;
   stream.once("open", () => {
     if (!options?.owner) {
       resolveRegistered(true);
       return;
     }
-    void recordOwnSpillFile(options.owner, path).then(
+    void recordOwnSpillFile(options.owner, path, 0).then(
       () => resolveRegistered(true),
       () => resolveRegistered(false),
     );
@@ -165,8 +201,12 @@ export function openPrivateTempFileStream(
       () => false,
     ),
     registered,
-  ]).then(([written, admitted]) => written && admitted);
-  let bytes = 0;
+  ]).then(async ([written, admitted]) => {
+    if (written && admitted && options?.owner && bytes > 0) {
+      await recordOwnSpillFile(options.owner, path, bytes).catch(() => undefined);
+    }
+    return written && admitted;
+  });
   let limitReached = false;
   return {
     path,

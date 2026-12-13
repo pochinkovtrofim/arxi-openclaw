@@ -823,4 +823,44 @@ describe("assistant failure fallback guards", () => {
     expect(buildRealtimeVoiceAgentErrorProviderResult(failure)).toEqual({ error: failure.message });
     expect(signal.aborted).toBe(false);
   });
+
+  it("retries once with tighter COW imageLimitsOverride on image dimension/size failure before visible delivery", async () => {
+    const dimInput = makeAssistantFailureInput({
+      errorMessage: "image dimensions exceed max allowed size for many-image requests: 2000 pixels",
+    });
+    const first = await handleEmbeddedAssistantFailure(dimInput);
+    expect(first.action).toBe("retry");
+    expect(first.imageLimitsOverride?.maxDimensionPx).toBeLessThan(1200);
+    expect(first.imageLimitsOverride?.maxBytes).toBeLessThanOrEqual(3 * 1024 * 1024);
+
+    // Second failure with imageShrinkRetried=true does not loop forever.
+    const secondInput = makeAssistantFailureInput({
+      errorMessage: "image dimensions exceed max allowed size for many-image requests: 2000 pixels",
+    });
+    secondInput.imageShrinkRetried = true;
+    secondInput.failover.advanceAuthProfile = vi.fn(async () => false);
+    const second = await handleEmbeddedAssistantFailure(secondInput);
+    expect(second.action).toBe("proceed");
+
+    // Visible messaging delivery prevents replay retry even on first image failure.
+    const deliveredInput = makeAssistantFailureInput({
+      errorMessage: "image exceeds 5 MB limit",
+    });
+    setAttempt(
+      deliveredInput,
+      buildEmbeddedRunnerAssistant({
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "test-model",
+        stopReason: "error",
+        errorMessage: "image exceeds 5 MB limit",
+      }),
+      {
+        didSendViaMessagingTool: true,
+        currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      },
+    );
+    const afterDelivery = await handleEmbeddedAssistantFailure(deliveredInput);
+    expect(afterDelivery.action).toBe("proceed");
+  });
 });

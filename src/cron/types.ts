@@ -388,6 +388,12 @@ export type CronJobState = Omit<
   lastFailureNotificationId?: string;
   /** Number of consecutive schedule computation errors. Auto-disables job after threshold. */
   scheduleErrorCount?: number;
+  /** Provider quota/rate-limit reset timestamp gating future runs for the current schedule. */
+  quotaHoldUntilMs?: number;
+  /** Schedule fingerprint binding quotaHoldUntilMs/quotaHoldRecoveryUsed to the authored schedule. */
+  quotaHoldScheduleFingerprint?: string;
+  /** Whether a sparse recurring job (>= 24h) already used its one-shot recovery at quota reset. */
+  quotaHoldRecoveryUsed?: boolean;
   /** @deprecated Use lastRunStatus. */
   lastStatus?: "ok" | "error" | "skipped";
   /** Intentional non-delivery reason for the last run, when recorded by the dispatcher. */
@@ -539,6 +545,9 @@ type CronJobStateInput = Partial<
     | "runningScheduleChangeId"
     | "pluginCommandRuns"
     | "pluginCommandBinding"
+    | "quotaHoldUntilMs"
+    | "quotaHoldScheduleFingerprint"
+    | "quotaHoldRecoveryUsed"
   >
 >;
 

@@ -15,6 +15,7 @@ import { assertValidCronCreateDelivery } from "../../cron/delivery-channel-valid
 import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
 import { cronAddResultReadView } from "../../cron/job-read-view.js";
 import { readPluginCommandCreation } from "../../cron/plugin-command-creation.js";
+import { assertSafeCronPromptPayload } from "../../cron/prompt-scan.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
 import { cronCreateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
@@ -146,6 +147,12 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   const timestampValidation = validateScheduleTimestamp(jobCreate.schedule);
   if (!timestampValidation.ok) {
     respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, timestampValidation.message));
+    return;
+  }
+  try {
+    assertSafeCronPromptPayload(jobCreate.payload);
+  } catch (err) {
+    respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   }
   if (

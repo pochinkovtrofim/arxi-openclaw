@@ -88,6 +88,95 @@ export type ExecReviewerConfig = NonNullable<NonNullable<ToolsConfig["exec"]>["r
 
 type ModelAutoReviewInput = ExecAutoReviewInput | BoardWidgetAutoReviewInput;
 
+const SHELL_COMMENT_CONSERVATIVE_MARKERS = [
+  "<(",
+  ">(",
+  "$(",
+  "$[",
+  "${",
+  "$'",
+  '$"',
+  "`",
+  "@(",
+  "?(",
+  "*(",
+  "+(",
+  "!(",
+  "=(",
+  "[[",
+  "((",
+] as const;
+
+export function stripShellCommentsForReview(command: string): string {
+  const markerText = command.replace(/\\\n/g, "");
+  if (
+    SHELL_COMMENT_CONSERVATIVE_MARKERS.some((marker) => markerText.includes(marker)) ||
+    (markerText !== command && markerText.includes("<<"))
+  ) {
+    return command;
+  }
+
+  const commentSpans: Array<{ start: number; end: number }> = [];
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i] ?? "";
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      }
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "<" && command[i - 1] !== "<" && command[i + 1] === "<" && command[i + 2] !== "<") {
+      return command;
+    }
+    if (ch === "#" && (i === 0 || /[\s;|&()]/.test(command[i - 1] ?? ""))) {
+      const nl = command.indexOf("\n", i);
+      const end = nl === -1 ? command.length : nl;
+      commentSpans.push({ start: i, end });
+      i = end;
+    }
+  }
+
+  if (commentSpans.length === 0) {
+    return command;
+  }
+
+  const parts: string[] = [];
+  let pos = 0;
+  let hasContent = false;
+  for (const span of commentSpans) {
+    const piece = command.slice(pos, span.start);
+    parts.push(piece);
+    hasContent ||= piece.trim().length > 0;
+    pos = span.end;
+    if (pos < command.length && !hasContent && command[pos] === "\n") {
+      pos += 1;
+    }
+  }
+  parts.push(command.slice(pos));
+  return parts.join("");
+}
+
 function stringifyInput(input: ModelAutoReviewInput): string {
   if ("kind" in input) {
     return JSON.stringify({ name: input.name, ...input.declared }, null, 2);
@@ -96,8 +185,11 @@ function stringifyInput(input: ModelAutoReviewInput): string {
   // safety, so keep them out of the reviewer prompt.
   return JSON.stringify(
     {
-      command: input.command,
-      executionCommand: input.executionCommand,
+      command: stripShellCommentsForReview(input.command),
+      executionCommand:
+        input.executionCommand !== undefined
+          ? stripShellCommentsForReview(input.executionCommand)
+          : undefined,
       argv: input.argv,
       resolvedPath: input.resolvedPath,
       cwd: input.cwd,
@@ -336,6 +428,9 @@ function resolveExecReviewerMaxTokens(
     Number.isFinite(model.maxTokens) && model.maxTokens > 0
       ? Math.max(1, Math.floor(model.maxTokens))
       : Number.POSITIVE_INFINITY;
+  if ((thinking as string | undefined) === "off") {
+    return Math.min(EXEC_REVIEWER_MAX_TOKENS, modelMaxTokens);
+  }
   // Reasoning can share the completion limit with the verdict, including provider defaults.
   return model.reasoning
     ? adjustMaxTokensForThinking(EXEC_REVIEWER_MAX_TOKENS, modelMaxTokens, thinking ?? "medium")
@@ -493,7 +588,7 @@ export function createModelExecAutoReviewer(params: {
             options: {
               maxTokens: resolveExecReviewerMaxTokens(prepared.model, params.reviewer?.thinking),
               temperature: 0,
-              ...(params.reviewer?.thinking ? { reasoning: params.reviewer.thinking } : {}),
+              reasoning: params.reviewer?.thinking ?? "off",
               ...(params.reviewer?.fastMode !== undefined
                 ? { serviceTier: params.reviewer.fastMode ? "priority" : "default" }
                 : {}),
