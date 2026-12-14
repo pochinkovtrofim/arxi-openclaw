@@ -697,6 +697,12 @@ type CliBackendPluginBase = {
    * backend-owned tools.
    */
   sideQuestionToolMode?: CliBackendSideQuestionToolMode;
+  /**
+   * System-prompt file flag for `executionMode: "side-question"` when replacing
+   * the CLI's default system prompt avoids prepending a coding-agent prompt onto
+   * isolated one-shot completions.
+   */
+  sideQuestionSystemPromptFileArg?: string;
 };
 
 type CliBackendNativeCompactionContract =

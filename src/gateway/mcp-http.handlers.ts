@@ -97,9 +97,9 @@ async function fitLoopbackImages(
   );
 }
 
-// Claude Code reads this MCP `_meta` key per tool: `true` loads core tools up
-// front even when the server entry sets `alwaysLoad: false` for tool search,
-// while `false` keeps rarely used tools behind ToolSearch until needed.
+// Claude Code reads this MCP `_meta` key per tool when the server entry sets
+// `alwaysLoad: true`: `true` keeps core tools loaded up front, while `false`
+// defers rarely used tools behind ToolSearch until needed.
 const CLAUDE_ALWAYS_LOAD_META = "anthropic/alwaysLoad";
 
 function matchesDeferredTool(name: string, patterns: readonly string[]): boolean {

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { executePreparedCliRun } from "./execute.js";
@@ -183,4 +184,45 @@ it("does not cancel isolated Claude runs early on an error result record", async
     wrapPreparedCliRunWithTestAdmission(executePreparedCliRun)(context),
   ).rejects.toThrow(/error_during_execution/i);
   expect(cancel).not.toHaveBeenCalled();
+});
+
+it("uses sideQuestionSystemPromptFileArg instead of append-system-prompt-file on side-question runs", async () => {
+  const context = buildIsolatedContext(true);
+  context.params.executionMode = "side-question";
+  context.preparedBackend.backend.systemPromptFileArg = "--append-system-prompt-file";
+  context.backendResolved.sideQuestionSystemPromptFileArg = "--system-prompt-file";
+  context.systemPrompt = "Return JSON only.";
+  let capturedArgv: readonly string[] = [];
+  let capturedSystemPrompt = "";
+  supervisorSpawnMock.mockImplementationOnce(async (params) => {
+    capturedArgv = params.mode === "child" ? params.argv : [];
+    const fileIndex = capturedArgv.indexOf("--system-prompt-file");
+    if (fileIndex >= 0 && capturedArgv[fileIndex + 1]) {
+      capturedSystemPrompt = fs.readFileSync(capturedArgv[fileIndex + 1]!, "utf8");
+    }
+    queueMicrotask(() => params.onStdout?.(TERMINAL_RESULT));
+    return {
+      runId: "isolated-fast-exit",
+      pid: 4245,
+      startedAtMs: Date.now(),
+      stdin: undefined,
+      cancel: vi.fn(),
+      wait: async () => ({
+        reason: "exit" as const,
+        exitCode: 0,
+        exitSignal: null,
+        durationMs: 10,
+        timedOut: false,
+        noOutputTimedOut: false,
+        stdout: "",
+        stderr: "",
+      }),
+    };
+  });
+
+  await wrapPreparedCliRunWithTestAdmission(executePreparedCliRun)(context);
+
+  expect(capturedArgv).toContain("--system-prompt-file");
+  expect(capturedArgv).not.toContain("--append-system-prompt-file");
+  expect(capturedSystemPrompt).toBe("Return JSON only.");
 });

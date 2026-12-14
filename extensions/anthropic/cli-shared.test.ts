@@ -404,6 +404,20 @@ describe("resolveClaudeCliExecutionArgs", () => {
         "--max-turns 1 --permission-mode default",
       ),
     ]);
+    expect(
+      resolveClaudeCliExecutionArgs(
+        {
+          workspaceDir: "/tmp",
+          provider: "claude-cli",
+          modelId: "claude-haiku-4-5",
+          useResume: false,
+          executionMode: "side-question",
+          baseArgs: argv("-p --output-format stream-json"),
+        },
+        { excludeDynamicSystemPromptSections: true },
+      ),
+    ).toContain(CLAUDE_CACHE_FLAG);
+    expect(backend.sideQuestionSystemPromptFileArg).toBe("--system-prompt-file");
   });
 });
 

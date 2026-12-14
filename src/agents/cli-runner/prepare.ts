@@ -852,6 +852,14 @@ async function prepareCliRunContextWithinReadFence(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,
   );
+  // Execution-capped scheduled runs keep the uncapped listed tool surface in
+  // the system prompt so their prefix matches interactive turns and reuses the
+  // provider's prompt cache, while runtime checks and the MCP grant enforce
+  // `projectedTools`.
+  const listedProjectedTools =
+    listedOpenClawTools !== undefined
+      ? applyEmbeddedAttemptToolsAllow(hookFilteredProjectedTools, listedOpenClawTools)
+      : projectedTools;
   // Mirror the embedded runner's bootstrap routing for backends that transport
   // OpenClaw's system prompt, using the final native or mediated file access.
   params = withCliToolSearch(params, backendResolved.nativeToolSearch);
@@ -903,6 +911,11 @@ async function prepareCliRunContextWithinReadFence(
     : undefined;
   const promptTools = bundleMcpEnabled
     ? projectedTools
+    : nodeSkillWorkshop
+      ? [nodeSkillWorkshop]
+      : [];
+  const systemPromptTools = bundleMcpEnabled
+    ? listedProjectedTools
     : nodeSkillWorkshop
       ? [nodeSkillWorkshop]
       : [];
@@ -1084,12 +1097,12 @@ async function prepareCliRunContextWithinReadFence(
             };
           })()
         : undefined;
+    // Keep `alwaysLoad: true` on the loopback MCP server even when ToolSearch
+    // is active: Claude Code defers only tools with `_meta["anthropic/alwaysLoad"]: false`
+    // when server `alwaysLoad` is true, whereas `alwaysLoad: false` defers every
+    // tool from the server regardless of per-tool `_meta`.
     const rawLoopbackServerConfig = mcpLoopbackRuntime
-      ? createMcpLoopbackServerConfig(mcpLoopbackRuntime.port, {
-          deferTools: Boolean(
-            params.cliToolAvailability?.discovery?.length && deferredTools?.length,
-          ),
-        })
+      ? createMcpLoopbackServerConfig(mcpLoopbackRuntime.port, { deferTools: false })
       : undefined;
     const loopbackServerConfig =
       rawLoopbackServerConfig && backendResolved.bundleMcpMode === "claude-config-file"
@@ -1477,7 +1490,7 @@ async function prepareCliRunContextWithinReadFence(
             docsPath: openClawReferences.docsPath ?? undefined,
             sourcePath: openClawReferences.sourcePath ?? undefined,
             skillsPrompt: preparedSkills.prompt,
-            tools: promptTools,
+            tools: systemPromptTools,
             contextFiles,
             bootstrap: bootstrapRouting,
             bootstrapTruncationNotice,
@@ -1499,7 +1512,7 @@ async function prepareCliRunContextWithinReadFence(
           openClawMcpToolNames: systemAgentMcpConfig
             ? ["openclaw"]
             : bundleMcpEnabled
-              ? projectedTools.map((tool) => tool.name)
+              ? listedProjectedTools.map((tool) => tool.name)
               : [],
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;

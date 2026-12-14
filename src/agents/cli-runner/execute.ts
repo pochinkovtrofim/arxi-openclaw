@@ -97,6 +97,23 @@ export async function executePreparedCliRun(
   const context = inputContext;
   const params = context.params;
   const backend = context.preparedBackend.backend;
+  const manualCompaction =
+    params.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
+  const sideQuestionSystemPromptFileArg =
+    params.executionMode === "side-question"
+      ? context.backendResolved.sideQuestionSystemPromptFileArg
+      : undefined;
+  const invocationBackend =
+    manualCompaction || sideQuestionSystemPromptFileArg
+      ? {
+          ...backend,
+          ...(manualCompaction ? { input: manualCompaction.input } : {}),
+          systemPromptFileArg:
+            manualCompaction?.systemPromptFileArg ??
+            sideQuestionSystemPromptFileArg ??
+            backend.systemPromptFileArg,
+        }
+      : backend;
   const executionTarget = context.executionTarget;
   const localProcessEnv = installationTargetEnv(getInstallationTarget());
   if (localProcessEnv && executionTarget.kind === "node") {
@@ -113,7 +130,7 @@ export async function executePreparedCliRun(
   );
   const resendSystemPromptForSoftResume = context.reusableCliSession.mode === "reuse-with-drift";
   const systemPromptArg = resolveSystemPromptUsage({
-    backend,
+    backend: invocationBackend,
     isNewSession: isNew || resendSystemPromptForSoftResume,
     // A control operation resends the exact prompt the session's turns cached.
     systemPrompt:
@@ -216,15 +233,6 @@ export async function executePreparedCliRun(
         ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
       });
   prompt = imagePayload.prompt;
-  const manualCompaction =
-    params.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
-  const invocationBackend = manualCompaction
-    ? {
-        ...backend,
-        input: manualCompaction.input,
-        systemPromptFileArg: manualCompaction.systemPromptFileArg ?? backend.systemPromptFileArg,
-      }
-    : backend;
   const { argsPrompt, stdin } = resolvePromptInput({ backend: invocationBackend, prompt });
   const baseArgs = useResume ? (backend.resumeArgs ?? backend.args ?? []) : (backend.args ?? []);
   const resolvedArgs = useResume
@@ -299,7 +307,7 @@ export async function executePreparedCliRun(
     await context.preparedBackend.beforeExecution?.();
     if (!nodePlacement && !usePluginOwnedExecution && shouldSendSystemPrompt) {
       systemPromptFile = await writeCliSystemPromptFile({
-        backend,
+        backend: invocationBackend,
         systemPrompt: systemPromptArg,
       });
     }

@@ -373,6 +373,9 @@ export function buildAnthropicCliBackend(
     nativeDelegationTools: CLAUDE_DELEGATION_NATIVE_TOOLS,
     nativeToolSearch: CLAUDE_TOOL_SEARCH,
     sideQuestionToolMode: "disabled",
+    // Replace Claude Code's coding-agent prompt on isolated one-shot completions
+    // so tiny classifiers and side-questions pay only their own system prompt.
+    sideQuestionSystemPromptFileArg: "--system-prompt-file",
     ownsNativeCompaction: true,
     manualCompaction: {
       buildPrompt: (customInstructions) => {

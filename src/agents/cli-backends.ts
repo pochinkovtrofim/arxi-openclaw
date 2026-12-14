@@ -45,6 +45,7 @@ export type ResolvedCliBackend = Pick<
   | "nativeToolMode"
   | "hostOwnedTools"
   | "sideQuestionToolMode"
+  | "sideQuestionSystemPromptFileArg"
   | "runtimeArtifact"
 > & {
   bundleMcp: boolean;
@@ -326,6 +327,7 @@ export function resolveCliBackendConfig(
     nativeToolMode: backend.nativeToolMode,
     hostOwnedTools: backend.hostOwnedTools,
     sideQuestionToolMode: backend.sideQuestionToolMode,
+    sideQuestionSystemPromptFileArg: backend.sideQuestionSystemPromptFileArg,
     runtimeArtifact: backend.runtimeArtifact,
   };
 }

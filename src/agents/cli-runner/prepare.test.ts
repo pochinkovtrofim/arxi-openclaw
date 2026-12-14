@@ -3472,6 +3472,7 @@ describe("prepareCliRunContext", () => {
     });
     expect(capped.params.cliToolAvailability?.native).toEqual(["Agent", "Bash", "ToolSearch"]);
     expect(capped.params.executionToolsAllow).toEqual(["message", "ro_life"]);
+    expect(capped.systemPrompt).toBe(uncapped.systemPrompt);
   });
 
   it("fails closed when a prompt hook restricts an always-on CLI backend", async () => {
@@ -4637,12 +4638,12 @@ describe("prepareCliRunContext", () => {
 
   it.each([
     {
-      name: "forwards deferredTools on workspaceOnly ToolSearch runs so core MCP tools stay alwaysLoad",
+      name: "forwards deferredTools on workspaceOnly ToolSearch runs while keeping server alwaysLoad enabled",
       deferredPatterns: ["ro_call", "apps__*"],
       toolSearch: undefined,
       expectedDiscovery: ["ToolSearch"],
       expectedDeferred: ["ro_call", "apps__*"],
-      expectedDeferTools: true,
+      expectedDeferTools: false,
     },
     {
       name: "disables server-wide deferral when ToolSearch has no deferredTools patterns",

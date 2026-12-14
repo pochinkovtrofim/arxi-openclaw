@@ -461,7 +461,7 @@ export function resolveClaudeCliExecutionArgs(
         preserveSlashCommands: context.controlOperation === "compact",
       })
     : executionArgs;
-  return options.excludeDynamicSystemPromptSections && context.executionMode !== "side-question"
+  return options.excludeDynamicSystemPromptSections
     ? [...resolvedArgs, CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS_ARG]
     : resolvedArgs;
 }
