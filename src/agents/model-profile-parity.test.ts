@@ -169,11 +169,11 @@ describe("model profile parity at attempt preparation", () => {
     expect(digest(style)).toBe(row.style);
     expect(promptContribution?.dynamicSuffix).toBeUndefined();
 
-    const render = (activeNode: string) =>
+    const render = (node: string) =>
       buildAgentSystemPrompt({
         workspaceDir: "/workspace/parity-fixture",
         promptContribution,
-        runtimeInfo: { activeNode },
+        runtimeInfo: { node },
       }).split(SYSTEM_PROMPT_CACHE_BOUNDARY);
     const [stable = "", dynamic] = render("fixture-node-1");
     const [nextStable, nextDynamic] = render("fixture-node-2");

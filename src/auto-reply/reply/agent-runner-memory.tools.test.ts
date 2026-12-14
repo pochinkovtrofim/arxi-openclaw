@@ -112,7 +112,15 @@ describe("provider-owned memory flush", () => {
 
   // Tools-arm fixtures use a real host audience and registry slot marker; the
   // existing file-arm fixtures intentionally have neither of these grants.
-  function registerToolsFlushPlan(sidecar = false, legacyModel?: string) {
+  function registerToolsFlushPlan(
+    sidecar = false,
+    legacyModel?: string,
+    plugin: { pluginId: string; persistenceToolName: string; lookupToolName: string } = {
+      pluginId: "knowledge",
+      persistenceToolName: "knowledge_save_page",
+      lookupToolName: "knowledge_grep",
+    },
+  ) {
     const registry = createEmptyPluginRegistry();
     const providerFlushPlanResolver = () => ({
       // Older JavaScript plugins may still return the retired field.
@@ -121,12 +129,12 @@ describe("provider-owned memory flush", () => {
       forceFlushTranscriptBytes: 1_000_000_000,
       reserveTokensFloor: 20_000,
       prompt: "Pre-compaction memory flush.\nNO_REPLY",
-      systemPrompt: "Persist memory with knowledge_save_page.",
-      persistenceToolNames: ["knowledge_save_page"],
-      lookupToolNames: ["knowledge_grep"],
+      systemPrompt: `Persist memory with ${plugin.persistenceToolName}.`,
+      persistenceToolNames: [plugin.persistenceToolName],
+      lookupToolNames: [plugin.lookupToolName],
     });
     registry.memoryCapabilities.push({
-      pluginId: "knowledge",
+      pluginId: plugin.pluginId,
       memorySlotSelected: true,
       // A native slot owner registers the provider-neutral runtime with its tools plan.
       capability: sidecar
@@ -175,14 +183,15 @@ describe("provider-owned memory flush", () => {
     if (!params.memoryFlushTools) {
       throw new Error("missing tools-arm run context");
     }
+    const persistenceToolName = params.memoryFlushTools.persistenceToolNames[0] ?? "knowledge_save_page";
     const tool: AnyAgentTool = {
-      name: "knowledge_save_page",
+      name: persistenceToolName,
       label: "Save page",
       description: "Persist a page",
       parameters: { type: "object", properties: {} },
       execute: async () => ({ content: [{ type: "text", text: "saved" }], details: {} }),
     };
-    setPluginToolMeta(tool, { pluginId: "knowledge", optional: false });
+    setPluginToolMeta(tool, { pluginId: params.memoryFlushTools.ownerPluginId, optional: false });
     const [projected] = projectMemoryFlushTools([tool], params.memoryFlushTools);
     if (!projected) {
       throw new Error("declared persistence tool was not projected");
@@ -443,6 +452,11 @@ describe("provider-owned memory flush", () => {
   it.each([undefined, "node"])(
     "keeps provider flushes admitted by their manifest tool profile (%s)",
     async (messageProvider) => {
+      registerToolsFlushPlan(false, undefined, {
+        pluginId: "memory-core",
+        persistenceToolName: "intent",
+        lookupToolName: "memory_get",
+      });
       const { entry, overrides } = await createToolsFlushFixture();
       overrides.followupRun.run.messageProvider = messageProvider;
       runEmbeddedAgentMock.mockImplementationOnce(persist);
