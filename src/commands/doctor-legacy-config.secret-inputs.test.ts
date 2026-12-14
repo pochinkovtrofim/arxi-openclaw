@@ -12,21 +12,23 @@ describe("normalizeCompatibilityConfigValues", () => {
     const res = await normalizeCompatibilityConfigValues({
       secrets: { defaults: { env: "gateway-env" } },
       channels: {
-        discord: {
-          token: "secretref-env:DISCORD_BOT_TOKEN",
-          accounts: { work: { token: "__env__:DISCORD_WORK_TOKEN" } },
+        telegram: {
+          botToken: "secretref-env:TELEGRAM_BOT_TOKEN",
+          accounts: { work: { botToken: "__env__:TELEGRAM_WORK_TOKEN" } },
         },
       },
     });
 
-    expect(res.config.channels?.discord?.accounts?.default).toBeUndefined();
+    expect(res.config.channels?.telegram?.accounts?.default).toBeUndefined();
     const ref = (id: string) => ({ source: "env", provider: "gateway-env", id });
-    expect(res.config.channels?.discord?.token).toEqual(ref("DISCORD_BOT_TOKEN"));
-    expect(res.config.channels?.discord?.accounts?.work?.token).toEqual(ref("DISCORD_WORK_TOKEN"));
+    expect(res.config.channels?.telegram?.botToken).toEqual(ref("TELEGRAM_BOT_TOKEN"));
+    expect(res.config.channels?.telegram?.accounts?.work?.botToken).toEqual(
+      ref("TELEGRAM_WORK_TOKEN"),
+    );
     expect(res.changes).toEqual(
       expect.arrayContaining([
-        "Moved channels.discord.token secretref-env:DISCORD_BOT_TOKEN marker → structured env SecretRef.",
-        "Moved channels.discord.accounts.work.token __env__:DISCORD_WORK_TOKEN marker → structured env SecretRef.",
+        "Moved channels.telegram.botToken secretref-env:TELEGRAM_BOT_TOKEN marker → structured env SecretRef.",
+        "Moved channels.telegram.accounts.work.botToken __env__:TELEGRAM_WORK_TOKEN marker → structured env SecretRef.",
       ]),
     );
   });
@@ -34,10 +36,10 @@ describe("normalizeCompatibilityConfigValues", () => {
   it("leaves invalid legacy secretref-env markers unchanged", async () => {
     const res = await normalizeCompatibilityConfigValues({
       messages: { groupChat: { visibleReplies: "message_tool" } },
-      channels: { discord: { token: "secretref-env:not-valid" } },
+      channels: { telegram: { botToken: "secretref-env:not-valid" } },
     });
 
-    expect(res.config.channels?.discord?.token).toBe("secretref-env:not-valid");
+    expect(res.config.channels?.telegram?.botToken).toBe("secretref-env:not-valid");
     expect(res.changes).toStrictEqual([]);
   });
 
