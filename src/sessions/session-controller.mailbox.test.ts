@@ -1,17 +1,21 @@
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
+import * as sandboxRuntime from "../agents/sandbox/runtime-status.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { reserveSteerCandidate, enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import { FollowupRunDeferredError } from "../auto-reply/reply/queue/types.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
+import { getSessionControllerWorkHolders } from "./session-controller.lifecycle.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
   reserveSessionControllerSource,
@@ -445,6 +449,222 @@ describe("controller mailbox scheduling", () => {
     await run.controllerInput!.claim?.settlement.promise;
     expect(findSessionControllerEntry(key)).toBeUndefined();
     expect(dispatched).toHaveBeenCalledOnce();
+  });
+  it("delivers queued inputs one at a time when their group can never be prepared", async () => {
+    vi.useFakeTimers();
+    const reported = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const grouping = vi
+      .spyOn(sandboxRuntime, "withSandboxRuntimeStatusesInWorker")
+      .mockRejectedValue(new Error("ENOSPC: sandbox status read failed"));
+    onTestFinished(() => {
+      reported.mockRestore();
+      grouping.mockRestore();
+    });
+    const active = activeOperation("ungroupable-predecessor");
+    const delivered: string[] = [];
+    const dispatch = async (run: ReturnType<typeof source>) => {
+      delivered.push(run.prompt);
+    };
+    for (const prompt of ["first", "second"]) {
+      const run = source(prompt);
+      enqueueFollowupRun(key, run, { mode: "collect", debounceMs: 0 }, "none", dispatch);
+      ownedInputs.push(run.controllerInput!);
+    }
+    active.complete();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(grouping).toHaveBeenCalled();
+    expect(delivered).toEqual(["first", "second"]);
+    expect(getSessionControllerWorkHolders()).toEqual([]);
+  });
+  it("abandons an input whose preparation always fails and delivers the one behind it", async () => {
+    vi.useFakeTimers();
+    const reported = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    onTestFinished(() => reported.mockRestore());
+    const active = activeOperation("unpreparable-predecessor");
+    const settings = { mode: "collect" as const, debounceMs: 0 };
+    const refusal = new Error("source assertion failed");
+    let refused = false;
+    const input = reserveSessionControllerSource(key, {
+      policy: settings,
+      adapter: {
+        authority: {
+          assertCurrent() {
+            if (refused) {
+              throw refusal;
+            }
+          },
+        },
+      },
+    });
+    const failing = source("never deliverable");
+    const onAbandoned = vi.fn();
+    failing.turnAdoptionLifecycle = { onAdopted: () => {}, onAbandoned };
+    bindSessionControllerSource(input, failing);
+    const delivered: string[] = [];
+    const dispatch = async (run: ReturnType<typeof source>) => {
+      delivered.push(run.prompt);
+    };
+    const next = source("behind it");
+    for (const run of [failing, next]) {
+      enqueueFollowupRun(key, run, settings, "none", dispatch);
+    }
+    ownedInputs.push(next.controllerInput!);
+    const settled = expect(input.settlement.promise).rejects.toBe(refusal);
+    refused = true;
+    active.complete();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settled;
+    expect(onAbandoned).toHaveBeenCalledOnce();
+    expect(delivered).toEqual(["behind it"]);
+    expect(getSessionControllerWorkHolders()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("does not count receipt expiry as session work while an input is withheld", async () => {
+    const settings = { mode: "followup" as const, debounceMs: 0 };
+    const dispatch = async () => {};
+    const delivered = createQueueTestRun({ prompt: "delivered", messageId: "receipt" });
+    delivered.run.sessionKey = key;
+    enqueueFollowupRun(key, delivered, settings, "message-id", dispatch);
+    await captureSessionControllerSourceSettlement(delivered.controllerInput!);
+    await delivered.controllerInput!.claim?.settlement.promise;
+    const withheld = source("withheld");
+    enqueueFollowupRun(key, withheld, settings, "none", dispatch, false);
+    const input = withheld.controllerInput!;
+    ownedInputs.push(input);
+    const release = holdSessionControllerSourceWithdrawal(input);
+    scheduleFollowupDrain(key, dispatch);
+    expect(input.mailbox.dedupeTimer).toBeDefined();
+    expect(getSessionControllerWorkHolders()).toEqual([]);
+    input.mailbox.recentSources.clear();
+    release();
+    await captureSessionControllerSourceSettlement(input);
+  });
+  it("does not abandon an input after repeated FollowupRunDeferredError deferrals", async () => {
+    vi.useFakeTimers();
+    const original = sandboxRuntime.withSandboxRuntimeStatusesInWorker;
+    let remainingDefers = 8;
+    const deferring = vi
+      .spyOn(sandboxRuntime, "withSandboxRuntimeStatusesInWorker")
+      .mockImplementation(async (requests, src, consume) => {
+        if (remainingDefers > 0) {
+          remainingDefers -= 1;
+          throw new FollowupRunDeferredError("selection changed during burst");
+        }
+        return await original(requests, src, consume);
+      });
+    onTestFinished(() => deferring.mockRestore());
+    const active = activeOperation("deferred-predecessor");
+    const delivered: string[] = [];
+    const dispatch = async (run: ReturnType<typeof source>) => {
+      delivered.push(run.prompt);
+    };
+    const first = source("first-deferred");
+    const second = source("second-deferred");
+    for (const run of [first, second]) {
+      enqueueFollowupRun(key, run, { mode: "collect", debounceMs: 5 }, "none", dispatch);
+      ownedInputs.push(run.controllerInput!);
+    }
+    active.complete();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(remainingDefers).toBe(0);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain("first-deferred");
+    expect(delivered[0]).toContain("second-deferred");
+    expect(getSessionControllerWorkHolders()).toEqual([]);
+  });
+  it("enforces the backoff floor even when debounceMs is zero", async () => {
+    vi.useFakeTimers();
+    const reported = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    onTestFinished(() => reported.mockRestore());
+    const active = activeOperation("zero-debounce-predecessor");
+    const settings = { mode: "collect" as const, debounceMs: 0 };
+    const refusal = new Error("transient refusal");
+    let armed = false;
+    let attempts = 0;
+    const input = reserveSessionControllerSource(key, {
+      policy: settings,
+      adapter: {
+        authority: {
+          assertCurrent() {
+            if (!armed) {
+              return;
+            }
+            attempts += 1;
+            if (attempts <= 2) {
+              throw refusal;
+            }
+          },
+        },
+      },
+    });
+    const run = source("recovers after floor");
+    bindSessionControllerSource(input, run);
+    const delivered: string[] = [];
+    enqueueFollowupRun(key, run, settings, "none", async (item) => {
+      delivered.push(item.prompt);
+    });
+    ownedInputs.push(input);
+    armed = true;
+    active.complete();
+    // After 100ms, the 250ms floor must not have exhausted retries.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(delivered).toEqual([]);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(delivered).toEqual(["recovers after floor"]);
+    expect(getSessionControllerWorkHolders()).toEqual([]);
+  });
+  it("clears recentSources on abandonment without turnAdoptionLifecycle so redelivery is accepted", async () => {
+    vi.useFakeTimers();
+    const reported = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    onTestFinished(() => reported.mockRestore());
+    const active = activeOperation("abandoned-dedupe-predecessor");
+    const settings = { mode: "collect" as const, debounceMs: 5 };
+    const refusal = new Error("persistent preparation failure");
+    let armed = false;
+    const input = reserveSessionControllerSource(key, {
+      policy: settings,
+      adapter: {
+        authority: {
+          assertCurrent() {
+            if (armed) {
+              throw refusal;
+            }
+          },
+        },
+      },
+    });
+    const run = createQueueTestRun({
+      prompt: "abandoned with messageId",
+      messageId: "msg-retry-1",
+    });
+    run.run.sessionKey = key;
+    bindSessionControllerSource(input, run);
+    const delivered: string[] = [];
+    const dispatch = async (item: ReturnType<typeof source>) => {
+      delivered.push(item.prompt);
+    };
+    expect(enqueueFollowupRun(key, run, settings, "message-id", dispatch)).toBe(true);
+    const settled = expect(input.settlement.promise).rejects.toBe(refusal);
+    armed = true;
+    active.complete();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settled;
+    expect(delivered).toEqual([]);
+
+    const redelivery = createQueueTestRun({
+      prompt: "redelivered after abandonment",
+      messageId: "msg-retry-1",
+    });
+    redelivery.run.sessionKey = key;
+    const accepted = enqueueFollowupRun(key, redelivery, settings, "message-id", dispatch);
+    if (redelivery.controllerInput) {
+      ownedInputs.push(redelivery.controllerInput);
+    }
+    expect(accepted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(delivered).toEqual(["redelivered after abandonment"]);
+    expect(getSessionControllerWorkHolders()).toEqual([]);
   });
 });
 

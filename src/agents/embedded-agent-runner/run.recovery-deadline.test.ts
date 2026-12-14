@@ -127,7 +127,7 @@ describe("overflow recovery deadline ownership through the public runner", () =>
   });
   afterAll(cleanupSharedRunIntegrationSessions);
 
-  async function start(progressRequests = 0) {
+  async function start(progressRequests = 0, timeoutMs = 600_000) {
     const workspaceDir = tempDirs.make("openclaw-recovery-deadline-");
     const sessionManager = SessionManager.inMemory(workspaceDir);
     const config: OpenClawConfig = {
@@ -142,7 +142,7 @@ describe("overflow recovery deadline ownership through the public runner", () =>
       sessionId: sessionManager.getSessionId(),
       sessionManager,
       sessionPersistence: "detached",
-      timeoutMs: 600_000,
+      timeoutMs,
       config,
       abortSignal: parent.signal,
     });
@@ -182,7 +182,8 @@ describe("overflow recovery deadline ownership through the public runner", () =>
   });
 
   it("propagates the detached execution deadline despite per-request progress", async () => {
-    const { observed, compaction } = await start(7);
+    // This run's deadline falls inside the compaction ceiling of three 180 s windows.
+    const { observed, compaction } = await start(4, 300_000);
     await vi.advanceTimersByTimeAsync(110_000);
     expect(compaction.abortSignal?.aborted).toBe(true);
     const result = await observed;

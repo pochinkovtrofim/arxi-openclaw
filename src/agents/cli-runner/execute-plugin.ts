@@ -309,7 +309,8 @@ export async function executePluginOwnedProcess(params: {
   forceNewSession?: boolean;
   sessionId?: string;
   noOutputTimeoutMs: number;
-  consumeStdout: (chunk: string) => void;
+  /** `record` is given when the chunk is exactly the line it was parsed from. */
+  consumeStdout: (chunk: string, record?: Record<string, unknown>) => void;
   onRequestSent?: () => void;
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
@@ -489,6 +490,10 @@ export async function executePluginOwnedProcess(params: {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
+    const sourceLines = new WeakMap<Record<string, unknown>, string>();
+    const noteRecordLine = (record: Record<string, unknown>, line: string) => {
+      sourceLines.set(record, line);
+    };
     // Warm transports retain their first turn's async context. Bind every host
     // callback here so reused transports enter the current turn's source scope.
     const execution = params.execute({
@@ -516,6 +521,7 @@ export async function executePluginOwnedProcess(params: {
       ...(run.cliToolAvailability ? { toolAvailability: run.cliToolAvailability } : {}),
       ...(liveSession ? { liveSession } : {}),
       ...(params.onRequestSent ? { onRequestSent: params.onRequestSent } : {}),
+      noteRecordLine,
       registerTurnStatus: AsyncLocalStorage.bind((status: CliBackendTurnStatus) => {
         const registration: ReplyBackendTurnStatus = bindCliTurnStatus(
           status,
@@ -581,7 +587,12 @@ export async function executePluginOwnedProcess(params: {
         outstanding.background = next.value.tasks.filter(isRecord).length;
         reportOutstandingWork();
       }
-      params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      const sourceLine = sourceLines.get(next.value);
+      if (sourceLine === undefined) {
+        params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      } else {
+        params.consumeStdout(`${sourceLine}\n`, next.value);
+      }
       outstanding.observed = true;
       if (
         !(next.value.type === "system" && next.value.subtype === "init") &&

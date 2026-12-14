@@ -5,12 +5,14 @@ import type { CompactResult, ContextEngine } from "../../context-engine/types.js
 import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 
 const EMBEDDED_COMPACTION_TIMEOUT_MS = 180_000;
 // Progress resets keep a streaming request alive, so the whole operation also has a
-// hard ceiling. Ten windows leaves several times the headroom a near-full-context
-// staged compaction needs, while still stopping a stream that trickles forever.
-const COMPACTION_CEILING_WINDOWS = 10;
+// hard ceiling: a person waits for this turn, so a stream that only trickles must end.
+// A delegated summary stops one window early, which leaves it two of the three windows
+// and its own timeout outcome the last one.
+const COMPACTION_CEILING_WINDOWS = 3;
 
 export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
   return (
@@ -26,11 +28,20 @@ export async function compactWithSafetyTimeout<T>(
   opts?: {
     abortSignal?: AbortSignal;
     onCancel?: () => void;
-    /** Epoch ms ceiling; defaults to COMPACTION_CEILING_WINDOWS windows from now. */
+    /** Monotonic ms ceiling; defaults to COMPACTION_CEILING_WINDOWS windows from now. */
+    monotonicDeadline?: number;
+    /**
+     * Deprecated epoch ms ceiling kept for external SDK callers; prefer `monotonicDeadline`.
+     */
     deadlineAt?: number;
   },
 ): Promise<T> {
-  const deadlineAt = opts?.deadlineAt ?? Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+  const maxDurationMs =
+    opts?.monotonicDeadline !== undefined
+      ? remainingMonotonicMs(opts.monotonicDeadline)
+      : opts?.deadlineAt !== undefined
+        ? Math.max(0, opts.deadlineAt - Date.now())
+        : timeoutMs * COMPACTION_CEILING_WINDOWS;
   let canceled = false;
   const cancel = () => {
     if (canceled) {
@@ -73,10 +84,7 @@ export async function compactWithSafetyTimeout<T>(
     },
     timeoutMs,
     "Compaction",
-    // The ceiling stays epoch-valued for callers (the host watchdog and the delegated
-    // summary share it); convert it once here into the elapsed budget the helper
-    // enforces on the monotonic clock.
-    deadlineAt - Date.now(),
+    maxDurationMs,
   );
 }
 
@@ -92,13 +100,16 @@ export function compactContextEngineWithSafetyTimeout(
   timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
   abortSignal?: AbortSignal,
 ): Promise<CompactResult> {
-  const deadlineAt = Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+  const monotonicDeadline = monotonicDeadlineAfter(timeoutMs * COMPACTION_CEILING_WINDOWS);
   return compactWithSafetyTimeout(
     (compactionAbortSignal, resetTimeout) => {
       if (!compactionAbortSignal) {
         return contextEngine.compact(params);
       }
-      compactionWatchdogs.set(compactionAbortSignal, { reset: resetTimeout, deadlineAt });
+      compactionWatchdogs.set(compactionAbortSignal, {
+        reset: resetTimeout,
+        monotonicDeadline,
+      });
       return contextEngine.compact({
         ...params,
         abortSignal: compactionAbortSignal,
@@ -108,6 +119,6 @@ export function compactContextEngineWithSafetyTimeout(
       });
     },
     timeoutMs,
-    abortSignal ? { abortSignal, deadlineAt } : { deadlineAt },
+    abortSignal ? { abortSignal, monotonicDeadline } : { monotonicDeadline },
   );
 }

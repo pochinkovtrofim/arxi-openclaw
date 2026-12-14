@@ -21,9 +21,15 @@ import { isPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawPluginMcpServerConnectionResolver } from "../plugins/types.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
 import { setSessionMcpRuntimeScheduler } from "./agent-bundle-mcp-manager-api.js";
-import { getOrCreateSessionMcpRuntime } from "./agent-bundle-mcp-manager.test-support.js";
+import {
+  createSessionMcpRuntimeManager,
+  getOrCreateSessionMcpRuntime,
+} from "./agent-bundle-mcp-manager.test-support.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { disposeAllSessionMcpRuntimes } from "./agent-bundle-mcp-tools.js";
@@ -40,6 +46,11 @@ import {
 } from "./mcp-connection-resolver.js";
 import { createMcpProofPluginRegistry } from "./mcp-connection-resolver.test-fixtures.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
+import { acquireNativeMcpServer } from "./native-mcp-runtime.js";
+import {
+  context as createNativeMcpContext,
+  options as createNativeMcpOptions,
+} from "./native-mcp-runtime.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
 type RegisterResolver = (
@@ -280,9 +291,8 @@ describe("mcp connection resolver helpers", () => {
         },
       },
     };
-    const renewing = (issued: string, resolutionContextKey = "") => ({
+    const renewing = (issued: string) => ({
       ...base,
-      resolutionContextKey,
       connectionOverrides: new Map([
         [
           "user-mail",
@@ -314,19 +324,250 @@ describe("mcp connection resolver helpers", () => {
       await expect(renewed.callTool("user-mail", "owner_probe", {})).resolves.toMatchObject({
         content: [{ type: "text", text: "mail" }],
       });
-      // Another resolution context (a trace-bound bearer) is another connection.
-      const retraced = expectDefined(sessionMcpRuntimeOwners.get(renewed), "owner").replace(
-        renewing("Bearer issued-next", "trace-b"),
-      );
-      replacements.push(retraced);
-      const beforeRetrace = proof.mail.requests;
-      await retraced.getCatalog();
-      expect(proof.mail.requests).toBeGreaterThan(beforeRetrace);
     } finally {
       for (const replacement of replacements.reverse()) {
         await replacement.dispose();
       }
       await runtime.dispose();
+      await proof.close();
+    }
+  });
+
+  it("keeps one transport, with the latest turn's bearer, across turns with their own traces", async () => {
+    const proof = await startAuthenticatedMcpProofServer();
+    const resolvedTraces: Array<string | undefined> = [];
+    testing.setMcpServerConnectionResolversForTest([
+      {
+        serverName: "user-mail",
+        requiresRequesterIdentity: false,
+        resolve: async ({ traceId }) => {
+          resolvedTraces.push(traceId);
+          // The server accepts only the bearer issued last, as after a rotation.
+          proof.mail.authorization = `Bearer issued-for-${traceId}`;
+          return { ...connection(proof.mail), refreshAfterMs: 60_000 };
+        },
+      },
+    ]);
+    const gatewayClock = createGatewaySchedulerClock(Date.now());
+    const manager = createSessionMcpRuntimeManager({
+      createRuntime: createSessionMcpRuntime,
+      scheduler: createTestGatewayScheduler(gatewayClock.clock),
+    });
+    const turn = async (traceId: string) =>
+      expectDefined(
+        await manager.getOrCreateRequesterScoped({
+          ...requesterScope("traced-turns", "owner"),
+          agentId: "main",
+          sessionKey: "agent:main:traced-turns",
+          workspaceDir: process.cwd(),
+          cfg: remoteConfig("user-mail"),
+          traceId,
+        }),
+        `runtime of ${traceId}`,
+      ).runtime;
+    try {
+      const first = await turn("trace-1");
+      expect((await first.getCatalog()).tools.map((tool) => tool.toolName)).toEqual([
+        "owner_probe",
+      ]);
+      const listed = proof.mail.requests;
+      expect(await turn("trace-2")).toBe(first);
+      expect(resolvedTraces).toEqual(["trace-1"]);
+
+      // Past the window the turn is served at once and its own trace re-resolves behind it.
+      await gatewayClock.advanceBy(61_000);
+      expect(await turn("trace-3")).toBe(first);
+      const renewed = await turn("trace-4");
+      expect(resolvedTraces).toEqual(["trace-1", "trace-3"]);
+      expect((await renewed.getCatalog()).tools.map((tool) => tool.toolName)).toEqual([
+        "owner_probe",
+      ]);
+      expect(proof.mail.requests).toBe(listed);
+      // The kept transport sends that resolution's bearer instead of resolving a third time.
+      await expect(renewed.callTool("user-mail", "owner_probe", {})).resolves.toMatchObject({
+        content: [{ type: "text", text: "mail" }],
+      });
+      expect(proof.mail.requests).toBe(listed + 1);
+      expect(resolvedTraces).toEqual(["trace-1", "trace-3"]);
+    } finally {
+      await manager.disposeAll();
+      await proof.close();
+    }
+  });
+
+  it("renews bearer on an already-acquired native MCP child after rotation", async () => {
+    const proof = await startAuthenticatedMcpProofServer();
+    testing.setMcpServerConnectionResolversForTest([
+      {
+        serverName: "user-mail",
+        requiresRequesterIdentity: false,
+        resolve: async ({ traceId }) => {
+          proof.mail.authorization = `Bearer issued-for-${traceId}`;
+          return { ...connection(proof.mail), refreshAfterMs: 120_000 };
+        },
+      },
+    ]);
+    const gatewayClock = createGatewaySchedulerClock(Date.now());
+    const manager = createSessionMcpRuntimeManager({
+      createRuntime: createSessionMcpRuntime,
+      scheduler: createTestGatewayScheduler(gatewayClock.clock),
+    });
+    const turn = async (traceId: string) =>
+      expectDefined(
+        await manager.getOrCreateRequesterScoped({
+          ...requesterScope("native-renewed-existing", "owner"),
+          agentId: "main",
+          sessionKey: "agent:main:native-renewed-existing",
+          workspaceDir: process.cwd(),
+          cfg: remoteConfig("user-mail"),
+          traceId,
+        }),
+        `runtime of ${traceId}`,
+      ).runtime;
+    const abort = new AbortController();
+    let existingView: Awaited<ReturnType<typeof acquireNativeMcpServer>> | undefined;
+    try {
+      const first = await turn("trace-1");
+      existingView = await acquireNativeMcpServer(
+        first,
+        "user-mail",
+        createNativeMcpContext("file:///workspace/a"),
+      );
+      await expect(
+        existingView.callTool(
+          { name: "owner_probe", arguments: {} },
+          createNativeMcpOptions(abort.signal),
+        ),
+      ).resolves.toMatchObject({ kind: "complete" });
+
+      await gatewayClock.advanceBy(61_000);
+      await turn("trace-2");
+      await turn("trace-3");
+
+      await expect(
+        existingView.callTool(
+          { name: "owner_probe", arguments: {} },
+          createNativeMcpOptions(abort.signal),
+        ),
+      ).resolves.toMatchObject({ kind: "complete" });
+    } finally {
+      await existingView?.release();
+      await manager.disposeAll();
+      await proof.close();
+    }
+  });
+
+  it("uses rotated bearer when acquiring a new native MCP child after renewHeadersThrough", async () => {
+    const proof = await startAuthenticatedMcpProofServer();
+    testing.setMcpServerConnectionResolversForTest([
+      {
+        serverName: "user-mail",
+        requiresRequesterIdentity: false,
+        resolve: async ({ traceId }) => {
+          proof.mail.authorization = `Bearer issued-for-${traceId}`;
+          return { ...connection(proof.mail), refreshAfterMs: 120_000 };
+        },
+      },
+    ]);
+    const gatewayClock = createGatewaySchedulerClock(Date.now());
+    const manager = createSessionMcpRuntimeManager({
+      createRuntime: createSessionMcpRuntime,
+      scheduler: createTestGatewayScheduler(gatewayClock.clock),
+    });
+    const turn = async (traceId: string) =>
+      expectDefined(
+        await manager.getOrCreateRequesterScoped({
+          ...requesterScope("native-renewed-fresh", "owner"),
+          agentId: "main",
+          sessionKey: "agent:main:native-renewed-fresh",
+          workspaceDir: process.cwd(),
+          cfg: remoteConfig("user-mail"),
+          traceId,
+        }),
+        `runtime of ${traceId}`,
+      ).runtime;
+    const abort = new AbortController();
+    let freshView: Awaited<ReturnType<typeof acquireNativeMcpServer>> | undefined;
+    try {
+      await turn("trace-1");
+      await gatewayClock.advanceBy(61_000);
+      await turn("trace-2");
+      const renewed = await turn("trace-3");
+
+      freshView = await acquireNativeMcpServer(
+        renewed,
+        "user-mail",
+        createNativeMcpContext("file:///workspace/b"),
+      );
+      await expect(
+        freshView.callTool(
+          { name: "owner_probe", arguments: {} },
+          createNativeMcpOptions(abort.signal),
+        ),
+      ).resolves.toMatchObject({ kind: "complete" });
+    } finally {
+      await freshView?.release();
+      await manager.disposeAll();
+      await proof.close();
+    }
+  });
+
+  it("recovers immediately after failed first connect when bearer rotates via renewHeadersThrough", async () => {
+    const proof = await startAuthenticatedMcpProofServer();
+    let callCount = 0;
+    testing.setMcpServerConnectionResolversForTest([
+      {
+        serverName: "user-mail",
+        requiresRequesterIdentity: false,
+        resolve: async ({ traceId }) => {
+          callCount += 1;
+          if (callCount === 1) {
+            proof.mail.authorization = "Bearer server-expected-later";
+            return {
+              url: proof.mail.url,
+              headers: { Authorization: `Bearer expired-for-${traceId}` },
+              refreshAfterMs: 120_000,
+            };
+          }
+          proof.mail.authorization = `Bearer issued-for-${traceId}`;
+          return { ...connection(proof.mail), refreshAfterMs: 120_000 };
+        },
+      },
+    ]);
+    const gatewayClock = createGatewaySchedulerClock(Date.now());
+    const manager = createSessionMcpRuntimeManager({
+      createRuntime: createSessionMcpRuntime,
+      scheduler: createTestGatewayScheduler(gatewayClock.clock),
+    });
+    const turn = async (traceId: string) =>
+      expectDefined(
+        await manager.getOrCreateRequesterScoped({
+          ...requesterScope("failed-first-connect-rotate", "owner"),
+          agentId: "main",
+          sessionKey: "agent:main:failed-first-connect-rotate",
+          workspaceDir: process.cwd(),
+          cfg: remoteConfig("user-mail"),
+          traceId,
+        }),
+        `runtime of ${traceId}`,
+      ).runtime;
+    try {
+      const first = await turn("trace-1");
+      const failedCatalog = await first.getCatalog();
+      expect(failedCatalog.diagnostics?.length).toBeGreaterThan(0);
+
+      await gatewayClock.advanceBy(61_000);
+      await turn("trace-2");
+      const renewed = await turn("trace-3");
+
+      const recoveredCatalog = await renewed.getCatalog();
+      expect(recoveredCatalog.diagnostics ?? []).toEqual([]);
+      expect(recoveredCatalog.tools.map((tool) => tool.toolName)).toEqual(["owner_probe"]);
+      await expect(renewed.callTool("user-mail", "owner_probe", {})).resolves.toMatchObject({
+        content: [{ type: "text", text: "mail" }],
+      });
+    } finally {
+      await manager.disposeAll();
       await proof.close();
     }
   });

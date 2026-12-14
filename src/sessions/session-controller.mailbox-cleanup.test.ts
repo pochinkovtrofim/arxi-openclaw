@@ -58,7 +58,8 @@ it("keeps receipt expiry and deduplication without retaining completed run conte
     }
     for (const mailbox of mailboxes) {
       expect(mailbox.entries).toHaveLength(0);
-      expect(mailbox.timer).toBeDefined();
+      expect(mailbox.dedupeTimer).toBeDefined();
+      expect(mailbox.dispatchTimer).toBeUndefined();
       expect(mailbox.recentSources.size).toBe(1);
       expect(enqueueFollowupRun(mailbox.key, receiptRun(mailbox.key), settings)).toBe(false);
     }

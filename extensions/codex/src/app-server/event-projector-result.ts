@@ -392,7 +392,12 @@ export abstract class CodexTurnProjection {
       : (initialPromptError ??
         storedMissingToolResultError ??
         (turnFailed ? (completedTurn?.error?.message ?? "codex app-server turn failed") : null));
-    const agentHarnessResultClassification = providerRefusal
+    // A yield and an exact silent reply end the turn on purpose, so neither is a missing answer.
+    const endedWithoutAnswer =
+      providerRefusal ||
+      yieldDetected ||
+      preparedTerminalReply.terminalReply.disposition === "silent";
+    const agentHarnessResultClassification = endedWithoutAnswer
       ? undefined
       : classifyAgentHarnessTerminalOutcome({
           assistantTexts,

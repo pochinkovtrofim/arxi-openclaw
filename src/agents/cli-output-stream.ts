@@ -266,7 +266,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
   };
 
-  const handleCustomJsonlLine = (line: string, rawLine: string): boolean => {
+  const handleCustomJsonlLine = (
+    line: string,
+    rawLine: string,
+    record?: Record<string, unknown>,
+  ): boolean => {
     const lifecycle = cliOutputLifecycle.parseCliBackendLifecycleLine({
       line,
       backendId: params.providerId,
@@ -281,7 +285,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (claudeStreamJson && !accountClaudeJsonlLine(rawLine.length)) {
           return true;
         }
-        for (const parsed of decodeCliRecords(line)) {
+        for (const parsed of record ? [record] : decodeCliRecords(line)) {
           observeSessionId(parsed);
         }
         for (const event of lifecycle.events) {
@@ -715,7 +719,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
   };
 
-  const handleJsonlLine = (rawLine: string) => {
+  const handleJsonlLine = (rawLine: string, sourceRecord?: Record<string, unknown>) => {
     if (parseErrorText) {
       return;
     }
@@ -733,10 +737,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       accountClaudeJsonlLine(rawLine.length);
       return;
     }
-    if (handleCustomJsonlLine(line, rawLine)) {
+    if (handleCustomJsonlLine(line, rawLine, sourceRecord)) {
       return;
     }
-    const parsedRecords = decodeCliRecords(line);
+    const parsedRecords = sourceRecord ? [sourceRecord] : decodeCliRecords(line);
     if (claudeStreamJson) {
       const record = parsedRecords.length === 1 ? parsedRecords[0] : undefined;
       const charge = chargeClaudeStreamJsonLine(record, rawLine);
@@ -749,18 +753,24 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
   };
 
+  // Claude stream-json is charged per line, after its echoes are discounted.
+  const acceptRawChars = (chars: number): boolean => {
+    if (claudeStreamJson) {
+      return true;
+    }
+    rawChars += chars;
+    if (rawChars <= outputLimits.maxTurnRawChars) {
+      return true;
+    }
+    parseErrorText = streamJsonOutputLimitErrorText("raw", outputLimits.maxTurnRawChars);
+    lineBuffer.pending = "";
+    return false;
+  };
+
   return {
     push(chunk: string) {
-      if (!chunk || parseErrorText) {
+      if (!chunk || parseErrorText || !acceptRawChars(chunk.length)) {
         return;
-      }
-      if (!claudeStreamJson) {
-        rawChars += chunk.length;
-        if (rawChars > outputLimits.maxTurnRawChars) {
-          parseErrorText = streamJsonOutputLimitErrorText("raw", outputLimits.maxTurnRawChars);
-          lineBuffer.pending = "";
-          return;
-        }
       }
       if (
         !frameBoundedCliJsonlChunk(lineBuffer, chunk, (line) => {
@@ -770,6 +780,17 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       ) {
         parseErrorText = streamJsonOutputLimitErrorText("line", outputLimits.maxPendingLineChars);
       }
+    },
+    /** Takes a whole line whose record the caller has already parsed from it. */
+    pushRecord(record: Record<string, unknown>, line: string) {
+      if (parseErrorText || !acceptRawChars(line.length + 1)) {
+        return;
+      }
+      if (line.length > outputLimits.maxPendingLineChars) {
+        parseErrorText = streamJsonOutputLimitErrorText("line", outputLimits.maxPendingLineChars);
+        return;
+      }
+      handleJsonlLine(line, record);
     },
     finish() {
       try {

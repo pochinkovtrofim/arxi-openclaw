@@ -732,3 +732,67 @@ it.each([
   expect(completed).toEqual([]);
   expect(parser.getOutput()?.errorText).toBeTruthy();
 });
+
+it("reads a record its caller already parsed exactly as it reads that record's line", () => {
+  const toolUse = { type: "tool_use", id: "call-1", name: "Read", input: { path: "a.txt" } };
+  const image = { type: "base64", media_type: "image/png", data: "A".repeat(4_000) };
+  const frames = [
+    { type: "system", subtype: "init", session_id: "session-1" },
+    messageStart,
+    claudeTextDelta("Looking… "),
+    claudeTextDelta("🙂"),
+    messageStop,
+    { type: "assistant", message: { id: "m1", role: "assistant", content: [toolUse] } },
+    {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "call-1",
+            content: [{ type: "image", source: image }],
+          },
+        ],
+      },
+    },
+    result("Done.", { subtype: "success", openclaw_interim_result: true }),
+    messageStart,
+    claudeTextDelta("All read."),
+    messageStop,
+    result("All read.", { subtype: "success", session_id: "session-1" }),
+  ];
+  const read = (deliver: (parser: ReturnType<typeof createClaudeParser>, line: string) => void) => {
+    const events: unknown[] = [];
+    const record = (name: string) => (value: unknown) => {
+      events.push([name, structuredClone(value)]);
+    };
+    const parser = createClaudeParser({
+      onAssistantDelta: record("delta"),
+      onSessionId: record("session"),
+      onToolUseStart: record("tool"),
+      onToolResult: record("result"),
+      onCompletedReply: record("reply"),
+    });
+    for (const line of joinJsonlFrames(...frames).split("\n")) {
+      deliver(parser, line);
+    }
+    parser.finish();
+    return { events, output: parser.getOutput(), terminal: parser.hasTerminalResult() };
+  };
+  const fromText = read((parser, line) => parser.push(`${line}\n`));
+  const fromRecords = read((parser, line) =>
+    parser.pushRecord(JSON.parse(line) as Record<string, unknown>, line),
+  );
+  expect(fromText.output?.text).toContain("All read.");
+  expect(fromRecords).toEqual(fromText);
+});
+
+it.each([
+  ["Claude", createClaudeParser, "CLI JSONL line exceeded"],
+  ["another", createPluginParser, "CLI JSONL output exceeded"],
+] as const)("keeps the size limits for %s backend's parsed records", (_name, create, error) => {
+  const parser = create();
+  parser.pushRecord({ type: "assistant" }, " ".repeat(8 * 1024 * 1024 + 1));
+  expect(parser.getErrorText()).toContain(error);
+});

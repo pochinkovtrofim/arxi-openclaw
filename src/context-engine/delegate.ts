@@ -110,7 +110,7 @@ export async function delegateCompactionToRuntime(
     customInstructions: params.customInstructions,
     abortSignal: params.abortSignal,
     compactionTimeoutReset: watchdog?.reset,
-    compactionDeadlineAt: watchdog?.deadlineAt,
+    compactionMonotonicDeadline: watchdog?.monotonicDeadline,
     workspaceDir:
       typeof runtimeContext.workspaceDir === "string" ? runtimeContext.workspaceDir : process.cwd(),
   });

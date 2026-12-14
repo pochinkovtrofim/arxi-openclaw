@@ -109,6 +109,7 @@ function createServerMcpRuntime(
     !params.connectionOverrides?.has(serverName) &&
     resolveStdioMcpServerLaunchConfig(loaded.mcpServers[serverName]).ok;
   const safeServerName = params.safeServerNamesByServer?.get(serverName) ?? serverName;
+  let refreshHeaders = params.connectionOverrides?.get(serverName)?.refreshHeaders;
   const projectFailure = projectServerCatalogFailure.bind(undefined, serverName, safeServerName);
   const catalogIdentity = stableStringify([
     params.agentDir,
@@ -335,7 +336,7 @@ function createServerMcpRuntime(
           agentDir: params.agentDir,
           prepareDataDir: loaded.prepareDataDirsByServer?.[serverName]?.dataDir,
           requesterScope: params.requesterScope,
-          refreshHeaders: override?.refreshHeaders,
+          refreshHeaders: refreshHeaders ? () => refreshHeaders!() : undefined,
           modernClientCapabilities: nativeContext
             ? undefined
             : buildMcpClientCapabilities(mcpAppsEnabled, "modern"),
@@ -717,6 +718,19 @@ function createServerMcpRuntime(
   const runtime: ServerMcpRuntime = {
     baseFingerprint: params.serverConfig.baseFingerprint,
     peekListedCatalog: () => lastListedCatalog,
+    renewHeadersThrough(refresh) {
+      refreshHeaders = refresh;
+      if (!currentSession?.connected) {
+        startup.reset();
+        if (startupRetryAfterMs !== undefined || catalog?.diagnostics?.length || catalogInFlight) {
+          startupRetryAfterMs = undefined;
+          invalidateCatalog();
+        }
+      }
+      for (const child of nativeChildren) {
+        child.renewHeadersThrough(refresh);
+      }
+    },
     get nativeContextKey() {
       return nativeContextKey;
     },
@@ -981,6 +995,9 @@ function createServerMcpRuntime(
         );
         if (!child) {
           child = createServerMcpRuntime(params, context);
+          if (refreshHeaders) {
+            child.renewHeadersThrough(refreshHeaders);
+          }
           nativeChildren.add(child);
         }
         const selected = child;

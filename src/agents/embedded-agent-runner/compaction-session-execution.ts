@@ -563,9 +563,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                 onCancel: () => activeSession?.abortCompaction(),
                 // Under a host ceiling, the summary stops one window early so its own
                 // timeout outcome (the deterministic reduction or a failure) can commit.
-                ...(params.compactionDeadlineAt !== undefined &&
+                ...(params.compactionMonotonicDeadline !== undefined &&
                 summaryOutputPolicy !== "deterministic"
-                  ? { deadlineAt: params.compactionDeadlineAt - compactionTimeoutMs }
+                  ? { monotonicDeadline: params.compactionMonotonicDeadline - compactionTimeoutMs }
                   : {}),
               },
             );

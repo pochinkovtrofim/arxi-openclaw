@@ -536,6 +536,25 @@ describe("Claude native stdio boundary", () => {
     }
   });
 
+  it("names the stdout line of every record it passes through unchanged", async () => {
+    const sourceLines = new WeakMap<Record<string, unknown>, string>();
+    const context = await createContext("background-bash-first-seen", {
+      requestToolPermission: allowInput,
+      noteRecordLine: (record, line) => {
+        sourceLines.set(record, line);
+      },
+    });
+    const records = await collect(context);
+    const interim = records.filter((record) => record.openclaw_interim_result === true);
+    expect(interim).toHaveLength(1);
+    for (const record of records) {
+      const line = sourceLines.get(record);
+      // An interim result is the runtime's own version of the native record.
+      expect(line === undefined ? record : JSON.parse(line)).toEqual(record);
+      expect(line === undefined).toBe(interim.includes(record));
+    }
+  });
+
   it.for(["abort", "process exit"])(
     "restarts fresh after pending Bash %s",
     async (termination, { signal }) => {

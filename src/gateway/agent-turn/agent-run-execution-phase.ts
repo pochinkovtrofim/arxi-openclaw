@@ -19,7 +19,6 @@ import {
 import { isAbortError } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
-import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
@@ -79,17 +78,19 @@ export async function startAgentRunExecution(params: StartAgentRunExecutionParam
   }
   const run = () =>
     // Autonomous turns prepare their own workspace and cannot borrow a previous chat run's gate.
-    runWithAgentWorkspaceReadiness(undefined, () => executeAgentRun(params, cleanup.resolve));
-  await runWithSessionControllerCleanup(() =>
-    input ? withSessionControllerSource(input, run) : run(),
-  );
-  cleanup.resolve();
+    runWithAgentWorkspaceReadiness(undefined, () => executeAgentRun(params));
+  try {
+    await runWithSessionControllerCleanup(() =>
+      input ? withSessionControllerSource(input, run) : run(),
+    );
+  } finally {
+    // Nobody retries a failed disposal or final response. The error reaches the caller,
+    // but the session must not stay claimed for a run that has ended.
+    cleanup.resolve();
+  }
 }
 
-async function executeAgentRun(
-  params: StartAgentRunExecutionParams,
-  acknowledgeCleanup: () => void,
-): Promise<void> {
+async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<void> {
   const gatewayMessage = createGatewayMessageDiagnostics(params);
   const { prepared } = params;
   let deliverFinal: (() => void) | undefined;
@@ -118,26 +119,12 @@ async function executeAgentRun(
   let unpersistedOffloadedRefs = prepared.unpersistedOffloadedRefs;
   const releaseGatewayRootContinuation = retainGatewayRootWorkAdmissionContinuation() ?? undefined;
   let dispatched = false;
-  let executionSettled = false;
-  let runtimeDisposed = false;
   if (params.io.emitModelOutput) {
     modelRunOutputObservers.set(prepared.operationalRunInstance, params.io.emitModelOutput);
   }
   try {
-    await using runtimeResources = {
-      stack: new AsyncDisposableStack(),
-      async [Symbol.asyncDispose]() {
-        try {
-          await this.stack.disposeAsync();
-          runtimeDisposed = true;
-        } catch (error) {
-          // Capture the owner's receipt before await-using combines it with a publication error.
-          runtimeDisposed = error instanceof PluginRuntimeCloseCompletedError;
-          throw error;
-        }
-      },
-    };
-    let preparedModelRuntimeLease = runtimeResources.stack.use(prepared.preparedModelRuntimeLease);
+    await using runtimeResources = new AsyncDisposableStack();
+    let preparedModelRuntimeLease = runtimeResources.use(prepared.preparedModelRuntimeLease);
     let replyDispatchRuntime = prepared.replyDispatchRuntime;
     let workspaceOverride = prepared.workspaceOverride;
     let leaseActive = true;
@@ -310,7 +297,7 @@ async function executeAgentRun(
             workspaceDir: entry.spawnedWorkspaceDir,
             cwd: entry.spawnedCwd,
           });
-          preparedModelRuntimeLease = runtimeResources.stack.use(
+          preparedModelRuntimeLease = runtimeResources.use(
             await prepared.acquireWorkspaceModelRuntime(workspaceOverride),
           );
           assertDispatchCurrent();
@@ -651,7 +638,6 @@ async function executeAgentRun(
     await (prepared.activeGatewayWorkAdmission
       ? prepared.activeGatewayWorkAdmission.run(execute)
       : execute());
-    executionSettled = true;
     deliverFinal?.();
   } finally {
     if (params.io.emitModelOutput) {
@@ -665,10 +651,6 @@ async function executeAgentRun(
       if (!dispatched) {
         prepared.followupCompletion?.finishExecution(params.runId);
       }
-    }
-    // A refused final response does not undo completed execution and disposal.
-    if (executionSettled && runtimeDisposed) {
-      acknowledgeCleanup();
     }
   }
 }

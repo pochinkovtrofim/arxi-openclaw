@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { vi } from "vitest";
 import type { AssistantMessage } from "../llm/types.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
@@ -33,6 +36,7 @@ const isolatedCompletionMocks = vi.hoisted(() => ({
     vi.fn<(params: { runtime?: string; provider?: string }) => boolean>(),
   prepareSimpleCompletionModel: vi.fn(),
   prepareAgentRuntimeAuth: vi.fn(),
+  resolvePreferredOpenClawTmpDir: vi.fn<() => string>(),
   resolveModelAsync: vi.fn(),
   resolveCliRuntimeCanonicalProvider: vi.fn<() => string | undefined>(),
   resolveCliBackendConfig:
@@ -114,8 +118,16 @@ vi.mock("@openclaw/fs-safe/temp", () => ({
   withTempWorkspace: async (_options: unknown, run: (value: { dir: string }) => unknown) =>
     await run({ dir: "/tmp/isolated" }),
 }));
+const defaultIsolatedTmpRoot = fs.mkdtempSync(
+  path.join(os.tmpdir(), "openclaw-isolated-completion-test-"),
+);
+process.once("exit", () => {
+  fs.rmSync(defaultIsolatedTmpRoot, { recursive: true, force: true });
+});
+
 vi.mock("../infra/tmp-openclaw-dir.js", () => ({
-  resolvePreferredOpenClawTmpDir: () => "/tmp",
+  resolvePreferredOpenClawTmpDir: () =>
+    isolatedCompletionMocks.resolvePreferredOpenClawTmpDir() ?? defaultIsolatedTmpRoot,
 }));
 
 // Static re-exports can load runtime before mocks.

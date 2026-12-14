@@ -224,9 +224,32 @@ describe("Outcome/fallback runtime contract - Codex app-server adapter", () => {
       terminalReply: { disposition: "silent" },
     });
     expect(result.lastAssistant?.content).toEqual([{ type: "text", text: "NO_REPLY" }]);
+    expect(result.agentHarnessResultClassification).toBeUndefined();
     expect(readAttemptTerminal(result).promptError).toBeNull();
     expect(classifyProjectedAttemptResult(result)).toBeNull();
   });
+
+  it.each([
+    { yieldDetected: true, classification: undefined },
+    { yieldDetected: false, classification: "reasoning-only" },
+  ])(
+    "classifies a turn without an answer as $classification (yielded: $yieldDetected)",
+    async ({ yieldDetected, classification }) => {
+      const projector = await createProjector();
+      await projector.handleNotification(
+        forCurrentTurn("item/reasoning/textDelta", {
+          itemId: "reasoning-1",
+          delta: contract.reasoningOnlyText,
+        }),
+      );
+      await complete(projector);
+
+      const result = projector.buildResult(buildToolTelemetry(), { yieldDetected });
+
+      expect(result.yieldDetected).toBe(yieldDetected);
+      expect(result.agentHarnessResultClassification).toBe(classification);
+    },
+  );
 
   it("keeps tool side effects classified as non-fallback terminal outcomes", async () => {
     const projector = await createProjector();
@@ -296,6 +319,8 @@ describe("Outcome/fallback runtime contract - Codex app-server adapter", () => {
         hadPotentialSideEffects: !replaySafe,
         replaySafe,
       });
+      // Neither a lookup nor a side effect answers the person by itself.
+      expect(result.agentHarnessResultClassification).toBe("empty");
       expect(classifyProjectedAttemptResult(result) !== null).toBe(replaySafe);
     },
   );

@@ -1,11 +1,9 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveEffectiveCompactionMode } from "../agent-settings.js";
 import { resolveModelExtraParamSources } from "../model-extra-params.js";
-import { resolveCacheRetention } from "./prompt-cache-retention.js";
+import { PROMPT_CACHE_TTL_MS, resolveCacheRetention } from "./prompt-cache-retention.js";
 
 const DEFAULT_COLD_CACHE_COMPACTION_TOKENS = 150_000;
-// Anthropic prompt-cache lifetimes for the "short" (5m) and "long" (1h) retentions.
-const PROMPT_CACHE_TTL_MS = { short: 5 * 60_000, long: 60 * 60_000 } as const;
 // A memory flush and compaction take up to about 90 s; the early run starts this long before
 // the cache expires, so it rarely precedes a turn that would have found the cache warm.
 const COLD_CACHE_AHEAD_LEAD_MS = 3 * 60_000;

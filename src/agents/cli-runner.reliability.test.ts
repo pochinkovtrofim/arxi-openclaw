@@ -33,6 +33,10 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import type {
   CliBackendConfig,
   CliBackendExecute,
@@ -1585,6 +1589,66 @@ describe("runCliAgent reliability", () => {
     expect(blockedState.blockedBy).toBe("policy-plugin");
     expect(blockedState).not.toHaveProperty("reason");
     expect(Object.hasOwn(blockedMetadata, "beforeAgentRunBlocked")).toBe(true);
+  });
+
+  it.each([
+    { trigger: "user" as const, requester: true },
+    { trigger: "cron" as const, requester: false },
+  ])("tells before_agent_run and agent_end who a $trigger turn answers", async (turn) => {
+    const hookRunner = {
+      hasHooks: vi.fn((name: string) => ["before_agent_run", "agent_end"].includes(name)),
+      runBeforeAgentRun: vi.fn(async () => ({
+        pluginId: "policy-plugin",
+        decision: { outcome: "block" as const, reason: "seen", message: "Seen." },
+      })),
+      runAgentEnd: vi.fn(async () => undefined),
+    };
+    setHookRunnerForTest(hookRunner);
+    const { dir, sessionTarget, storePath } = createSessionFixture();
+    const context = makeClaudePreparedContext({
+      sessionKey: "agent:main:main",
+      runId: `run-origin-${turn.trigger}`,
+    });
+    context.preparedBackend.backend.sessionMode = "none";
+    const trace = createDiagnosticTraceContext();
+    const inputProvenance = { kind: "external_user" as const };
+    await runWithDiagnosticTraceContext(trace, () =>
+      runPreparedCliAgent(
+        withParams(context, {
+          ...sessionParams(sessionTarget, dir),
+          storePath,
+          trigger: turn.trigger,
+          inputProvenance,
+          messageChannel: "telegram",
+          chatType: "direct",
+          chatId: "telegram-chat:1",
+          senderId: "owner",
+          senderIsOwner: true,
+        }),
+      ),
+    );
+
+    // The same origin a run's prompt hooks get: a gate must not take the Owner's own
+    // message for background work because its trace or requester is missing.
+    const origin = { trace, inputProvenance, modelProviderId: "claude-cli" };
+    for (const [hook, label] of [
+      [hookRunner.runBeforeAgentRun, "before_agent_run"],
+      [hookRunner.runAgentEnd, "agent_end"],
+    ] as const) {
+      const seen = requireRecord(callArg(hook, 0, 1, `${label} context`), `${label} context`);
+      expect(seen).toMatchObject(origin);
+      expect(seen.requester, label).toEqual(
+        turn.requester
+          ? {
+              senderId: "owner",
+              conversationId: "telegram-chat:1",
+              chatType: "direct",
+              channel: "telegram",
+              senderIsOwner: true,
+            }
+          : undefined,
+      );
+    }
   });
 
   it("persists a blocked bare-key turn under its fixed-store owner", async () => {

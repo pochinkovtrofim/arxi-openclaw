@@ -17,6 +17,8 @@ type RuntimePart = SessionMcpRuntime & {
   resetStartupBackoff: () => void;
   /** The last tool list this server returned, kept for a successor's failed first listing. */
   peekListedCatalog: () => McpToolCatalog | undefined;
+  /** Renew this connection's headers through its latest resolution from the next request on. */
+  renewHeadersThrough: (refresh: () => Promise<Record<string, string>>) => void;
 };
 
 /** Config publication selects parts; each supplied server owner retains its transports. */
@@ -67,16 +69,13 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
       // A connection that renews its own headers before each request (refreshHeaders)
       // is the same connection under a fresh value: a resolver's new bearer keeps the
       // server runtime, its session and its listed tools, instead of reconnecting and
-      // listing again on every re-resolution. Its url, header names and resolution
-      // context still identify it; a static header's value does too.
+      // listing again on every re-resolution. Its url and header names still identify
+      // it; a static header's value does too.
       const identity = connection.refreshHeaders
         ? {
             url: connection.url,
             headers: Object.fromEntries(
-              Object.keys(connection.headers ?? {}).map((name) => [
-                name,
-                `renewed:${nextParams.resolutionContextKey ?? ""}`,
-              ]),
+              Object.keys(connection.headers ?? {}).map((name) => [name, "renewed"]),
             ),
           }
         : connection;
@@ -94,6 +93,11 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
       existing.workspaceDir === params.workspaceDir &&
       existing.agentDir === params.agentDir
     ) {
+      // The fresh resolution carries the newer bearer and header-refresh callback.
+      const refreshHeaders = params.connectionOverrides?.get(serverName)?.refreshHeaders;
+      if (refreshHeaders) {
+        existing.renewHeadersThrough(refreshHeaders);
+      }
       owned.set(serverName, existing);
       previous.delete(serverName);
     } else {

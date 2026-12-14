@@ -16,6 +16,7 @@ import {
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { buildCodexContinuityCalibration } from "./context-engine-projection.js";
 import { applyCodexAssistantTerminalOutcome } from "./event-projector-assistant-message.js";
+import type { CodexAppServerToolTelemetry } from "./event-projector-result.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import { readCodexRateLimitsRevision, readRecentCodexRateLimits } from "./rate-limit-cache.js";
 import type { CodexAttemptActiveTurn } from "./run-attempt-active-turn.js";
@@ -53,6 +54,90 @@ import {
   refreshCodexUsageLimitPromptError,
 } from "./usage-limit-error.js";
 import { buildCodexAgentEndMessages, buildCodexUserPromptMessage } from "./user-prompt-message.js";
+
+export function hasCodexIntentionalNonTextCompletion(params: {
+  result: Pick<
+    EmbeddedRunAttemptResult,
+    | "sourceReplyDeliveryState"
+    | "preparedTerminalReply"
+    | "acceptedSessionSpawns"
+    | "successfulCronAdds"
+    | "didSendViaMessagingTool"
+    | "messagingToolSentTexts"
+    | "messagingToolSentMediaUrls"
+    | "messagingToolSentTargets"
+    | "messagingToolSourceReplyPayloads"
+    | "hostOwnedToolMediaUrls"
+  >;
+  telemetry: Pick<
+    CodexAppServerToolTelemetry,
+    | "finalSourceReplyDelivered"
+    | "didSendViaMessagingTool"
+    | "messagingToolSentTexts"
+    | "messagingToolSentMediaUrls"
+    | "messagingToolSentTargets"
+    | "messagingToolSourceReplyPayloads"
+    | "successfulCronAdds"
+    | "acceptedSessionSpawns"
+    | "toolAutoDeliveryMediaUrls"
+  >;
+  yieldDetected: boolean;
+  endedByTerminalTool?: boolean;
+}): boolean {
+  const { result, telemetry, yieldDetected, endedByTerminalTool } = params;
+  if (yieldDetected || result.preparedTerminalReply?.terminalReply.disposition === "silent") {
+    return true;
+  }
+  const completedSourceReply =
+    result.sourceReplyDeliveryState !== undefined
+      ? result.sourceReplyDeliveryState === "delivered"
+      : telemetry.finalSourceReplyDelivered === true ||
+        telemetry.messagingToolSentTargets.some((target) => target.sourceReplyFinal === true) ||
+        (telemetry.messagingToolSourceReplyPayloads?.some(
+          (payload) => payload.sourceReplyFinal === true,
+        ) ??
+          false);
+  if (completedSourceReply) {
+    return true;
+  }
+  if (result.sourceReplyDeliveryState === "missing") {
+    return false;
+  }
+  if (endedByTerminalTool) {
+    return true;
+  }
+  // Progress-only source sends carry explicit sourceReplyFinal: false and must not
+  // mask a missing final reply unless the turn ended via a terminal tool or yield.
+  let explicitSourceReplyFinal: boolean | undefined;
+  for (const target of telemetry.messagingToolSentTargets) {
+    if (typeof target.sourceReplyFinal === "boolean") {
+      explicitSourceReplyFinal = explicitSourceReplyFinal || target.sourceReplyFinal;
+    }
+  }
+  for (const payload of telemetry.messagingToolSourceReplyPayloads ?? []) {
+    if (typeof payload.sourceReplyFinal === "boolean") {
+      explicitSourceReplyFinal = explicitSourceReplyFinal || payload.sourceReplyFinal;
+    }
+  }
+  if (explicitSourceReplyFinal === false) {
+    return false;
+  }
+  const completedMessagingDelivery =
+    explicitSourceReplyFinal === true ||
+    telemetry.didSendViaMessagingTool ||
+    telemetry.messagingToolSentTexts.some((text) => text.trim().length > 0) ||
+    telemetry.messagingToolSentMediaUrls.some((url) => url.trim().length > 0) ||
+    telemetry.messagingToolSentTargets.length > 0;
+  if (completedMessagingDelivery) {
+    return true;
+  }
+  return (
+    (telemetry.successfulCronAdds ?? result.successfulCronAdds ?? 0) > 0 ||
+    (telemetry.acceptedSessionSpawns?.length ?? result.acceptedSessionSpawns?.length ?? 0) > 0 ||
+    (telemetry.toolAutoDeliveryMediaUrls?.some((url) => url.trim().length > 0) ?? false) ||
+    (result.hostOwnedToolMediaUrls?.some((url) => url.trim().length > 0) ?? false)
+  );
+}
 
 export async function finalizeCodexAttempt(
   resources: StartedCodexAttemptResources,
@@ -307,17 +392,28 @@ export async function finalizeCodexAttempt(
         !effectiveTimedOut &&
         (finalPromptError === null || finalPromptError === undefined) &&
         (completedTurnStatus === "completed" || locallyCompletedTurn);
-      const completedSourceReply =
-        result.sourceReplyDeliveryState !== undefined
-          ? result.sourceReplyDeliveryState === "delivered"
-          : toolBridge.telemetry.finalSourceReplyDelivered ||
-            toolBridge.telemetry.messagingToolSentTargets.some(
-              (target) => target.sourceReplyFinal === true,
-            );
-      if (completedSourceReply) {
+      // Codex may complete the turn itself before the terminal result releases it, or before
+      // that release's interrupt lands. Match the lifecycle controller's eligibility rules so
+      // a non-terminal sibling tool or superseded pre-steer final reply cannot mask an empty turn.
+      const pendingTerminal = state.pendingTerminalDynamicToolRelease;
+      const pendingTerminalEligible =
+        pendingTerminal?.response.success === true &&
+        (pendingTerminal.response.finalSourceReplyDelivered === true
+          ? result.sourceReplyDeliveryState !== "missing"
+          : !state.currentTurnHadNonTerminalDynamicToolResult);
+      const endedByTerminalTool = locallyCompletedTurn || pendingTerminalEligible;
+      if (
+        hasCodexIntentionalNonTextCompletion({
+          result,
+          telemetry: toolBridge.telemetry,
+          yieldDetected: toolState.yieldDetected,
+          endedByTerminalTool,
+        })
+      ) {
         // Harness classification only sees assistant/reasoning/plan projections.
-        // A reply delivered entirely through the source message tool is visible
-        // output, so an empty/reasoning-only classification is stale at this point.
+        // A reply delivered via tool, a terminal tool result, a yield, or an intentional
+        // silent/side-effect completion ends the turn without assistant text, so an
+        // empty/reasoning-only classification is stale at this point.
         result.agentHarnessResultClassification = undefined;
       }
       const attemptSucceeded =

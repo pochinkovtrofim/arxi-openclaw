@@ -11,7 +11,10 @@ import { parseDurationMs } from "../../cli/parse-duration.js";
 import { resolveAnthropicCacheRetentionFamily } from "../../llm/providers/stream-wrappers/anthropic-family-cache-semantics.js";
 import type { OpenAICompletionsCompat } from "../../llm/types.js";
 
-type CacheRetention = "none" | "short" | "long";
+export type CacheRetention = "none" | "short" | "long";
+
+/** Anthropic prompt-cache lifetimes for the "short" (5m) and "long" (1h) retentions. */
+export const PROMPT_CACHE_TTL_MS = { short: 5 * 60_000, long: 60 * 60_000 } as const;
 
 export function resolveExplicitCachedContent(extraParams: Record<string, unknown> | undefined) {
   const raw =
@@ -50,8 +53,6 @@ export function resolveCacheKeepWarm(params: {
   }
 }
 
-const LONG_CACHE_REUSE_MS = 60 * 60_000;
-
 /**
  * Anthropic runs whose cache nothing reads after an hour write the five-minute
  * cache: their own calls follow each other within minutes. That covers a
@@ -80,7 +81,7 @@ export function resolveRunCacheRetention(params: {
     return params.retention;
   }
   return params.lastCacheTouchAt !== null &&
-    params.now - params.lastCacheTouchAt < LONG_CACHE_REUSE_MS
+    params.now - params.lastCacheTouchAt < PROMPT_CACHE_TTL_MS.long
     ? "long"
     : "short";
 }

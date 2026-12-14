@@ -16,6 +16,7 @@ import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
 import { readCacheTtlCheckpoint } from "./cache-ttl-checkpoint.js";
 import { log } from "./logger.js";
+import { PROMPT_CACHE_TTL_MS, type CacheRetention } from "./prompt-cache-retention.js";
 import {
   recordToolResultPromptProjection,
   type ToolResultPromptProjectionState,
@@ -58,29 +59,40 @@ const DEDUP_MIN_TOOL_RESULT_CHARS = 1_000;
 
 type CacheTtlPruningSettings = {
   ttlMs: number;
+  explicitTtl: boolean;
   hardClear: boolean;
   placeholder: string;
   isToolPrunable: (toolName: string) => boolean;
 };
 type CacheTtlToolResultMessage = Extract<AgentMessage, { role: "toolResult" }>;
 
+/**
+ * Without a configured TTL, pruning waits out the cache the run requests: rewriting history
+ * any sooner would throw away a cache that is still warm.
+ */
 export function resolveCacheTtlPruningSettings(
   config: AgentContextPruningConfig | undefined,
+  cacheRetention?: CacheRetention,
 ): CacheTtlPruningSettings | undefined {
   if (config?.mode !== "cache-ttl") {
     return undefined;
   }
-  let ttlMs = 5 * 60_000;
+  let ttlMs: number = PROMPT_CACHE_TTL_MS[cacheRetention === "long" ? "long" : "short"];
+  let explicitTtl = false;
   try {
-    ttlMs = config.ttl ? parseDurationMs(config.ttl, { defaultUnit: "m" }) : ttlMs;
+    if (config.ttl) {
+      ttlMs = parseDurationMs(config.ttl, { defaultUnit: "m" });
+      explicitTtl = true;
+    }
   } catch {
-    // Invalid durations retain the shipped five-minute default.
+    // Invalid durations keep the cache's own lifetime.
   }
   const normalize = normalizeLowercaseStringOrEmpty;
   const deny = compileGlobPatterns({ raw: config.tools?.deny, normalize });
   const allow = compileGlobPatterns({ raw: config.tools?.allow, normalize });
   return {
     ttlMs,
+    explicitTtl,
     hardClear: config.hardClear?.enabled ?? true,
     placeholder: config.hardClear?.placeholder?.trim() || CACHE_TTL_DEFAULT_PLACEHOLDER,
     isToolPrunable: (toolName) => {
@@ -408,7 +420,9 @@ export function pruneExpiredCacheTtlToolResults(params: {
     recordProjection(dedupIndex, dedupMsg, "soft");
   }
   const willHardClear =
-    projectedTotalChars / charWindow >= 0.5 && settings.hardClear && projectedEligibleChars >= 50_000;
+    projectedTotalChars / charWindow >= 0.5 &&
+    settings.hardClear &&
+    projectedEligibleChars >= 50_000;
   if (
     deduped.dedupedIndices.size === 0 &&
     params.contextWindowTokens >= CACHE_TTL_SOFT_PRUNE_MIN_WINDOW_TOKENS &&

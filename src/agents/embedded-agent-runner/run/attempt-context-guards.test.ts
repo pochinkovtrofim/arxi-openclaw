@@ -80,6 +80,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
     dropThinkingBlocksForEstimate: false,
     effectiveWorkspace: "/tmp/workspace",
     getCompactionReplayEnabled: () => false,
+    getPromptCacheRetention: (): "short" | "long" | undefined => undefined,
     getServerToolClearingEnabled: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
@@ -172,6 +173,42 @@ describe("installEmbeddedAttemptContextGuards", () => {
       "model-1",
     );
   });
+
+  it.each([
+    { retention: "long", idleMinutes: 59, pruned: false },
+    { retention: "long", idleMinutes: 60, pruned: true },
+    { retention: "short", idleMinutes: 4, pruned: false },
+    { retention: "short", idleMinutes: 5, pruned: true },
+    { retention: "long", idleMinutes: 10, ttl: "10m", pruned: true },
+  ] as const)(
+    "prunes a $retention cache after $idleMinutes idle minutes: $pruned",
+    async ({ retention, idleMinutes, pruned, ...configured }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const now = 10_000_000;
+      vi.setSystemTime(now);
+      hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
+      hoisted.readLastCacheTtlTimestamp.mockReturnValue(now - idleMinutes * 60_000);
+      const transport: { retention?: "short" | "long" } = {};
+      const input = createInput({ getPromptCacheRetention: () => transport.retention });
+      input.attempt = {
+        ...input.attempt,
+        config: {
+          agents: { defaults: { contextPruning: { mode: "cache-ttl", ...configured } } },
+        } as never,
+      } as typeof input.attempt;
+      installEmbeddedAttemptContextGuards(input as never);
+      // The stream transport settles the run's retention after the guards are installed.
+      transport.retention = retention;
+      const history = prunableHistory();
+
+      const projected = await input.activeSession.agent.transformContext!(
+        history,
+        new AbortController().signal,
+      );
+
+      expect(JSON.stringify(projected) !== JSON.stringify(history)).toBe(pruned);
+    },
+  );
 
   it.each([
     {

@@ -67,6 +67,7 @@ import {
 } from "../cache-ttl.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
+import { PROMPT_CACHE_TTL_MS } from "../prompt-cache-retention.js";
 import {
   recordEarlierRunToolResultProjection,
   type ToolResultPromptProjectionState,
@@ -315,17 +316,15 @@ export function installEmbeddedAttemptContextGuards(input: {
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
   // Disabled pruning must not resolve provider hooks and cold-load plugin metadata.
-  const cacheTtlSettings =
+  const prunesExpiredCache =
     contextPruning?.mode === "cache-ttl" &&
     isCacheTtlEligibleProvider(attempt.provider, attempt.modelId, attempt.model.api, {
       baseUrl: attempt.model.baseUrl,
       supportsPromptCacheKey: cacheTtlCompat?.supportsPromptCacheKey,
-    })
-      ? resolveCacheTtlPruningSettings(contextPruning)
-      : undefined;
+    });
   const previousCacheTtlTransform = activeSession.agent.transformContext;
   const cacheTouch = createCacheTouchRecorder(
-    cacheTtlSettings
+    prunesExpiredCache
       ? Math.max(
           readLastCacheTtlTimestamp(
             input.sessionManager,
@@ -340,14 +339,25 @@ export function installEmbeddedAttemptContextGuards(input: {
         ) || null
       : null,
   );
-  if (cacheTtlSettings) {
+  const baseCacheTtlSettings = prunesExpiredCache
+    ? resolveCacheTtlPruningSettings(contextPruning)
+    : undefined;
+  if (baseCacheTtlSettings) {
     activeSession.agent.transformContext = async (messages, signal) => {
       const sourceMessages = previousCacheTtlTransform
         ? await previousCacheTtlTransform.call(activeSession.agent, messages, signal)
         : messages;
+      // The run's retention is settled with its transport, after these guards are installed.
+      const settings = baseCacheTtlSettings.explicitTtl
+        ? baseCacheTtlSettings
+        : {
+            ...baseCacheTtlSettings,
+            ttlMs:
+              PROMPT_CACHE_TTL_MS[input.getPromptCacheRetention() === "long" ? "long" : "short"],
+          };
       return pruneExpiredCacheTtlToolResults({
         messages: sourceMessages,
-        settings: cacheTtlSettings,
+        settings,
         contextWindowTokens: contextTokenBudget,
         lastCacheTouchAt: cacheTouch.lastCacheTouchAt,
         dropThinkingBlocksForEstimate: input.dropThinkingBlocksForEstimate,
@@ -621,7 +631,7 @@ export function installEmbeddedAttemptContextGuards(input: {
     recordCacheTouch: cacheTouch.recordCacheTouch,
     // Without cache-ttl entries, the last cached reply dates the session's cache.
     readLastCacheTouchAt: () =>
-      cacheTtlSettings
+      prunesExpiredCache
         ? cacheTouch.lastCacheTouchAt
         : Math.max(
             // Replies are stamped with the resolved model, not the requested ref.

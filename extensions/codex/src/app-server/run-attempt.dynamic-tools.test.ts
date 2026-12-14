@@ -24,13 +24,14 @@ import {
   type CodexDynamicToolCallParams,
   type CodexThreadStartParams,
 } from "./protocol.js";
-import { turnCompleted } from "./protocol.test-helpers.js";
+import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createTestParams,
   createCodexRuntimePlanFixture,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
+  queueActiveRunMessageForTest,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
@@ -559,6 +560,120 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       toolName: "echo",
       toolCallId: "call-echo-1",
     });
+  });
+
+  it.each([
+    { terminate: true, completes: "once the result releases it", classification: undefined },
+    { terminate: true, completes: "before the release", classification: undefined },
+    { terminate: true, completes: "before the interrupt lands", classification: undefined },
+    { terminate: false, completes: "on its own", classification: "empty" },
+  ])(
+    "classifies a turn as $classification when it completes $completes (terminal: $terminate)",
+    async ({ terminate, completes, classification }) => {
+      const tool = createRuntimeDynamicTool("plugin_action");
+      tool.execute = async () => ({ ...textToolResult("Done"), terminate });
+      const harness: ReturnType<typeof createStartedThreadHarness> = createStartedThreadHarness(
+        async (method) => {
+          if (method === "turn/interrupt" && completes === "before the interrupt lands") {
+            await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+          }
+        },
+      );
+      const { run } = await startTool(tool, { harness });
+      await run.waitForTurnAccepted();
+
+      await expect(callTool(harness, tool.name, "call-1")).resolves.toMatchObject({
+        success: true,
+      });
+      if (completes === "before the release" || completes === "on its own") {
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      }
+
+      const result = await run;
+      expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, promptError: null });
+      expect(result.agentHarnessResultClassification).toBe(classification);
+    },
+  );
+
+  it("preserves empty classification when non-terminal and terminal tools race with turn completion", async () => {
+    const lookupTool = createRuntimeDynamicTool("lookup_action");
+    lookupTool.execute = async () => ({ ...textToolResult("looked up"), terminate: false });
+    const terminalTool = createRuntimeDynamicTool("terminal_action");
+    terminalTool.execute = async () => ({ ...textToolResult("done"), terminate: true });
+    const harness = createStartedThreadHarness();
+    const { run } = await startTool([lookupTool, terminalTool], { harness });
+    await run.waitForTurnAccepted();
+
+    await expect(callTool(harness, lookupTool.name, "call-lookup")).resolves.toMatchObject({
+      success: true,
+    });
+    await expect(callTool(harness, terminalTool.name, "call-terminal")).resolves.toMatchObject({
+      success: true,
+    });
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+
+    const result = await run;
+    expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, promptError: null });
+    expect(result.agentHarnessResultClassification).toBe("empty");
+  });
+
+  it("preserves empty classification when pre-steer final source reply is superseded by steer and turn completes empty", async () => {
+    const steerAccepted = vi.fn();
+    let steerQueued = false;
+    const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+    onTestFinished(() => harness.close());
+    const messageTool = createRuntimeDynamicTool("message");
+    messageTool.parameters = { type: "object", properties: {}, additionalProperties: true };
+    messageTool.execute = async () => {
+      steerQueued = queueActiveRunMessageForTest("session-1", "Actually, also check X", {
+        debounceMs: 0,
+        onQueueAccepted: steerAccepted,
+      });
+      await harness.waitForMethod("turn/steer");
+      return textToolResult("Sent.", {
+        messageDelivery: {
+          status: "settled",
+          partialDelivery: false,
+          createdThreadIds: [],
+          sourceReplyDelivered: true,
+        },
+      });
+    };
+    const { run } = await startTool(messageTool, {
+      harness,
+      messageChannel: "telegram",
+      messageProvider: "telegram",
+      currentChannelId: "telegram:123",
+    });
+    await run.waitForTurnAccepted();
+
+    await expect(
+      callTool(harness, "message", "call-msg-1", {
+        action: "send",
+        message: "pre-steer answer",
+        final: true,
+      }),
+    ).resolves.toMatchObject({ success: true });
+    expect(steerQueued).toBe(true);
+    const steerReq = harness.requests.find((req) => req.method === "turn/steer");
+    const clientId = (steerReq?.params as { clientUserMessageId?: string } | undefined)
+      ?.clientUserMessageId;
+    expect(clientId).toBeTruthy();
+    await harness.notify(
+      itemNotification("item/completed", {
+        id: "steer-user-1",
+        type: "userMessage",
+        clientId: clientId!,
+        content: [{ type: "text", text: "Actually, also check X", text_elements: [] }],
+      }),
+    );
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+
+    const result = await run;
+    expect(steerAccepted).toHaveBeenCalledWith(true);
+    expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, promptError: null });
+    expect(result.sourceReplyDeliveryState).toBe("missing");
+    expect(result.agentHarnessResultClassification).toBe("empty");
   });
 
   it.each([

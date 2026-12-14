@@ -150,8 +150,6 @@ export type CreateSessionMcpRuntime = (params: {
   excludeServerNames?: ReadonlySet<string>;
   safeServerNamesByServer?: ReadonlyMap<string, string>;
   connectionOverrides?: ReadonlyMap<string, McpServerConnectionResolved>;
-  /** The resolution context the connections were resolved for ("" when not trace-bound). */
-  resolutionContextKey?: string;
   redactConnectionServerNames?: ReadonlySet<string>;
   requesterScope?: SessionMcpRequesterScope;
   requesterConnect?: RequesterMcpConnect;
@@ -185,6 +183,8 @@ export type ServerMcpRuntime = SessionMcpRuntime & {
   resetStartupBackoff: () => void;
   /** The last tool list this server returned, kept for a successor's failed first listing. */
   peekListedCatalog: () => McpToolCatalog | undefined;
+  /** Renew this connection's headers through its latest resolution from the next request on. */
+  renewHeadersThrough: (refresh: () => Promise<Record<string, string>>) => void;
   readonly nativeContextKey: string | undefined;
   readonly nativeCapabilityContext: object | undefined;
   readonly nativeViewCount: number;

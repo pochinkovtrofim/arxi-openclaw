@@ -23,7 +23,11 @@ export type McpServerConnectionResolveContext = {
   conversationId?: string;
   /** Runtime lifecycle generation selected by core. */
   runtimeGeneration?: string;
-  /** Diagnostic trace id selected by core for cross-boundary audit correlation. */
+  /**
+   * Diagnostic trace id of the run that resolves the connection, for cross-boundary audit
+   * correlation. Later runs of the same requester reuse the connection, so it never binds
+   * authority.
+   */
   traceId?: string;
   /** Event consumers need an owner-held authorization observation, not only credentials. */
   requireLiveAuthority?: true;

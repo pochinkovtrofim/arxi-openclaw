@@ -212,4 +212,50 @@ describe("Codex steering terminal delivery", () => {
       expect(h.request.mock.calls.some(([method]) => method === "turn/interrupt")).toBe(true);
     },
   );
+
+  it.each(["reply-first", "yield-first"] as const)(
+    "preserves independent yield when steer item/completed notification arrives before release check (%s)",
+    async (order) => {
+      await using h = createTerminalReleaseHarness();
+      const outcome = h.steeringQueue
+        .queue("Second question", { debounceMs: 0 })
+        .catch(() => undefined);
+      await yieldImmediate();
+      await h.notifyRawCall("first-answer", "message");
+      await h.notifyRawCall("call-yield", "sessions_yield");
+      await h.finishResponse();
+      const reply = dynamicToolResult("first-answer", {
+        success: true,
+        terminate: true,
+        finalSourceReplyDelivered: true,
+      });
+      const results =
+        order === "reply-first"
+          ? ([reply, terminalYieldResult(true)] as const)
+          : ([terminalYieldResult(true), reply] as const);
+      for (const result of results) {
+        h.pendingOpenClawDynamicToolCompletionIds.add(result.call.callId);
+      }
+      h.controller.recordDynamicToolResult(results[0]);
+      h.pendingOpenClawDynamicToolCompletionIds.delete(results[0].call.callId);
+      h.controller.recordDynamicToolResult(results[1]);
+      h.pendingOpenClawDynamicToolCompletionIds.delete(results[1].call.callId);
+      await h.notify({
+        method: "item/completed",
+        params: {
+          ...scope,
+          item: {
+            type: "userMessage",
+            id: "input-b",
+            clientId: "openclaw:turn-1:steer:1",
+            content: [{ type: "text", text: "Second question" }],
+          },
+        },
+      });
+      await outcome;
+      await yieldImmediate();
+      await vi.waitFor(() => expect(h.state.completed).toBe(true), { timeout: 500 });
+      expect(h.request.mock.calls.some(([method]) => method === "turn/interrupt")).toBe(true);
+    },
+  );
 });

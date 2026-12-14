@@ -314,8 +314,7 @@ function sessionControllerWorkPhase(entry: SessionControllerEntry): string | und
   if (entry.mailbox?.preparing) {
     return "preparing";
   }
-  // Idle dedupe-expiry timers do not own runnable work.
-  if (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) {
+  if (entry.mailbox?.dispatchEnabled && entry.mailbox.dispatchTimer) {
     return "dispatch-timer";
   }
   if (entry.lifecycle?.operations.size) {

@@ -634,7 +634,12 @@ export type SessionControllerMailbox = {
   wake(): void;
   dispatch?: (claim: SessionControllerMailboxClaim) => Promise<void>;
   dispatchEnabled?: boolean;
-  timer?: ReturnType<typeof setTimeout>;
+  /** Pending debounce or preparation retry; runnable work, unlike receipt expiry. */
+  dispatchTimer?: ReturnType<typeof setTimeout>;
+  /** Expiry of `recentSources`; never counts as session work. */
+  dedupeTimer?: ReturnType<typeof setTimeout>;
+  /** Consecutive failed delivery preparations of one selected input. */
+  preparationFailures?: { input: SessionControllerInput; count: number };
   abortController: AbortController;
   readonly items: FollowupRun[];
   readonly draining: boolean;

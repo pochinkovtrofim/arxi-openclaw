@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -7,6 +10,7 @@ import {
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
+import { IsolatedCompletionError } from "./isolated-completion-output.js";
 import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 import * as fixtures from "./isolated-completion.test-support.js";
 import * as modelsConfigState from "./models-config-state.js";
@@ -105,6 +109,66 @@ it.each([false, true])(
 it("keeps plugin completion accounting with its existing owner", async () => {
   expect(await collectCliUsage("plugin-completion")).toEqual([]);
 });
+
+it("reuses one deterministic empty cwd across consecutive isolated CLI completions", async () => {
+  mocks.isCliRuntimeAliasForProvider.mockReturnValue(true);
+  mocks.runCliAgent.mockResolvedValue({
+    payloads: [{ text: "ok" }],
+    meta: { agentMeta: { usage: cliUsage } },
+  });
+
+  await runCompletion({ purpose: "plugin-completion" });
+  await runCompletion({ purpose: "plugin-completion" });
+
+  expect(mocks.runCliAgent).toHaveBeenCalledTimes(2);
+  const firstCall = mocks.runCliAgent.mock.calls[0]?.[0] as {
+    cwd?: string;
+    sessionFile?: string;
+  };
+  const secondCall = mocks.runCliAgent.mock.calls[1]?.[0] as {
+    cwd?: string;
+    sessionFile?: string;
+  };
+  expect(firstCall.cwd).toBeDefined();
+  expect(secondCall.cwd).toBe(firstCall.cwd);
+  expect(path.basename(firstCall.cwd!)).toBe("openclaw-isolated-completion-cwd");
+  expect(fs.readdirSync(firstCall.cwd!)).toEqual([]);
+  // Per-call sessionFile stays outside the shared stable cwd (which stays empty).
+  expect(path.dirname(firstCall.sessionFile!)).not.toBe(firstCall.cwd);
+  expect(path.dirname(secondCall.sessionFile!)).not.toBe(secondCall.cwd);
+});
+
+it.each(["regular-file", "dangling-symlink", "directory-symlink"] as const)(
+  "rejects %s at stable cwd with IsolatedCompletionError",
+  async (kind) => {
+    mocks.isCliRuntimeAliasForProvider.mockReturnValue(true);
+    mocks.runCliAgent.mockResolvedValue({
+      payloads: [{ text: "ok" }],
+      meta: { agentMeta: { usage: cliUsage } },
+    });
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-isolated-cwd-"));
+    mocks.resolvePreferredOpenClawTmpDir.mockReturnValue(tmpRoot);
+    const stableCwd = path.join(tmpRoot, "openclaw-isolated-completion-cwd");
+    const targetDir = path.join(tmpRoot, "symlink-target");
+    try {
+      if (kind === "regular-file") {
+        fs.writeFileSync(stableCwd, "not a directory");
+      } else if (kind === "dangling-symlink") {
+        fs.symlinkSync(path.join(tmpRoot, "does-not-exist-target"), stableCwd);
+      } else {
+        fs.mkdirSync(targetDir, { recursive: true });
+        fs.symlinkSync(targetDir, stableCwd);
+      }
+      await expect(runCompletion({ purpose: "plugin-completion" })).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof IsolatedCompletionError && error.code === "runtime-unavailable",
+      );
+      expect(mocks.runCliAgent).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  },
+);
 
 it.each([
   "rejected",

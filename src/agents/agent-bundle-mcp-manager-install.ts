@@ -241,7 +241,6 @@ export function createSessionMcpRuntimeManagerInstall(
     if (store.runtimesBySessionId.get(params.runtimeKey) === runtime) {
       store.connectionMetaByRuntimeKey.set(params.runtimeKey, {
         connectionHash,
-        resolutionContextKey: params.resolutionContextKey ?? "",
         resolvedAt: store.scheduler.now(),
       });
     }
@@ -281,13 +280,13 @@ export function createSessionMcpRuntimeManagerInstall(
     );
     const existing = store.runtimesBySessionId.get(params.runtimeKey);
     const meta = store.connectionMetaByRuntimeKey.get(params.runtimeKey);
-    const resolutionContextKey = params.traceId ?? "";
+    // The runtime key carries every identity the resolver binds a connection to, so this
+    // key's connections serve any of its turns; a turn's trace only labels audit records.
     // Full-set + within revalidation window: skip resolver I/O.
     // Revocation/rotation takes effect within MCP_CONNECTION_REVALIDATE_MS even for
     // continuously active requesters (markUsed does not extend this clock alone).
     const withinRevalidateWindow =
       meta !== undefined &&
-      meta.resolutionContextKey === resolutionContextKey &&
       store.scheduler.now() - meta.resolvedAt < resolveMcpConnectionRevalidateMs();
     if (withinRevalidateWindow && existing && matchesRuntime(existing, params, scopedFingerprint)) {
       markReused(params, existing);
@@ -301,7 +300,6 @@ export function createSessionMcpRuntimeManagerInstall(
     if (
       !params.background &&
       meta !== undefined &&
-      meta.resolutionContextKey === resolutionContextKey &&
       existing &&
       store.runtimesBySessionId.get(params.runtimeKey) === existing &&
       matchesRuntime(existing, params, scopedFingerprint)
@@ -381,7 +379,6 @@ export function createSessionMcpRuntimeManagerInstall(
       now - failingSince < MCP_RESOLVER_FAILURE_KEEP_MS &&
       existing &&
       meta !== undefined &&
-      meta.resolutionContextKey === resolutionContextKey &&
       store.runtimesBySessionId.get(params.runtimeKey) === existing &&
       matchesRuntime(existing, params, scopedFingerprint)
     ) {
@@ -420,7 +417,6 @@ export function createSessionMcpRuntimeManagerInstall(
         connectionOverrides,
         redactConnectionServerNames: new Set(params.resolverRequesterServerNames),
         requesterScope: params.requesterScope,
-        resolutionContextKey,
         toolOverrides: params.toolOverrides,
         toolDenylist: params.toolDenylist,
       }),

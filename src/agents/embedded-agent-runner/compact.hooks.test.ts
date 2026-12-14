@@ -1080,7 +1080,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     registerAgentSessionLoopTestLifecycle();
     // The harness resolves every compaction watchdog to 30 s.
     const windowMs = 30_000;
-    const ceilingMs = 10 * windowMs;
+    const ceilingMs = 3 * windowMs;
     const summaryCutoffMs = ceilingMs - windowMs;
     const deltaEveryMs = 20_000;
 
@@ -1182,14 +1182,14 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     afterEach(() => vi.useRealTimers());
 
     it("keeps a request alive while it streams for longer than the window", async () => {
-      const run = await compactWhileStreaming(10, "done");
-      await vi.advanceTimersByTimeAsync(11 * deltaEveryMs);
+      const run = await compactWhileStreaming(1, "done");
+      await vi.advanceTimersByTimeAsync(2 * deltaEveryMs);
 
       await expect(run.pending).resolves.toMatchObject(compacted);
     });
 
     it.each([
-      ["inactivity despite empty keepalives", 5, "keepalive", 0, 5 * deltaEveryMs + windowMs],
+      ["inactivity despite empty keepalives", 1, "keepalive", 0, deltaEveryMs + windowMs],
       [
         "operation ceiling despite continuous output",
         Infinity,

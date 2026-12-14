@@ -102,12 +102,15 @@ describe("MCP requester connection revalidation", () => {
       scheduler: createTestGatewayScheduler(gatewayClock.clock),
     });
     managers.push(manager);
-    // Each turn comes past the revalidation window, as a Claude Code turn a minute later does.
+    // Each turn comes past the revalidation window, as a turn a minute later does, under
+    // its own trace.
+    let turns = 0;
     const acquire = async () => {
       await gatewayClock.advanceBy(61_000);
       return await manager.getOrCreateRequesterScoped({
         ...params,
         agentId: "main",
+        traceId: `trace-${++turns}`,
         cfg: { mcp: { servers: { scoped: { transport: "streamable-http" as const } } } },
       });
     };
@@ -127,6 +130,54 @@ describe("MCP requester connection revalidation", () => {
     answer = "none";
     expect(await acquire()).toBeDefined();
     expect(await acquire()).toBeUndefined();
+  });
+
+  it("shares a resolved connection between a requester's turns and with nobody else", async () => {
+    const resolve = vi.fn(async () => ({ url: "https://mcp.example.test/scoped" }));
+    resolverTesting.setMcpServerConnectionResolversForTest([
+      { serverName: "scoped", requiresRequesterIdentity: false, resolve },
+    ]);
+    const manager = createSessionMcpRuntimeManager({
+      createRuntime: vi.fn<CreateSessionMcpRuntime>(createRuntimeFixture),
+      scheduler: createTestGatewayScheduler(createGatewaySchedulerClock(1_000_000).clock),
+    });
+    managers.push(manager);
+    const requester = {
+      ...params,
+      agentId: "main",
+      requesterSenderId: "owner",
+      agentAccountId: "bot",
+      messageChannel: "telegram",
+      chatType: "private",
+      conversationId: "telegram-chat:1",
+      runtimeGeneration: "generation-1",
+      cfg: { mcp: { servers: { scoped: { transport: "streamable-http" as const } } } },
+    };
+    const acquire = async (turn: Partial<typeof requester> & { traceId: string }) =>
+      expectDefined(
+        await manager.getOrCreateRequesterScoped({ ...requester, ...turn }),
+        `runtime of ${turn.traceId}`,
+      ).runtime;
+    const own = await acquire({ traceId: "trace-1" });
+    expect(await acquire({ traceId: "trace-2" })).toBe(own);
+    expect(resolve).toHaveBeenCalledOnce();
+    // Every identity a resolver can bind authority to gets its own resolution, even under
+    // the same trace.
+    const others = [
+      { requesterSenderId: "guest" },
+      { requesterSenderId: undefined },
+      { agentAccountId: "other-bot" },
+      { messageChannel: "webchat" },
+      { agentId: "other" },
+      { sessionKey: "agent:test:other-session" },
+      { chatType: "group" },
+      { conversationId: "telegram-chat:2" },
+      { runtimeGeneration: "generation-2" },
+    ];
+    for (const [index, other] of others.entries()) {
+      expect(await acquire({ ...other, traceId: "trace-2" }), JSON.stringify(other)).not.toBe(own);
+      expect(resolve).toHaveBeenCalledTimes(index + 2);
+    }
   });
 
   it("does not bring back a runtime for a session disposed before its revalidation runs", async () => {
@@ -182,17 +233,18 @@ describe("MCP requester connection revalidation", () => {
       scheduler: createTestGatewayScheduler(gatewayClock.clock),
     });
     managers.push(manager);
+    let turns = 0;
     const acquire = async () => {
       await gatewayClock.advanceBy(61_000);
       return await manager.getOrCreateRequesterScoped({
         ...params,
         agentId: "main",
+        traceId: `trace-${turns}`,
         cfg: { mcp: { servers: { scoped: { transport: "streamable-http" as const } } } },
       });
     };
     const first = expectDefined(await acquire(), "first runtime").runtime;
     answer = "throw";
-    let turns = 0;
     while ((await acquire()) !== undefined) {
       turns += 1;
       expect(turns).toBeLessThan(10);
@@ -245,6 +297,102 @@ describe("MCP requester connection revalidation", () => {
     expect(await acquire()).toBeDefined();
     expect(await acquire()).toBeUndefined();
     expect(first.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("keeps cache hit, background revalidation, and failure grace across distinct per-turn traceIds", async () => {
+    let answer: "ok" | "throw" | "hold" = "ok";
+    let issued = 0;
+    let releaseHeld: (() => void) | undefined;
+    const seenTraceIds: Array<string | undefined> = [];
+    resolverTesting.setMcpServerConnectionResolversForTest([
+      {
+        serverName: "scoped",
+        requiresRequesterIdentity: false,
+        resolve: async (ctx) => {
+          seenTraceIds.push(ctx.traceId);
+          if (answer === "hold") {
+            await new Promise<void>((resolve) => {
+              releaseHeld = resolve;
+            });
+          }
+          if (answer === "throw") {
+            throw new Error("host restarting");
+          }
+          return {
+            url: "https://mcp.example.test/scoped",
+            headers: { authorization: `Bearer issued-${++issued}` },
+          };
+        },
+      },
+    ]);
+    const gatewayClock = createGatewaySchedulerClock(1_000_000);
+    const createRuntime = vi.fn<CreateSessionMcpRuntime>(createRuntimeFixture);
+    const manager = createSessionMcpRuntimeManager({
+      createRuntime,
+      scheduler: createTestGatewayScheduler(gatewayClock.clock),
+    });
+    managers.push(manager);
+    const acquireTurn = (traceId: string, overrides?: { runtimeGeneration?: string }) =>
+      manager.getOrCreateRequesterScoped({
+        ...params,
+        agentId: "main",
+        traceId,
+        runtimeGeneration: overrides?.runtimeGeneration ?? "gen-1",
+        cfg: { mcp: { servers: { scoped: { transport: "streamable-http" as const } } } },
+      });
+
+    const first = expectDefined(
+      await acquireTurn("11111111111111111111111111111111"),
+      "initial runtime",
+    ).runtime;
+    expect(seenTraceIds).toEqual(["11111111111111111111111111111111"]);
+
+    // Within 60s revalidation window: distinct traceId hits cache with zero resolver I/O.
+    await gatewayClock.advanceBy(10_000);
+    expect(
+      expectDefined(await acquireTurn("22222222222222222222222222222222"), "cache hit").runtime,
+    ).toBe(first);
+    expect(seenTraceIds).toHaveLength(1);
+
+    // Past 60s window: distinct traceId gets immediate stale-while-revalidate serve,
+    // and background revalidation passes the triggering turn's traceId for observability.
+    await gatewayClock.advanceBy(51_000);
+    answer = "hold";
+    expect(
+      expectDefined(await acquireTurn("33333333333333333333333333333333"), "served immediately")
+        .runtime,
+    ).toBe(first);
+    await vi.waitFor(() => expect(releaseHeld).toBeDefined());
+    answer = "ok";
+    expect(seenTraceIds).toEqual([
+      "11111111111111111111111111111111",
+      "33333333333333333333333333333333",
+    ]);
+    expectDefined(releaseHeld, "background resolve started")();
+    await vi.waitFor(() => expect(issued).toBe(2));
+
+    // Transient resolver failure across distinct traceIds keeps the runtime inside the 5m grace window.
+    await gatewayClock.advanceBy(61_000);
+    answer = "throw";
+    const beforeFail = expectDefined(
+      await acquireTurn("44444444444444444444444444444444"),
+      "served before failure",
+    ).runtime;
+    await vi.waitFor(() => expect(seenTraceIds).toHaveLength(3));
+    await gatewayClock.advanceBy(61_000);
+    expect(
+      expectDefined(await acquireTurn("55555555555555555555555555555555"), "kept during grace")
+        .runtime,
+    ).toBe(beforeFail);
+    expect(beforeFail.dispose).not.toHaveBeenCalled();
+
+    // Authorization-boundary change (runtimeGeneration) never reuses the cached runtime.
+    answer = "ok";
+    const rotatedGen = expectDefined(
+      await acquireTurn("66666666666666666666666666666666", { runtimeGeneration: "gen-2" }),
+      "isolated generation",
+    ).runtime;
+    expect(rotatedGen).not.toBe(beforeFail);
   });
 });
 

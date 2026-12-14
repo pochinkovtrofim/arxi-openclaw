@@ -307,6 +307,12 @@ export type CliBackendExecuteContext = {
   liveSession?: CliBackendLiveSessionCapability;
   /** Called once the backend process has accepted this turn's request, for timing only. */
   onRequestSent?: () => void;
+  /**
+   * Tell the host the exact stdout line a yielded record was parsed from, so it
+   * can skip serializing and parsing that record again. Call with the exact
+   * object yielded unchanged; records without a noted line still work.
+   */
+  noteRecordLine?: (record: Record<string, unknown>, line: string) => void;
   /** Offers same-turn input for this run; the host drops it when the run closes. */
   registerMessageInjection?: (injection: CliBackendMessageInjection) => void;
   /** Offers graceful turn interruption; the host drops the registration when this run closes. */

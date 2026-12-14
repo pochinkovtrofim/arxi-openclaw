@@ -422,6 +422,56 @@ describe("searchVector sqlite-vec KNN", () => {
     expect(sqrt.mock.calls.length).toBeLessThanOrEqual(rowCount + queryDims);
   });
 
+  it("keeps the earliest rows among equal scores at every limit", async () => {
+    using db = createFallbackDb();
+    const random = seededRandom(11);
+    // Five directions over three batches leave every limit cutting through a tie.
+    const rows = Array.from({ length: 600 }, (_, index) => ({
+      id: `chunk-${index}`,
+      vector: [1, Math.floor(random() * 5)],
+    }));
+    for (const { id, vector } of rows) {
+      insertFallbackChunk(db, id, vector);
+    }
+    const ranked = rows
+      .map(({ id, vector }) => ({ id, score: referenceCosine([1, 0], vector) }))
+      .toSorted((a, b) => b.score - a.score);
+
+    for (const limit of [1, 2, 7, 40, 256, 300, 600, 700]) {
+      const results = await search(db, { limit });
+      expect(results.map(({ id, score }) => ({ id, score }))).toEqual(ranked.slice(0, limit));
+    }
+  });
+
+  it("reads the text of a batch's survivors only", async () => {
+    using db = createFallbackDb();
+    // Every row beats all rows before it, so each one is a contender when it is scored.
+    const rowCount = 600;
+    for (let index = 0; index < rowCount; index += 1) {
+      insertFallbackChunk(db, `chunk-${index}`, [1, rowCount - index]);
+    }
+    const payloadReads: unknown[] = [];
+    db.function("observe_payload", (id) => {
+      payloadReads.push(id);
+      return id;
+    });
+    db.exec(`
+        ALTER TABLE memory_index_chunks RENAME TO observed_chunks;
+        CREATE VIEW memory_index_chunks AS
+          SELECT chunk_rowid AS rowid, observe_payload(id) AS id, path, source, start_line,
+                 end_line, model, text, embedding
+          FROM observed_chunks;
+      `);
+
+    const results = await search(db, { limit: 3 });
+
+    expect(results.map(({ id }) => id)).toEqual(["chunk-599", "chunk-598", "chunk-597"]);
+    expect(payloadReads).toHaveLength(9);
+    expect(new Set(payloadReads)).toEqual(
+      new Set([253, 254, 255, 509, 510, 511, 597, 598, 599].map((index) => `chunk-${index}`)),
+    );
+  });
+
   it("picks up rows inserted during the inter-batch event-loop yield (rowid cursor)", async () => {
     // A synchronous scan cannot observe these scheduled inserts.
     using db = createFallbackDb();

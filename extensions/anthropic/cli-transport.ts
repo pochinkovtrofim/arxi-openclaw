@@ -34,7 +34,8 @@ export async function createClaudeCliTransport(params: {
   initialize: Record<string, unknown>;
   currentContext: () => ClaudeCliProcessContext | undefined;
   secretInput?: ClaudeCliSecretInput;
-  onMessage: (message: Record<string, unknown>) => Promise<void>;
+  /** `line` is the stdout line `message` was parsed from. */
+  onMessage: (message: Record<string, unknown>, line: string) => Promise<void>;
   onRequest: (request: Record<string, unknown>, signal: AbortSignal) => Promise<() => unknown>;
   onError: (error: unknown) => void;
 }): Promise<ClaudeCliTransport> {
@@ -291,7 +292,7 @@ export async function createClaudeCliTransport(params: {
         requests.get(message.request_id)?.abort();
       }
     } else if (message.type !== "keep_alive") {
-      await params.onMessage(message);
+      await params.onMessage(message, line);
     }
   };
   const read = async () => {

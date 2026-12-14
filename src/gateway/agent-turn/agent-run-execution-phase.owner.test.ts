@@ -25,6 +25,7 @@ import {
 import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
 import {
   getCurrentSessionControllerOwner,
+  getSessionControllerWorkHolders,
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -184,7 +185,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
       outcome === "completed cleanup failure" ||
       outcome === "publication and completed cleanup failure";
     // Native close-once and callback errors belong to registry-inspection-resources.test.ts.
-    // This owner must distinguish its completed receipt from unfinished cleanup.
     execution.runtimeRelease.mockImplementation(async () => {
       await disposal.wait();
       if (cleanupFails) {
@@ -236,12 +236,10 @@ describe("startAgentRunExecution Gateway ownership", () => {
       } else {
         await completion;
       }
-      expect(rpcSourceTesting.has(execution.params.runId)).toBe(cleanupFails);
-      if (cleanupFails) {
-        expect(sourceSettled).not.toHaveBeenCalled();
-      } else {
-        expect(sourceSettled).toHaveBeenCalledOnce();
-      }
+      // A failed disposal is reported, never retried, so it must not keep the session claimed.
+      expect(rpcSourceTesting.has(execution.params.runId)).toBe(false);
+      expect(sourceSettled).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(getSessionControllerWorkHolders()).toEqual([]));
       expect(execution.callerRelease).toHaveBeenCalledOnce();
     } finally {
       finishCommand.resolve();

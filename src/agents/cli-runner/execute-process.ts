@@ -22,7 +22,6 @@ import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { RunExit } from "../../process/supervisor/types.js";
-import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
   CliNativeReplyCallbacks,
@@ -42,6 +41,7 @@ import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
+import { createOutputTail } from "./execute-output-tail.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { attachCliReplyBackend } from "./execution-target.js";
@@ -343,11 +343,11 @@ async function executeCliProcessOnce(params: {
         },
       })
     : null;
-  let stdoutTail = "";
+  const stdoutTail = createOutputTail(CLI_RUNNER_OUTPUT_TAIL_BYTES);
   const stdoutCapture = createCapturedOutputBuffers();
   let stdoutBytes = 0;
   const stdoutHash = crypto.createHash("sha256");
-  let stderrTail = "";
+  const stderrTail = createOutputTail(CLI_RUNNER_OUTPUT_TAIL_BYTES);
   const stderrCapture = createCapturedOutputBuffers();
   let stderrBytes = 0;
   const stderrHash = crypto.createHash("sha256");
@@ -374,7 +374,8 @@ async function executeCliProcessOnce(params: {
     const output = streamingParser.getOutput();
     return Boolean(output && !output.errorText && !output.terminalFailure);
   };
-  const consumeStdout = (chunk: string) => {
+  // A backend that parsed its own stdout passes each record along with exactly its line.
+  const consumeStdout = (chunk: string, record?: Record<string, unknown>) => {
     const chunkBytes = Buffer.byteLength(chunk);
     params.diagnostics?.observeCliOutput(chunk, "stdout", chunkBytes);
     if (chunkBytes > 0) {
@@ -388,11 +389,15 @@ async function executeCliProcessOnce(params: {
     }
     stdoutBytes += chunkBytes;
     stdoutHash.update(chunk);
-    stdoutTail = truncateUtf8Suffix(`${stdoutTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
+    stdoutTail.append(chunk);
     if (chunk && stdoutCapture.truncatedBytes === 0) {
       appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
-    streamingParser?.push(chunk);
+    if (record) {
+      streamingParser?.pushRecord(record, chunk.slice(0, -1));
+    } else {
+      streamingParser?.push(chunk);
+    }
     if (streamingParser?.getErrorText()) {
       stopForParserRefusal?.();
     } else if (canFinishAfterTerminalResult()) {
@@ -403,7 +408,7 @@ async function executeCliProcessOnce(params: {
     params.diagnostics?.observeCliOutput(chunk, "stderr");
     stderrBytes += Buffer.byteLength(chunk);
     stderrHash.update(chunk);
-    stderrTail = truncateUtf8Suffix(`${stderrTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
+    stderrTail.append(chunk);
     if (chunk && stderrCapture.truncatedBytes === 0) {
       appendCapturedOutput(stderrCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
@@ -478,8 +483,8 @@ async function executeCliProcessOnce(params: {
         sessionId: params.resolvedSessionId,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
         onRequestSent: params.diagnostics?.observeRequestSent,
-        consumeStdout: (chunk) => {
-          consumeStdout(chunk);
+        consumeStdout: (chunk, record) => {
+          consumeStdout(chunk, record);
           const errorText = streamingParser?.getErrorText();
           if (errorText) {
             throw refuseStream(errorText, streamingParser?.getOutput());
@@ -659,8 +664,10 @@ async function executeCliProcessOnce(params: {
   // Preserve replacement characters when the byte limit clips a UTF-8 sequence.
   const readStdout = () =>
     (stdout ??= Buffer.concat(stdoutCapture.chunks, stdoutCapture.bytes).toString("utf8").trim());
-  const stdoutDiagnostic = stdoutTail.trim();
-  const stderrDiagnostic = stderrTail.trim();
+  let stdoutDiagnostic: string | undefined;
+  let stderrDiagnostic: string | undefined;
+  const readStdoutDiagnostic = () => (stdoutDiagnostic ??= stdoutTail.read().trim());
+  const readStderrDiagnostic = () => (stderrDiagnostic ??= stderrTail.read().trim());
   const processDiagnostics = {
     backendId: context.backendResolved.id,
     processReason: result.reason,
@@ -675,10 +682,11 @@ async function executeCliProcessOnce(params: {
   };
   for (const level of ["info", "debug"] as const) {
     if (level === "info" ? params.logOutputText : shouldLogVerbose()) {
-      for (const [stream, diagnostic] of [
-        ["stdout", stdoutDiagnostic],
-        ["stderr", stderrDiagnostic],
-      ]) {
+      for (const [stream, readDiagnostic] of [
+        ["stdout", readStdoutDiagnostic],
+        ["stderr", readStderrDiagnostic],
+      ] as const) {
+        const diagnostic = readDiagnostic();
         if (diagnostic) {
           cliBackendLog[level](`cli ${stream}:\n${diagnostic}`);
         }
@@ -733,7 +741,7 @@ async function executeCliProcessOnce(params: {
               backgroundTaskCount: 0,
               compactionActive: params.events.hasActiveCompaction(),
             },
-            hasOutputText: Boolean(stdoutDiagnostic || stderrDiagnostic),
+            hasOutputText: Boolean(readStdoutDiagnostic() || readStderrDiagnostic()),
             useResume: params.useResume,
             hasReplayUnsafeActivity: observedActivity,
           });
@@ -791,7 +799,7 @@ async function executeCliProcessOnce(params: {
     throw createCliExitFailoverError({
       context: failoverContext,
       classifyErrorCode: context.backendResolved.classifyErrorCode,
-      candidates: [stderr, readStdout(), stderrDiagnostic, stdoutDiagnostic],
+      candidates: [stderr, readStdout(), readStderrDiagnostic(), readStdoutDiagnostic()],
       retryEmptyFailure,
       resumeAtArg: retryEmptyFailure ? resumeAtArg : undefined,
       // The checkpoint guard names the exact uuid this run sent, so it stays

@@ -51,7 +51,6 @@ type SessionMcpRuntimeManagerStore = SessionMcpCatalogStore & {
     string,
     {
       connectionHash: string;
-      resolutionContextKey: string;
       resolvedAt: number;
       /** When a resolver began failing while this runtime was kept; cleared by a new install. */
       failingSince?: number;

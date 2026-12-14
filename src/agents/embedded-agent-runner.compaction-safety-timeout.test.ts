@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { compactionWatchdogs } from "../context-engine/compaction-watchdog.js";
 import type { CompactResult, ContextEngine } from "../context-engine/types.js";
+import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
 import {
   compactContextEngineWithSafetyTimeout as compactEngine,
   compactWithSafetyTimeout,
@@ -58,22 +60,38 @@ it.each([true, false, undefined])("keeps progress opt-in (capability=%s)", async
   }
 });
 
-it("bounds reporting plugins at the existing overall ceiling", async () => {
+it("bounds reporting plugins at three windows overall", async () => {
   const { pending, params } = startCompaction(["onProgress"]);
   const signal = params()?.abortSignal;
   const assertion = expect(pending).rejects.toThrow("Compaction timed out");
-  for (let elapsed = 0; elapsed < 280; elapsed += 20) {
+  for (let elapsed = 0; elapsed < 80; elapsed += 20) {
     await vi.advanceTimersByTimeAsync(20);
     params()?.onProgress?.();
   }
   expect(signal?.aborted).toBe(false);
-  await vi.advanceTimersByTimeAsync(20);
+  await vi.advanceTimersByTimeAsync(10);
   await assertion;
   expect(signal?.aborted).toBe(true);
   params()?.onProgress?.();
 });
 
-it("treats a caller-supplied deadlineAt as epoch ms", async () => {
+it("enforces a caller-supplied deadlineAt below the window", async () => {
+  let signal: AbortSignal | undefined;
+  const pending = compactWithSafetyTimeout(
+    (abortSignal) => {
+      signal = abortSignal;
+      return new Promise<never>(() => {});
+    },
+    30,
+    { monotonicDeadline: monotonicDeadlineAfter(20) },
+  );
+  const assertion = expect(pending).rejects.toThrow("Compaction timed out");
+  await vi.advanceTimersByTimeAsync(20);
+  expect(signal?.aborted).toBe(true);
+  await assertion;
+});
+
+it("keeps legacy epoch deadlineAt backward-compatible for external SDK callers", async () => {
   let signal: AbortSignal | undefined;
   const pending = compactWithSafetyTimeout(
     (abortSignal) => {
@@ -83,14 +101,48 @@ it("treats a caller-supplied deadlineAt as epoch ms", async () => {
     30,
     { deadlineAt: Date.now() + 20 },
   );
-  const settled = pending.catch((error: unknown) =>
-    error instanceof Error ? error.message : String(error),
-  );
-  // Subtracting a monotonic timestamp from this epoch value would leave the budget at
-  // decades, so the caller's 20ms ceiling would be enforced as the whole 30ms window.
+  const assertion = expect(pending).rejects.toThrow("Compaction timed out");
   await vi.advanceTimersByTimeAsync(20);
   expect(signal?.aborted).toBe(true);
-  expect(await settled).toBe("Compaction timed out");
+  await assertion;
+});
+
+it.each([
+  { jump: "forward", wallClockJumpMs: 3_600_000 },
+  { jump: "back", wallClockJumpMs: -3_600_000 },
+])("keeps a delegated summary's budget when the wall clock jumps $jump", async (testCase) => {
+  const { completion, pending, params } = startCompaction();
+  const hostSignal = params()?.abortSignal;
+  const watchdog = hostSignal && compactionWatchdogs.get(hostSignal);
+  if (!watchdog) {
+    throw new Error("host watchdog was not shared");
+  }
+  vi.setSystemTime(Date.now() + testCase.wallClockJumpMs);
+
+  let summarySignal: AbortSignal | undefined;
+  let refreshSummary = () => {};
+  const summary = compactWithSafetyTimeout(
+    (abortSignal, resetTimeout) => {
+      summarySignal = abortSignal;
+      refreshSummary = resetTimeout;
+      return new Promise<never>(() => {});
+    },
+    30,
+    { monotonicDeadline: watchdog.monotonicDeadline - 30 },
+  );
+  const assertion = expect(summary).rejects.toThrow("Compaction timed out");
+  // Two of the host's three windows belong to the summary, whatever the clock says.
+  for (let elapsed = 0; elapsed < 50; elapsed += 25) {
+    await vi.advanceTimersByTimeAsync(25);
+    watchdog.reset();
+    refreshSummary();
+  }
+  expect(summarySignal?.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(10);
+  await assertion;
+  expect(hostSignal?.aborted).toBe(false);
+  completion.resolve(result);
+  await expect(pending).resolves.toBe(result);
 });
 
 it("retains the default timeout when cancellation cleanup throws", async () => {

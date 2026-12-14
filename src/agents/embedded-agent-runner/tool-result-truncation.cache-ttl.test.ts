@@ -424,6 +424,13 @@ describe("cache-TTL tool-result projection", () => {
     expect(resolveCacheTtlPruningSettings({ mode: "off" })).toBeUndefined();
     expect(settings({ mode: "cache-ttl", ttl: "invalid" }).ttlMs).toBe(300_000);
     expect(settings({ mode: "cache-ttl", ttl: "1h" }).ttlMs).toBe(3_600_000);
+    const ttlMs = (cacheRetention: "none" | "short" | "long" | undefined, ttl?: string) =>
+      resolveCacheTtlPruningSettings({ mode: "cache-ttl", ttl }, cacheRetention)?.ttlMs;
+    expect(ttlMs("long")).toBe(3_600_000);
+    expect(ttlMs("long", "invalid")).toBe(3_600_000);
+    expect([ttlMs("short"), ttlMs("none"), ttlMs(undefined)]).toEqual([300_000, 300_000, 300_000]);
+    // A configured TTL is the operator's, whatever cache the run requests.
+    expect([ttlMs("long", "5m"), ttlMs("short", "1h")]).toEqual([300_000, 3_600_000]);
 
     const configured = settings({
       mode: "cache-ttl",
@@ -472,11 +479,7 @@ describe("cache-TTL tool-result projection", () => {
       assistant(),
     ]);
     // Put a 160K char user prompt before the tail so total >= 30% of 100K-token window (120K chars).
-    const padded = [
-      user("u".repeat(160_000)),
-      assistant(),
-      ...lowSavings.slice(2),
-    ];
+    const padded = [user("u".repeat(160_000)), assistant(), ...lowSavings.slice(2)];
     expect(project(padded, { contextWindowTokens: 100_000 })).toBe(padded);
 
     // Once hardClear fires, lossless stub preserves disclosed spill pointer + <unread_excerpt_stub> + details.spill.

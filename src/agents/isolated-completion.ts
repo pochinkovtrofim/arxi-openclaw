@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
@@ -74,6 +75,47 @@ import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth
 import type { PreparedAgentRuntimeAuthAttempt } from "./runtime-plan/types.js";
 import { prepareSimpleCompletionModel } from "./simple-completion-runtime.js";
 export type { IsolatedCompletionResult } from "./isolated-completion-output.js";
+
+const ISOLATED_COMPLETION_STABLE_CWD_DIRNAME = "openclaw-isolated-completion-cwd";
+
+async function ensureIsolatedCompletionStableCwd(rootDir: string): Promise<string> {
+  const stableCwd = path.join(rootDir, ISOLATED_COMPLETION_STABLE_CWD_DIRNAME);
+  const ensureRegularDirectory = async (): Promise<boolean> => {
+    try {
+      const stat = await fs.lstat(stableCwd);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new IsolatedCompletionError(
+          "runtime-unavailable",
+          "Isolated completion working directory is not a regular directory.",
+        );
+      }
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return false;
+      }
+      throw error;
+    }
+  };
+  if (await ensureRegularDirectory()) {
+    return stableCwd;
+  }
+  try {
+    await fs.mkdir(stableCwd, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EEXIST" && code !== "ENOENT") {
+      throw error;
+    }
+  }
+  if (!(await ensureRegularDirectory())) {
+    throw new IsolatedCompletionError(
+      "runtime-unavailable",
+      "Isolated completion working directory is not a regular directory.",
+    );
+  }
+  return stableCwd;
+}
 
 /** Run one fresh completion with the selected runtime's documented isolation boundary. */
 export async function runIsolatedCompletion(
@@ -285,8 +327,10 @@ async function runIsolatedCompletionOwned(
         );
       }
       if (cliOwner) {
+        const tmpRoot = resolvePreferredOpenClawTmpDir();
+        const stableCwd = await ensureIsolatedCompletionStableCwd(tmpRoot);
         return await withTempWorkspace(
-          { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-isolated-completion-" },
+          { rootDir: tmpRoot, prefix: "openclaw-isolated-completion-" },
           async ({ dir }) => {
             const { runCliAgent } = await import("./cli-runner.runtime.js");
             request.assertCurrent?.();
@@ -325,7 +369,7 @@ async function runIsolatedCompletionOwned(
                   sessionId,
                   sessionFile: path.join(dir, "session.json"),
                   workspaceDir: request.workspaceDir,
-                  cwd: dir,
+                  cwd: stableCwd,
                   agentDir: request.agentDir,
                   agentId: request.agentId,
                   config,

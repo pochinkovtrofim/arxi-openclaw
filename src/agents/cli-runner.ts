@@ -61,6 +61,7 @@ import { loadCliPromptImages } from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
 import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import { createCliPrepStages, type CliPrepStages } from "./cli-runner/prep-stages.js";
+import { buildCliTurnOriginFields } from "./cli-runner/prompt-hook-context.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
@@ -293,7 +294,9 @@ async function runPreparedCliAgentOwned(
     sessionId: params.sessionId,
     ...(context.memoryAudience ? { memoryAudience: context.memoryAudience } : {}),
     workspaceDir: params.workspaceDir,
+    modelId: context.modelId,
     trigger: params.trigger,
+    ...buildCliTurnOriginFields(params),
     ...(params.config ? { config: params.config } : {}),
     ...contextWindowFields(),
     ...buildAgentHookContextChannelFields(params),

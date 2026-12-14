@@ -384,7 +384,11 @@ async function emitHeldInterimResult(turn: ClaudeCliTurn) {
   }
 }
 
-async function acceptMessage(session: ClaudeCliSession, message: Record<string, unknown>) {
+async function acceptMessage(
+  session: ClaudeCliSession,
+  message: Record<string, unknown>,
+  line: string,
+) {
   if (message.type === "system" && message.subtype === "init") {
     const openClawServer = Array.isArray(message.mcp_servers)
       ? message.mcp_servers.find(
@@ -585,6 +589,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     message.type === "result" && !completesTurn
       ? { ...message, openclaw_interim_result: true }
       : message;
+  if (outputMessage === message) {
+    turn.context.noteRecordLine?.(message, line);
+  }
   if (!turn.events.write(outputMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
@@ -697,7 +704,7 @@ export async function* executeClaudeCli(
               PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
             },
           },
-          onMessage: (message) => acceptMessage(session, message),
+          onMessage: (message, line) => acceptMessage(session, message, line),
           onRequest: async (request, signal) => {
             // No interactive MCP elicitation handler is registered; preserve its declined outcome.
             if (request.subtype === "elicitation") {

@@ -69,7 +69,7 @@ export function clearSessionControllerMailbox(
   const cleared = capturedInputs ? inputs.length : mailbox.items.length + mailbox.droppedCount;
   const abort = mailbox.abortController;
   const nextAbort = capturedInputs ? undefined : new AbortController();
-  const timer = mailbox.timer;
+  const timer = mailbox.dispatchTimer;
   const droppedCount = mailbox.droppedCount;
   let removedSummaries = 0;
   const wasClearing = mailbox.clearing;
@@ -159,8 +159,8 @@ export function clearSessionControllerMailbox(
         mailbox.lastEnqueuedAt = 0;
       }
       clearTimeout(timer);
-      if (mailbox.timer === timer) {
-        mailbox.timer = undefined;
+      if (mailbox.dispatchTimer === timer) {
+        mailbox.dispatchTimer = undefined;
       }
       abort.abort();
     }

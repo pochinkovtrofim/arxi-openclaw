@@ -10,15 +10,29 @@ export function buildCliPromptBuildHookContext(
 ): PluginHookAgentContext {
   return {
     runId: params.runId,
-    // Reuses the host-owned run trace. A new trace here would break source proofs.
-    ...buildCliRunOrigin(params),
+    ...buildCliTurnOriginFields(params),
     agentId: prepared.agentId,
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
     workspaceDir: prepared.workspaceDir,
-    modelProviderId: params.provider,
     modelId: prepared.modelId,
     trigger: params.trigger,
+    ...buildAgentHookContextChannelFields(params),
+  };
+}
+
+/**
+ * Who a CLI turn answers, from where and on which provider. Every agent hook of the run
+ * takes these from here: a gate that checks them (the Owner's own chat, say) must see in
+ * before_agent_run what the prompt hooks saw.
+ */
+export function buildCliTurnOriginFields(
+  params: RunCliAgentParams,
+): Pick<PluginHookAgentContext, "trace" | "inputProvenance" | "modelProviderId" | "requester"> {
+  return {
+    // Reuses the host-owned run trace. A new trace here would break source proofs.
+    ...buildCliRunOrigin(params),
+    modelProviderId: params.provider,
     ...(params.trigger === "user" && params.senderId && params.chatId
       ? {
           requester: {
@@ -31,7 +45,6 @@ export function buildCliPromptBuildHookContext(
           },
         }
       : {}),
-    ...buildAgentHookContextChannelFields(params),
   };
 }
 

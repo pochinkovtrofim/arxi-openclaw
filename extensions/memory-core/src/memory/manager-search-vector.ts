@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { runSqliteReadSnapshotSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { VectorKnnRequest, VectorKnnResponse } from "./manager-search-knn.js";
 import { createEmbeddingScorer } from "./manager-search-scorer.js";
 import {
@@ -62,6 +63,37 @@ export async function searchVector(params: {
   return await params.runFallback();
 }
 
+type Contender = { rowid: bigint; score: number; result?: SearchRowResult };
+
+/** A lower score loses; among equal scores the later row does. */
+function ranksBelow(a: Contender, b: Contender): boolean {
+  return a.score < b.score || (a.score === b.score && a.rowid > b.rowid);
+}
+
+/** Sinks the entry at `index` until the lowest-ranked contender leads its subtree again. */
+function siftDown(heap: Contender[], index: number): void {
+  const entry = heap[index];
+  if (!entry) {
+    return;
+  }
+  let slot = index;
+  while (true) {
+    let childSlot = 2 * slot + 1;
+    let child = heap[childSlot];
+    const sibling = heap[childSlot + 1];
+    if (child && sibling && ranksBelow(sibling, child)) {
+      child = sibling;
+      childSlot += 1;
+    }
+    if (!child || !ranksBelow(child, entry)) {
+      break;
+    }
+    heap[slot] = child;
+    slot = childSlot;
+  }
+  heap[slot] = entry;
+}
+
 export async function searchChunksByEmbedding(
   params: MemoryVectorWorkerQuery & { db: DatabaseSync; signal?: AbortSignal },
 ): Promise<SearchRowResult[]> {
@@ -96,9 +128,11 @@ export async function searchChunksByEmbedding(
     `SELECT id, path, start_line, end_line, ${snippet.sql} AS text, source FROM memory_index_chunks WHERE rowid = ?`,
   );
   const scoreEmbedding = createEmbeddingScorer(params.queryVec);
-  const topResults: SearchRowResult[] = [];
+  // Unordered until it holds `limit` entries, then a heap led by the lowest-ranked one.
+  const contenders: Contender[] = [];
   let lastRowid: bigint | undefined;
-  while (true) {
+
+  const scanBatch = (): number => {
     const rows = (lastRowid === undefined ? firstStmt : stmt).iterate(
       ...providerModels,
       ...(params.candidateIds ?? []),
@@ -113,33 +147,38 @@ export async function searchChunksByEmbedding(
       batchSize += 1;
       lastRowid = row.rowid;
       const score = scoreEmbedding(row.embedding);
-      const lowest = topResults.at(-1);
-      if (
-        Number.isFinite(score) &&
-        (topResults.length < params.limit || (lowest && score > lowest.score))
-      ) {
-        // Hydrate contenders before yielding so an old score cannot acquire a
-        // replacement chunk's payload.
-        // SAFETY: these schema-defined columns belong to this rowid in the active read snapshot.
-        const payload = payloadStmt.get(...snippet.params, row.rowid) as MemorySearchRow;
-        const result = projectMemorySearchRow(payload, params.snippetMaxChars, score);
-        if (topResults.length < params.limit) {
-          topResults.push(result);
-          if (topResults.length === params.limit) {
-            topResults.sort((a, b) => b.score - a.score);
+      if (!Number.isFinite(score)) {
+        continue;
+      }
+      if (contenders.length < params.limit) {
+        contenders.push({ rowid: row.rowid, score });
+        if (contenders.length === params.limit) {
+          for (let index = Math.floor(params.limit / 2) - 1; index >= 0; index -= 1) {
+            siftDown(contenders, index);
           }
-        } else {
-          topResults[topResults.length - 1] = result;
-          topResults.sort((a, b) => b.score - a.score);
         }
+      } else if (contenders[0] && score > contenders[0].score) {
+        contenders[0] = { rowid: row.rowid, score };
+        siftDown(contenders, 0);
       }
     }
-    if (batchSize < FALLBACK_VECTOR_BATCH_SIZE) {
-      break;
+    for (const contender of contenders) {
+      if (!contender.result) {
+        // SAFETY: these schema-defined columns belong to this rowid in the active read snapshot.
+        const payload = payloadStmt.get(...snippet.params, contender.rowid) as MemorySearchRow;
+        contender.result = projectMemorySearchRow(payload, params.snippetMaxChars, contender.score);
+      }
     }
+    return batchSize;
+  };
+
+  // One snapshot covers a batch's scores and the payloads of those that survive it, so an
+  // old score cannot acquire a replacement chunk's payload. It ends before the yield.
+  while (runSqliteReadSnapshotSync(params.db, scanBatch) === FALLBACK_VECTOR_BATCH_SIZE) {
     await yieldToEventLoop();
     params.signal?.throwIfAborted();
   }
-  topResults.sort((a, b) => b.score - a.score);
-  return topResults;
+  return contenders
+    .toSorted((a, b) => (ranksBelow(a, b) ? 1 : -1))
+    .flatMap(({ result }) => (result ? [result] : []));
 }

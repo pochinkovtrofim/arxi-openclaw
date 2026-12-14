@@ -328,6 +328,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.durable-context.test.ts",
   "extensions/codex/src/app-server/run-attempt.dynamic-tools.test.ts",
   "extensions/codex/src/app-server/run-attempt.final-media.test.ts",
+  "extensions/codex/src/app-server/run-attempt-finalize.test.ts",
   "extensions/codex/src/app-server/run-attempt.generation-finalization.test.ts",
   "extensions/codex/src/app-server/run-attempt.hooks.test.ts",
   "extensions/codex/src/app-server/run-attempt.media-lifetime.test.ts",

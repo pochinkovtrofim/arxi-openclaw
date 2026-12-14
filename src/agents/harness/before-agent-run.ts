@@ -26,6 +26,32 @@ export function resolveAgentRunHeldReason(error: unknown): string | undefined {
   return error instanceof AgentRunBlockedError ? error.heldReason : undefined;
 }
 
+/**
+ * A hook's write must never reach what the run goes on to send, so hooks get their own
+ * copy of the history and images. Most gates decide from the scalar fields alone: each
+ * copy is made when a hook first reads it, not for every run.
+ */
+function isolateBeforeAgentRunEvent(
+  event: PluginHookBeforeAgentRunEvent,
+): PluginHookBeforeAgentRunEvent {
+  const isolated = { ...event };
+  for (const key of ["messages", "images"] as const) {
+    if (!Object.hasOwn(event, key)) {
+      continue;
+    }
+    let copy: { value: unknown } | undefined;
+    Object.defineProperty(isolated, key, {
+      enumerable: true,
+      configurable: true,
+      get: () => (copy ??= { value: structuredClone(event[key]) }).value,
+      set: (value: unknown) => {
+        copy = { value };
+      },
+    });
+  }
+  return isolated;
+}
+
 export async function runBeforeAgentRunGate(
   runner: HookRunner | null | undefined,
   event: PluginHookBeforeAgentRunEvent,
@@ -36,7 +62,7 @@ export async function runBeforeAgentRunGate(
   }
   let result: Awaited<ReturnType<HookRunner["runBeforeAgentRun"]>>;
   try {
-    result = await runner.runBeforeAgentRun(structuredClone(event), context);
+    result = await runner.runBeforeAgentRun(isolateBeforeAgentRunEvent(event), context);
   } catch {
     result = {
       pluginId: "before_agent_run",

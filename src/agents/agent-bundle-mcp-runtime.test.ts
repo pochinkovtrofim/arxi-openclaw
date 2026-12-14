@@ -1614,9 +1614,18 @@ describe("requester-scoped MCP connection resolution", () => {
       await manager.getOrCreate(params);
 
       expect(resolveCalls).toBe(1);
+      // Distinct per-turn traceIds share the authorization-scoped cache entry.
       await manager.getOrCreate({ ...params, traceId: "22222222222222222222222222222222" });
-      expect(resolveCalls).toBe(2);
+      expect(resolveCalls).toBe(1);
       expect(manager.listRuntimeKeys().filter((key) => key.startsWith("{"))).toHaveLength(1);
+      // Changing an authorization-boundary field still resolves a separate entry.
+      await manager.getOrCreate({
+        ...params,
+        runtimeGeneration: "generation-2",
+        traceId: "33333333333333333333333333333333",
+      });
+      expect(resolveCalls).toBe(2);
+      expect(manager.listRuntimeKeys().filter((key) => key.startsWith("{"))).toHaveLength(2);
     }),
   );
 

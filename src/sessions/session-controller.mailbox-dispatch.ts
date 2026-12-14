@@ -12,6 +12,7 @@ import {
   type FollowupRun,
 } from "../auto-reply/reply/queue/types.js";
 import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js";
+import { computeBackoff, type BackoffPolicy } from "../infra/backoff.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -34,12 +35,27 @@ import type {
   SessionControllerMailbox,
 } from "./session-controller.contracts.js";
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
-import { captureSessionControllerMailboxSummarySources as summaryCandidates } from "./session-controller.mailbox-cleanup.js";
+import {
+  captureSessionControllerMailboxSummarySources as summaryCandidates,
+  detachSessionControllerSummarySources,
+} from "./session-controller.mailbox-cleanup.js";
 import {
   settleSessionControllerSourceInjectionOrder,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
 import { sessionControllers, pruneSessionControllerEntry } from "./session-controller.state.js";
+
+// Grouping only merges queued inputs into one turn. An input that cannot be grouped is
+// prepared alone, which reads no capabilities, before its preparation is given up on.
+const GROUPED_PREPARATION_ATTEMPTS = 3;
+const PREPARATION_ATTEMPTS = 6;
+const PREPARATION_BACKOFF_FLOOR_MS = 250;
+const PREPARATION_BACKOFF: BackoffPolicy = {
+  initialMs: 500,
+  maxMs: 10_000,
+  factor: 2,
+  jitter: 0,
+};
 
 type MailboxSelection = {
   first: SessionControllerInput;
@@ -141,6 +157,25 @@ function selectSessionControllerMailbox(
   return { first, priority, sources, isSummary, prepareDelivery };
 }
 
+function clearDispatchTimer(mailbox: SessionControllerMailbox): void {
+  if (mailbox.dispatchTimer !== undefined) {
+    clearTimeout(mailbox.dispatchTimer);
+    mailbox.dispatchTimer = undefined;
+  }
+}
+
+function scheduleSessionControllerMailboxWake(
+  mailbox: SessionControllerMailbox,
+  delayMs: number,
+): void {
+  clearDispatchTimer(mailbox);
+  mailbox.dispatchTimer = setTimeout(() => {
+    mailbox.dispatchTimer = undefined;
+    mailbox.wake();
+  }, delayMs);
+  mailbox.dispatchTimer.unref?.();
+}
+
 /** The only successor selector; capability preparation finishes before it creates a claim. */
 export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox): void {
   if (mailbox.preparing) {
@@ -148,6 +183,7 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
   }
   const selection = selectSessionControllerMailbox(mailbox);
   if (!selection) {
+    clearDispatchTimer(mailbox);
     disposeSessionControllerMailbox(mailbox);
     return;
   }
@@ -157,24 +193,33 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
       ? 0
       : Math.max(0, mailbox.lastEnqueuedAt + mailbox.debounceMs - performance.now());
   if (delay > 0) {
-    clearTimeout(mailbox.timer);
-    mailbox.timer = setTimeout(() => {
-      mailbox.timer = undefined;
-      mailbox.wake();
-    }, delay);
-    mailbox.timer.unref?.();
+    scheduleSessionControllerMailboxWake(mailbox, delay);
     return;
   }
+  clearDispatchTimer(mailbox);
   if (first.source && sources.length === 0) {
     first.payload = "unbound";
     retireSessionControllerInput(first);
     return;
   }
   if (selection.prepareDelivery) {
-    void prepareSessionControllerMailboxSelection(mailbox, selection);
+    const failures = countPreparationFailures(mailbox, first);
+    void prepareSessionControllerMailboxSelection(
+      mailbox,
+      failures < GROUPED_PREPARATION_ATTEMPTS
+        ? selection
+        : { ...selection, sources: sources.slice(0, 1) },
+    );
   } else {
     claimSessionControllerMailboxSelection(mailbox, selection);
   }
+}
+
+function countPreparationFailures(
+  mailbox: SessionControllerMailbox,
+  input: SessionControllerInput,
+): number {
+  return mailbox.preparationFailures?.input === input ? mailbox.preparationFailures.count : 0;
 }
 
 async function prepareSessionControllerMailboxSelection(
@@ -207,8 +252,13 @@ async function prepareSessionControllerMailboxSelection(
     }
     currentSelection = current;
   };
+  const { first } = selection;
   let retry = true;
+  let deferred = false;
+  let failure: unknown;
   let preparedSelection: MailboxSelection | undefined;
+  let abandonFirst = false;
+  let retryDelayMs: number | undefined;
   try {
     const prepared = await withPluginRuntimeGatewayContextResolver(
       getGatewayContextResolver(selection.first),
@@ -225,6 +275,8 @@ async function prepareSessionControllerMailboxSelection(
     prepared.assertCurrent();
     preparedSelection = { ...currentSelection, sources: prepared.items };
   } catch (error) {
+    failure = error;
+    deferred = error instanceof FollowupRunDeferredError;
     updateFollowupRetryHeartbeatsWithCustody(
       error,
       selection.sources,
@@ -232,7 +284,7 @@ async function prepareSessionControllerMailboxSelection(
     );
     mailbox.lastEnqueuedAt = performance.now();
     retry = !(error instanceof AgentDatabaseExecutionAdmissionClosedError);
-    if (!(error instanceof FollowupRunDeferredError)) {
+    if (!deferred) {
       if (isGatewayRestartDrainError(error)) {
         mailbox.dispatchEnabled = false;
         retry = false;
@@ -242,21 +294,60 @@ async function prepareSessionControllerMailboxSelection(
         );
       }
     }
+    if (retry && mailbox.owner.mailbox === mailbox && !mailbox.claim) {
+      if (deferred) {
+        retryDelayMs = Math.max(1, mailbox.debounceMs);
+      } else {
+        const count = countPreparationFailures(mailbox, first) + 1;
+        if (count < PREPARATION_ATTEMPTS) {
+          mailbox.preparationFailures = { input: first, count };
+          const backoffMs = computeBackoff(PREPARATION_BACKOFF, count);
+          retryDelayMs = Math.max(PREPARATION_BACKOFF_FLOOR_MS, backoffMs, mailbox.debounceMs);
+        } else {
+          defaultRuntime.error?.(
+            `mailbox input abandoned for ${mailbox.key} after ${count} failed delivery preparations: ${String(failure)}`,
+          );
+          mailbox.preparationFailures = undefined;
+          abandonFirst = true;
+        }
+      }
+    }
   } finally {
+    if (abandonFirst && mailbox.owner.mailbox === mailbox && !mailbox.claim) {
+      clearDispatchTimer(mailbox);
+      // Keep mailbox.preparing and mailbox.clearing set while retiring `first` so
+      // retirement's synchronous wake() cannot re-enter mid-settlement.
+      const wasClearing = mailbox.clearing;
+      mailbox.clearing = true;
+      try {
+        if (
+          first.mailbox === mailbox &&
+          mailbox.entries.includes(first) &&
+          first.phase !== "consumed" &&
+          (!first.claim || first.claim.released)
+        ) {
+          detachSessionControllerSummarySources(mailbox, (source) => source === first.source);
+          for (const [key, record] of mailbox.recentSources) {
+            if (record.inputInstance === first.instance && !first.custody.adopted) {
+              mailbox.recentSources.delete(key);
+            }
+          }
+          // Abandonment returns a durable input to its ingress, which owns replay and dead-lettering.
+          first.custody.failure ??= failure;
+          retireSessionControllerInput(first);
+        }
+      } finally {
+        mailbox.clearing = wasClearing;
+      }
+    }
     mailbox.preparing = false;
   }
   if (preparedSelection) {
     claimSessionControllerMailboxSelection(mailbox, preparedSelection);
-  } else if (retry && mailbox.owner.mailbox === mailbox && !mailbox.claim) {
-    clearTimeout(mailbox.timer);
-    mailbox.timer = setTimeout(
-      () => {
-        mailbox.timer = undefined;
-        mailbox.wake();
-      },
-      Math.max(1, mailbox.debounceMs),
-    );
-    mailbox.timer.unref?.();
+  } else if (abandonFirst) {
+    mailbox.wake();
+  } else if (retryDelayMs !== undefined && mailbox.owner.mailbox === mailbox && !mailbox.claim) {
+    scheduleSessionControllerMailboxWake(mailbox, retryDelayMs);
   }
 }
 
@@ -279,6 +370,7 @@ function claimSessionControllerMailboxSelection(
   // follows the captured source, never that incidental async context.
   bindGatewayContextResolver(claim, getGatewayContextResolver(first));
   mailbox.claim = claim;
+  mailbox.preparationFailures = undefined;
   if (mailbox.priority === first) {
     mailbox.priority = undefined;
   }
@@ -311,20 +403,24 @@ function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): voi
   mailbox.dispatch = undefined;
   mailbox.dispatchEnabled = false;
   mailbox.lastRun = undefined;
-  clearTimeout(mailbox.timer);
+  mailbox.preparationFailures = undefined;
+  clearTimeout(mailbox.dispatchTimer);
+  mailbox.dispatchTimer = undefined;
+  clearTimeout(mailbox.dedupeTimer);
+  mailbox.dedupeTimer = undefined;
   if (mailbox.recentSources.size) {
     const expires = Math.min(...[...mailbox.recentSources.values()].map((value) => value.expires));
     // Receipt maintenance outlives the completed turn and must not retain its async context.
-    mailbox.timer = runInDetachedAsyncContext(() =>
+    mailbox.dedupeTimer = runInDetachedAsyncContext(() =>
       setTimeout(
         () => {
-          mailbox.timer = undefined;
+          mailbox.dedupeTimer = undefined;
           disposeSessionControllerMailbox(mailbox);
         },
         Math.max(1, expires - now),
       ),
     );
-    mailbox.timer.unref?.();
+    mailbox.dedupeTimer.unref?.();
     return;
   }
   if (mailbox.owner.mailbox === mailbox) {
