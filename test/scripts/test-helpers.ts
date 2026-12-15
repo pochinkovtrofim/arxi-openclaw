@@ -15,8 +15,6 @@ export function copyOxlintConfigFixture(root: string): void {
     path.join(root, "scripts/oxlint-boundary-guards.mjs"),
     "file",
   );
-  fs.mkdirSync(path.join(root, "tools"), { recursive: true });
-  fs.symlinkSync(path.resolve("tools/solid-lint"), path.join(root, "tools/solid-lint"), "junction");
 }
 
 export function linkPnpmBootstrapShellTools(binDir: string): void {
