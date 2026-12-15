@@ -8,7 +8,8 @@ import { buildOpenAIProvider } from "./openai-provider.js";
 import { resolveModelRoutes } from "./provider-policy-api.js";
 import { wrapOpenAIResponsesStream } from "./responses-stream.runtime.js";
 
-const ids = ["gpt-6.2-astra", "gpt-6.2-sol"] as const;
+const ids = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"] as const;
+const astra = (id: string) => id.endsWith("-astra");
 const registry = {
   find: () => undefined,
   getAll: () => [],
@@ -19,6 +20,8 @@ const registry = {
 afterEach(() => vi.restoreAllMocks());
 
 it.each([
+  { id: "gpt-6.3-astra", prompt: 272_000, total: 2.2104 },
+  { id: "gpt-6.3-astra", prompt: 272_001, total: 4.400816 },
   { id: "gpt-6.2-astra", prompt: 272_000, total: 2.2104 },
   { id: "gpt-6.2-astra", prompt: 272_001, total: 4.400816 },
   { id: "gpt-6.2-sol", prompt: 272_000, total: 0.5526 },
@@ -45,14 +48,18 @@ it.each([
 
 it.each(
   ids.flatMap((id) => [
-    { id, fastMode: false, tier: "default", total: id === "gpt-6.2-astra" ? 0.0084 : 0.0021 },
-    { id, fastMode: true, tier: "priority", total: id === "gpt-6.2-astra" ? 0.0168 : 0.0042 },
-    {
-      id,
-      fastMode: "ultrafast" as const,
-      tier: "ultrafast",
-      total: id === "gpt-6.2-astra" ? 0.0252 : 0.0063,
-    },
+    { id, fastMode: false, tier: "default", total: astra(id) ? 0.0084 : 0.0021 },
+    { id, fastMode: true, tier: "priority", total: astra(id) ? 0.0168 : 0.0042 },
+    ...(id === "gpt-6.3-astra"
+      ? []
+      : [
+          {
+            id,
+            fastMode: "ultrafast" as const,
+            tier: "ultrafast",
+            total: astra(id) ? 0.0252 : 0.0063,
+          },
+        ]),
   ]),
 )("sends and prices $id on $tier", async ({ id, fastMode, tier, total }) => {
   vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-17T12:00:00Z"));
@@ -157,10 +164,9 @@ it.each(
       contextWindow: 1_050_000,
       contextTokens: 272_000,
       maxTokens: 128_000,
-      cost:
-        id === "gpt-6.2-astra"
-          ? { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }
-          : { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+      cost: astra(id)
+        ? { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }
+        : { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
       compat: {
         cachesInstructions: false,
         supportsTemperature: false,
