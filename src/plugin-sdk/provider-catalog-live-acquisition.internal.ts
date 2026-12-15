@@ -3,6 +3,8 @@ import { normalizeOptionalString as readLiveModelCatalogString } from "../../pac
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
+import { withTrustedEnvProxyGuardedFetchMode } from "../infra/net/fetch-guard.js";
+import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { retainSafeHeadersForCrossOriginRedirect } from "../infra/net/redirect-headers.js";
 import {
   getProviderCatalogDiscoveryBudget,
@@ -289,7 +291,7 @@ async function fetchLiveProviderModelCatalogPage(
   },
 ): Promise<{ body: unknown; finalUrl: string; requestHeaders: Headers; rows: readonly unknown[] }> {
   const requestHeaders = buildHeaders(params, params.safeReplayHeaders);
-  const { response, finalUrl, release } = await params.fetchGuard({
+  const request = {
     url: params.url,
     init: {
       headers: requestHeaders,
@@ -300,7 +302,13 @@ async function fetchLiveProviderModelCatalogPage(
     ...(params.lookupFn ? { lookupFn: params.lookupFn } : {}),
     ...(params.requireHttps !== undefined ? { requireHttps: params.requireHttps } : {}),
     auditContext: params.auditContext ?? `${params.providerId}-model-discovery`,
-  });
+  };
+  // Like model transport: an env proxy owns destination DNS, which a resolver-less host lacks.
+  const { response, finalUrl, release } = await params.fetchGuard(
+    !params.lookupFn && shouldUseEnvHttpProxyForUrl(params.url)
+      ? withTrustedEnvProxyGuardedFetchMode(request)
+      : request,
+  );
   try {
     if (!response.ok) {
       await cancelUnreadResponseBody(response);

@@ -258,13 +258,16 @@ async function buildOpenAICodexLiveProviderConfig(params: {
       },
     });
   } catch (error) {
-    if (
-      error instanceof LiveModelCatalogHttpError &&
-      (error.status === 401 || error.status === 403)
-    ) {
+    if (error instanceof LiveModelCatalogHttpError && error.status === 401) {
       return {
         provider: { ...buildOpenAICodexStaticProviderConfig(), models: [] },
         outcome: { provider: PROVIDER_ID, status: "auth-rejected" },
+      };
+    }
+    if (error instanceof LiveModelCatalogHttpError && error.status === 403) {
+      return {
+        provider: buildOpenAICodexStaticProviderConfig(),
+        outcome: { provider: PROVIDER_ID, status: "auth-rejected", rejectionScope: "catalog" },
       };
     }
     // Codex/ChatGPT discovery is advisory. Static OpenAI rows stay available

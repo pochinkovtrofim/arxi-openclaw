@@ -321,7 +321,7 @@ describe("buildOpenAIProvider", () => {
     runCatalogWithFetchGuard,
   });
 
-  it("reports account access denial for the selected OAuth profile", async () => {
+  it("reports a refused model list for the selected OAuth profile and keeps static rows", async () => {
     const release = vi.fn(async () => undefined);
     const result = await runCatalogWithFetchGuard({
       auth: {
@@ -340,9 +340,14 @@ describe("buildOpenAIProvider", () => {
 
     expect(result.provider.api).toBe("openai-chatgpt-responses");
     expect(result.provider.auth).toBe("oauth");
-    expect(result.provider.models).toEqual([]);
+    expect(result.provider.models.length).toBeGreaterThan(0);
     expect(result.outcomes).toEqual([
-      { provider: "openai", profileId: "openai:chatgpt", status: "auth-rejected" },
+      {
+        provider: "openai",
+        profileId: "openai:chatgpt",
+        status: "auth-rejected",
+        rejectionScope: "catalog",
+      },
     ]);
     expect(release).toHaveBeenCalledOnce();
   });

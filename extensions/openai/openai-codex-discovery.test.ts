@@ -56,6 +56,32 @@ describe("OpenAI discovered subscription models", () => {
     ]);
     expect(provider.models.map((model) => model.id)).toContain("gpt-launch-day");
   });
+  it.each([
+    { status: 401, scope: undefined, keepsStaticRows: false },
+    { status: 403, scope: "catalog", keepsStaticRows: true },
+  ])(
+    "rejects the account on $status and keeps static rows only for a catalog refusal",
+    async ({ status, scope, keepsStaticRows }) => {
+      const { provider, outcomes } = await runCatalogWithFetchGuard({
+        fetchGuard: async ({ url }) => ({
+          response: new Response("refused", { status }),
+          finalUrl: url,
+          release: async () => undefined,
+        }),
+        auth: {
+          mode: "oauth",
+          apiKey: "oauth-token",
+          discoveryApiKey: "oauth-token",
+          source: "profile",
+          profileId: "openai:chatgpt",
+        },
+      });
+      expect(outcomes.map((outcome) => [outcome.status, outcome.rejectionScope])).toEqual([
+        ["auth-rejected", scope],
+      ]);
+      expect(provider.models.length > 0).toBe(keepsStaticRows);
+    },
+  );
   it("treats an empty subscription list as a failed listing", async () => {
     const { outcomes } = await runCatalogWithFetchGuard({
       fetchGuard: async ({ url }) => ({
