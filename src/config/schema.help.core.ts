@@ -168,6 +168,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Authentication policy for gateway HTTP/WebSocket access including mode, credentials, trusted-proxy behavior, and rate limiting. Keep auth enabled for every non-loopback deployment.",
   "gateway.auth.mode":
     'Gateway auth mode: "none", "token", "password", or "trusted-proxy" depending on your edge architecture. Token/password mode selects the configured secret (gateway.auth.token or gateway.auth.password); clients may send it in either connect auth field. Use token/password for direct exposure, and trusted-proxy only behind hardened identity-aware proxies.',
+  "gateway.auth.sessionGenerationKey":
+    "Optional non-secret key that stands in for the token or password when the Gateway decides whether shared-credential sessions and saved work (automations created from them) are still current. Set it when the secret is replaced on every start, so automations keep running; change it to end those sessions and refuse that saved work. When it is set, changing only the token or password no longer disconnects existing sessions.",
   "gateway.auth.allowTailscale":
     "Allows trusted Tailscale identity paths to satisfy gateway auth checks when configured. Use this only when your tailnet identity posture is strong and operator workflows depend on it.",
   "gateway.auth.identityScopes":

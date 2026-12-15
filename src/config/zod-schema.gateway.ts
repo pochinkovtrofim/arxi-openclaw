@@ -287,6 +287,11 @@ export const GatewayConfigSchema = z
         token: SecretInputSchema.optional().register(sensitive),
         /** Shared secret selected by password mode (plaintext or SecretRef; consider env instead). */
         password: SecretInputSchema.optional().register(sensitive),
+        /**
+         * Non-secret key that replaces the token/password in the shared session generation,
+         * so a credential change keeps sessions and saved work; changing the key revokes them.
+         */
+        sessionGenerationKey: z.string().trim().min(1).optional(),
         /** Allow Tailscale identity headers when serve mode is enabled. */
         allowTailscale: z.boolean().optional(),
         /** Operator scopes granted to verified trusted-proxy or Tailscale identities. */

@@ -23,6 +23,7 @@ export type ResolvedGatewayAuth = {
   modeSource?: ResolvedGatewayAuthModeSource;
   token?: string;
   password?: string;
+  sessionGenerationKey?: string;
   allowTailscale: boolean;
   trustedProxy?: GatewayTrustedProxyConfig;
 };
@@ -40,6 +41,7 @@ export function mergeGatewayAuthConfig(
     "mode",
     "token",
     "password",
+    "sessionGenerationKey",
     "allowTailscale",
     "rateLimit",
     "trustedProxy",
@@ -76,6 +78,9 @@ export function resolveGatewayAuthFromCredentials(params: {
     modeSource,
     token,
     password,
+    ...(authConfig.sessionGenerationKey
+      ? { sessionGenerationKey: authConfig.sessionGenerationKey }
+      : {}),
     allowTailscale:
       authConfig.allowTailscale ??
       (params.tailscaleMode === "serve" && mode !== "password" && mode !== "trusted-proxy"),

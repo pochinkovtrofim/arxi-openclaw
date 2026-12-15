@@ -55,6 +55,7 @@ export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.terminal.detachedSessionTimeoutSeconds": "Operator Terminal Detached Session Timeout",
   "gateway.auth": "Gateway Auth",
   "gateway.auth.mode": "Gateway Auth Mode",
+  "gateway.auth.sessionGenerationKey": "Gateway Session Generation Key",
   "gateway.auth.allowTailscale": "Gateway Auth Allow Tailscale Identity",
   "gateway.auth.identityScopes": "Gateway Identity Scope Grants",
   "gateway.auth.rateLimit": "Gateway Auth Rate Limit",
