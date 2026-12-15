@@ -303,6 +303,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.activation.test.ts",
   "extensions/codex/src/app-server/run-attempt.agent-end-context.test.ts",
   "extensions/codex/src/app-server/run-attempt.auth-context.test.ts",
+  "extensions/codex/src/app-server/run-attempt.before-agent-run.test.ts",
   "extensions/codex/src/app-server/run-attempt.bounded-continuity.test.ts",
   "extensions/codex/src/app-server/run-attempt.prompt-continuity.test.ts",
   "extensions/codex/src/app-server/run-attempt.prompt-projection.test.ts",

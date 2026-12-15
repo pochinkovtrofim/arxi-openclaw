@@ -1,5 +1,10 @@
-import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  AgentRunBlockedError,
+  runAgentHarnessBeforeAgentRunGate,
+  type EmbeddedRunAttemptParamsV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
+import { buildCodexTurnStartFailureResult } from "./attempt-results.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { codexPrewriteRejectionCause } from "./rpc-error.js";
@@ -83,6 +88,30 @@ export async function runCodexAppServerAttempt(
         const attemptPrompt = await preparation.measure("prompt", () =>
           prepareCodexAttemptPrompt(attemptContext),
         );
+        const block = await runAgentHarnessBeforeAgentRunGate(
+          attemptContext.hookRunner,
+          {
+            prompt: attemptPrompt.turnState.codexTurnPromptText,
+            images: runtime.runtimeParams.images ?? [],
+            systemPrompt: attemptPrompt.buildRenderedCodexInstructions(),
+            messages: attemptContext.historyState.messages,
+            channelId: attemptContext.hookContext.channelId,
+            accountId: params.agentAccountId,
+            senderId: params.senderId ?? undefined,
+            senderIsOwner: params.senderIsOwner,
+          },
+          attemptContext.hookContext,
+        );
+        if (block) {
+          return buildCodexTurnStartFailureResult({
+            params,
+            message: block.message,
+            promptError: new AgentRunBlockedError(block),
+            promptErrorSource: "hook:before_agent_run",
+            messagesSnapshot: attemptContext.historyState.messages,
+            systemPromptReport: attemptPrompt.systemPromptReport,
+          });
+        }
         const resources = prepareCodexAttemptResources(attemptPrompt);
         // This turn's claimed children make the yield; otherwise report native
         // children of earlier turns, whose completion still resumes the session.

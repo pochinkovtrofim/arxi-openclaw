@@ -333,10 +333,20 @@ describe("native Codex skill delivery", () => {
           prompt: `<available_skills>${otherSkills}<skill><name>weather</name><description>Current weather and forecasts.</description><location>/synthetic/weather/SKILL.md</location></skill></available_skills>`,
           skills: [],
         };
+        const threadRequests: unknown[] = [];
         const result = await runCodexAppServerAttempt(params, {
           ...attemptOptions,
           clientFactory: async (options) => {
             client = await createIsolatedCodexAppServerClient(options);
+            const request = client.request.bind(client) as (...args: unknown[]) => unknown;
+            Object.assign(client, {
+              request: (method: string, ...rest: unknown[]) => {
+                if (method === "thread/start" || method === "thread/resume") {
+                  threadRequests.push(rest[0]);
+                }
+                return request(method, ...rest);
+              },
+            });
             return client;
           },
         });
@@ -351,8 +361,10 @@ describe("native Codex skill delivery", () => {
         expect(developerText).not.toContain("Synthetic model-owned Default policy.");
         expect(developerText).not.toContain("# Collaboration Mode: Default");
         expect(developerText.includes("request_user_input")).toBe(defaultQuestions);
-        const tools = JSON.stringify(fixture.requests[0]?.tools);
-        expect(tools.includes('"name":"request_user_input"')).toBe(nativeTool);
+        const nativeQuestionsDisabled = JSON.stringify(threadRequests).includes(
+          '"tools.experimental_request_user_input.enabled":false',
+        );
+        expect(nativeQuestionsDisabled).toBe(!restricted && !nativeTool);
         expect(JSON.stringify(fixture.requests[0]).includes("ask_user")).toBe(askUser);
         expect(developerText).toContain(params.skillsSnapshot.prompt);
       } finally {

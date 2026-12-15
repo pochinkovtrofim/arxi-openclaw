@@ -103,6 +103,7 @@ export async function prepareCodexAttemptContext(
     // Source enrichment uses the same admitted trace as dynamic tool calls.
     ...(params.diagnosticTrace ? { trace: params.diagnosticTrace } : {}),
     runId: params.runId,
+    ...(params.jobId ? { jobId: params.jobId } : {}),
     config: params.config,
     agentId: sessionAgentId,
     sessionKey: contextSessionKey,

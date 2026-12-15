@@ -751,6 +751,10 @@ export {
 export { buildEmbeddedForegroundPromptContext } from "../agents/embedded-agent-runner/run/agent-end-context.js";
 export type { EmbeddedForegroundPromptContext } from "../agents/embedded-agent-runner/run/params.js";
 export {
+  AgentRunBlockedError,
+  runBeforeAgentRunGate as runAgentHarnessBeforeAgentRunGate,
+} from "../agents/harness/before-agent-run.js";
+export {
   awaitAgentHarnessAgentEndHook,
   getAgentHarnessHookRunner,
   runAgentHarnessBeforeAgentFinalizeHook,
