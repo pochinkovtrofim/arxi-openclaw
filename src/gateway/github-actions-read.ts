@@ -9,7 +9,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { BoardCapabilityAuthority } from "./board-host-tools.js";
 import { BoardGatewayUnavailableError } from "./board-view-ticket.js";
 import { requestCurrentGitHubOAuthRefresh } from "./github-oauth-lifecycle.js";
-import { gitHubPublicApi } from "./github-public-api.js";
+import { gitHubPublicApi, GitHubSupportUnavailableError } from "./github-public-api.js";
 import type { GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 
 const CACHE_TTL_MS = 30_000;
@@ -53,7 +53,8 @@ function actionsFailure(error: unknown): Error {
   if (
     error instanceof BoardValidationError ||
     error instanceof BoardGatewayUnavailableError ||
-    error instanceof GitHubIdentityError
+    error instanceof GitHubIdentityError ||
+    error instanceof GitHubSupportUnavailableError
   ) {
     return error;
   }
@@ -100,7 +101,8 @@ export async function prepareBoardGitHubIdentity(
     if (
       error instanceof GitHubIdentityError ||
       error instanceof BoardValidationError ||
-      error instanceof BoardGatewayUnavailableError
+      error instanceof BoardGatewayUnavailableError ||
+      error instanceof GitHubSupportUnavailableError
     ) {
       throw error;
     }

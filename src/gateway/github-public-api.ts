@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   createLazyFacadeObjectValue,
   loadBundledPluginPublicSurfaceModuleSyncCore,
+  MissingPublicSurfaceError,
 } from "../plugin-sdk/facade-loader.js";
 import {
   assertSecretOwnerAvailable,
@@ -253,11 +254,105 @@ type GitHubTransportApi = Omit<
 
 // The existing loader owns library caching and retirement. Host-specific
 // callbacks stay here, rather than consulting another loader’s state.
+export const GITHUB_SUPPORT_UNAVAILABLE_MESSAGE = "GitHub support is not part of this build.";
+
+class GitHubSupportError extends Error implements ControlUiGitHubError {
+  readonly upstreamStatus: number;
+  readonly retryable: boolean;
+  readonly retryAtMs: number | undefined;
+  readonly retryAfterMs: number | undefined = undefined;
+  constructor(
+    readonly statusCode: number,
+    message: string,
+    options: { retryAtMs?: number; upstreamStatus?: number; retryable?: boolean } = {},
+  ) {
+    super(message);
+    this.name = "ControlUiGitHubError";
+    this.upstreamStatus = options.upstreamStatus ?? statusCode;
+    this.retryable = options.retryable ?? false;
+    this.retryAtMs = options.retryAtMs;
+  }
+}
+
+/** Every GitHub read fails with this when the build ships without the GitHub library. */
+export class GitHubSupportUnavailableError extends GitHubSupportError {
+  constructor() {
+    super(501, GITHUB_SUPPORT_UNAVAILABLE_MESSAGE);
+    this.name = "GitHubSupportUnavailableError";
+  }
+}
+
+const unavailable = (): never => {
+  throw new GitHubSupportUnavailableError();
+};
+
+// The fork removed the GitHub plugin; core GitHub features answer with one explicit error.
+const absentGitHubPublicApi: GitHubPublicApi = {
+  resolveGitHubApiUrls: unavailable,
+  get GITHUB_API_ORIGIN(): string {
+    return unavailable();
+  },
+  get GITHUB_API_BASE_URL(): string {
+    return unavailable();
+  },
+  get GITHUB_GRAPHQL_URL(): string {
+    return unavailable();
+  },
+  get GITHUB_REQUEST_TIMEOUT_MS(): number {
+    return unavailable();
+  },
+  ControlUiGitHubError: GitHubSupportError,
+  GitHubGraphQLUnavailableError: class extends GitHubSupportError {
+    constructor(upstreamStatus: number) {
+      super(503, "GitHub GraphQL is unavailable.", { upstreamStatus });
+    }
+  },
+  formatControlUiGitHubPreviewError: (error) => ({
+    message: isTrustedSecretSurfaceUnavailableError(error)
+      ? CONTROL_UI_GITHUB_CREDENTIAL_UNAVAILABLE_MESSAGE
+      : error instanceof GitHubSupportError
+        ? error.message
+        : GITHUB_SUPPORT_UNAVAILABLE_MESSAGE,
+    retryable: false,
+  }),
+  resolveGitHubApiCredentialScope: unavailable,
+  githubApiCredentialCacheScope: unavailable,
+  isRecord: (_value: unknown): _value is Record<string, unknown> => unavailable(),
+  requiredString: unavailable,
+  readOptionalGitHubString: unavailable,
+  optionalNumber: unavailable,
+  fetchGitHubApi: async () => unavailable(),
+  discardResponse: async () => unavailable(),
+  readBoundedResponse: async () => unavailable(),
+  readGitHubGraphQLResponse: async () => unavailable(),
+  withOptionalGitHubAuth: async () => unavailable(),
+  readGitHubJsonResponse: async () => unavailable(),
+  fetchGitHubJsonPage: async () => unavailable(),
+  fetchGitHubJson: async () => unavailable(),
+  parseControlUiGitHubPreviewTarget: unavailable,
+  parseGitHubTarget: unavailable,
+  parseGitHubReadTarget: unavailable,
+  parseGitHubSearchParams: unavailable,
+  searchPublicGitHubItems: async () => unavailable(),
+  loadGitHubDetail: async () => unavailable(),
+  loadSessionGitHubPreview: async () => unavailable(),
+  loadSessionGitHubDetail: async () => unavailable(),
+  loadControlUiGitHubPreview: async () => unavailable(),
+};
+
 export const gitHubPublicApi = createLazyFacadeObjectValue<GitHubPublicApi>(() => {
-  const library = loadBundledPluginPublicSurfaceModuleSyncCore<GitHubTransportApi>({
-    dirName: "github",
-    artifactBasename: "api.js",
-  });
+  let library: GitHubTransportApi;
+  try {
+    library = loadBundledPluginPublicSurfaceModuleSyncCore<GitHubTransportApi>({
+      dirName: "github",
+      artifactBasename: "api.js",
+    });
+  } catch (error) {
+    if (error instanceof MissingPublicSurfaceError) {
+      return absentGitHubPublicApi;
+    }
+    throw error;
+  }
   const resolveScope = (env: NodeJS.ProcessEnv = process.env, host?: string) => {
     const config = getRuntimeConfigSnapshot();
     const configuredHost = resolveConfiguredGitHubHost(config);

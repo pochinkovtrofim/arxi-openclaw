@@ -33,7 +33,7 @@ import {
 } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { gitHubPublicApi } from "./github-public-api.js";
+import { GITHUB_SUPPORT_UNAVAILABLE_MESSAGE } from "./github-public-api.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import type { OperatorScope } from "./operator-scopes.js";
@@ -221,12 +221,6 @@ function role(
   return { sessions: { others }, agents, scopes };
 }
 
-const GITHUB_RATE_LIMITED_ERROR = {
-  code: "UNAVAILABLE",
-  message: expect.stringContaining("GitHub is rate limiting profile verification"),
-  retryAfterMs: expect.toSatisfy((ms: number) => ms > 60_000),
-};
-
 test.each(["config", "profile"] as const)(
   "renews the current person-timeline claim after committed %s changes",
   async (publication) => {
@@ -385,36 +379,6 @@ test.each(["config", "profile"] as const)(
     }
   },
 );
-
-/** Stubs only api.github.com user lookups; `quotaExhausted` switches to GitHub's real 403. */
-function stubGitHubUserLookups(users: Record<string, { id: number; login: string }>) {
-  // Load the source plugin before opening sockets and starting handshake deadlines.
-  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", undefined);
-  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
-  const githubApiOrigin = gitHubPublicApi.GITHUB_API_ORIGIN;
-  const realFetch = globalThis.fetch;
-  const github = { requests: [] as string[], quotaExhausted: false };
-  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.origin !== githubApiOrigin) {
-      return await realFetch(input, init);
-    }
-    github.requests.push(url.pathname);
-    if (github.quotaExhausted) {
-      return new Response("{}", {
-        status: 403,
-        headers: {
-          "x-ratelimit-remaining": "0",
-          "x-ratelimit-reset": String(Math.ceil(Date.now() / 1_000) + 3_600),
-        },
-      });
-    }
-    const user = users[url.pathname.replace(/^\/users\//, "")];
-    return user ? Response.json(user) : Response.json({}, { status: 404 });
-  });
-  onTestFinished(() => fetchSpy.mockRestore());
-  return github;
-}
 
 /** Connects as `<login>@github` through the managed Tailscale Serve listener. */
 function gitHubTailscalePeople(
@@ -850,96 +814,29 @@ test("keeps the verified Tailscale person on a native device-token reconnect und
   });
 });
 
-test("keeps a verified GitHub person signed in while anonymous GitHub quota is exhausted", async () => {
+// The fork ships no GitHub library: a `<login>@github` person connects but gets no profile authority.
+test("refuses a GitHub person's profile because GitHub support is not part of this build", async () => {
   await configureTailscale();
-  const github = stubGitHubUserLookups({ ada: { id: 583231, login: "ada" } });
+  const fetchSpy = vi.spyOn(globalThis, "fetch");
+  onTestFinished(() => fetchSpy.mockRestore());
 
   await withIdentityServer(async (connections) => {
-    const withPerson = gitHubTailscalePeople(connections);
-    const profileId = await withPerson("ada@github", verifiedProfile);
-
-    github.quotaExhausted = true;
-    await withPerson("ada@github", async (ws, connected) => {
-      expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
-      await expectProfile(ws, profileId);
-      expect((await rpcReq(ws, "sessions.list")).ok).toBe(true);
-    });
-    await withPerson("eve@github", async (ws, connected) => {
+    await gitHubTailscalePeople(connections)("ada@github", async (ws, connected) => {
       expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
       for (const method of ["users.self", "sessions.list"]) {
-        const response = await rpcReq(ws, method);
-        expect(response.error, method).toMatchObject(GITHUB_RATE_LIMITED_ERROR);
+        expect((await rpcReq(ws, method)).error, method).toMatchObject({
+          code: "UNAVAILABLE",
+          message: expect.stringContaining(GITHUB_SUPPORT_UNAVAILABLE_MESSAGE),
+          retryable: false,
+        });
       }
     });
   });
-  expect(github.requests).toEqual(["/users/ada", "/users/ada"]);
-});
-
-test("refuses a reassigned GitHub login's former profile and role while GitHub is rate limiting", async () => {
-  await configureTailscale(
-    {},
-    {
-      default: "guest",
-      definitions: { guest: role(["operator.read"], "none", []), staff: role(READ_WRITE, "write") },
-    },
-  );
-  const users: Record<string, { id: number; login: string }> = {
-    ada: { id: 583231, login: "ada" },
-    grace: { id: 1001, login: "grace" },
-  };
-  const github = stubGitHubUserLookups(users);
-  const staffProfileIds: string[] = [];
-
-  await withIdentityServer(async (connections) => {
-    const withPerson = gitHubTailscalePeople(connections, READ_WRITE);
-    const profileOf = async (login: string) => {
-      const profileId = await withPerson(login, verifiedProfile);
-      if (!profileId) {
-        throw new Error(`expected a verified profile for ${login}`);
-      }
-      return profileId;
-    };
-    try {
-      const ada = await profileOf("ada@github");
-      const grace = await profileOf("grace@github");
-      for (const profileId of [ada, grace]) {
-        setUserProfileRole(profileId, "staff");
-        staffProfileIds.push(profileId);
-      }
-
-      users["ada-lovelace"] = { id: 583231, login: "ada-lovelace" };
-      expect(await profileOf("ada-lovelace@github")).toBe(ada);
-      users.grace = { id: 2002, login: "grace" };
-      const graceSuccessor = await profileOf("grace@github");
-      expect(graceSuccessor).not.toBe(grace);
-
-      github.quotaExhausted = true;
-      await withPerson("ada-lovelace@github", async (ws, connected) => {
-        expect(responseAuth(connected)?.scopes).toEqual(READ_WRITE);
-        await expectProfile(ws, ada);
-      });
-      // The renamed-away login is refused at admission, before hello, sessions, or role methods.
-      await withPerson("ada@github", async (ws, connected) => {
-        expect(connected).toMatchObject({ ok: false, error: GITHUB_RATE_LIMITED_ERROR });
-        expect(await waitForWsClose(ws, 1_000)).toBe(true);
-      });
-      // The reassigned login reaches only its new account's guest profile, never the former one.
-      await withPerson("grace@github", async (ws, connected) => {
-        expect(responseAuth(connected)?.scopes).toEqual(["operator.read"]);
-        await expectProfile(ws, graceSuccessor);
-        await expectWriteDenied(ws, "agent:main:x");
-      });
-    } finally {
-      staffProfileIds.forEach((profileId) => invalidateOperatorRolePolicy(profileId));
-    }
-  });
-  expect(github.requests).toEqual([
-    "/users/ada",
-    "/users/grace",
-    "/users/ada-lovelace",
-    "/users/grace",
-    "/users/ada-lovelace",
-  ]);
+  expect(
+    fetchSpy.mock.calls.filter(([input]) =>
+      String(input instanceof Request ? input.url : input).includes("github"),
+    ),
+  ).toEqual([]);
 });
 
 test("caps a broader reconnect before device scope-upgrade comparison", async () => {

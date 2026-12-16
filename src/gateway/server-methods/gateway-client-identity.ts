@@ -14,7 +14,7 @@ import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
 import type { SessionOperatorScope } from "../../shared/session-method-scopes-base.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { INTERNAL_MESSAGE_CHANNEL, isOperatorUiClient } from "../../utils/message-channel.js";
-import { gitHubPublicApi } from "../github-public-api.js";
+import { gitHubPublicApi, GitHubSupportUnavailableError } from "../github-public-api.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayClient, GatewayRequestOptions } from "./shared-types.js";
@@ -25,6 +25,17 @@ export function isGatewayClientProfilePending(client: GatewayClient | null): boo
 
 /** A GitHub quota failure names its cause and carries GitHub's reset deadline. */
 export function authenticatedProfileUnavailableError(cause?: unknown): ErrorShape {
+  if (cause instanceof GitHubSupportUnavailableError) {
+    // Retrying cannot help: this build verifies no GitHub sign-ins.
+    return errorShape(
+      ErrorCodes.UNAVAILABLE,
+      `GitHub sign-in cannot be verified. ${cause.message}`,
+      {
+        retryable: false,
+        details: { code: ConnectErrorDetailCodes.AUTHENTICATED_PROFILE_UNAVAILABLE },
+      },
+    );
+  }
   // Only a real GitHub transport error may load the GitHub surface; it can be absent.
   const rateLimited =
     cause instanceof Error &&

@@ -31,6 +31,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
+import { GITHUB_SUPPORT_UNAVAILABLE_MESSAGE } from "../github-public-api.js";
 import * as projectGitHubSearch from "../project-github-search.js";
 import {
   createSessionRowProjection,
@@ -67,19 +68,6 @@ function mockGitHubFetch() {
   return fetchImpl;
 }
 
-function mockRepositoryVisibility(visibility: Record<string, string>) {
-  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const value = visibility[new URL(url).pathname.replace(/^\/repos\//u, "")];
-    return new Response(JSON.stringify(value ? { visibility: value } : { message: "Not Found" }), {
-      status: value ? 200 : 404,
-      headers: { "content-type": "application/json" },
-    });
-  });
-  vi.stubGlobal("fetch", fetchImpl);
-  return fetchImpl;
-}
-
 function nativeSearchConfig(host: string) {
   return {
     gateway: {
@@ -106,18 +94,6 @@ function searchRemote(
     () => cfg,
     lifetime,
   );
-}
-
-function expectFetchAuthority(
-  fetchImpl: ReturnType<typeof mockGitHubFetch>,
-  url: RegExp,
-  token: string | null,
-) {
-  expect(fetchImpl).toHaveBeenCalled();
-  for (const [target, init] of fetchImpl.mock.calls) {
-    expect(target).toMatch(url);
-    expect(new Headers(init?.headers).get("Authorization")).toBe(token);
-  }
 }
 
 function seedProjectSession(id: string, spawnedCwd: string, entry: Partial<SessionEntry> = {}) {
@@ -161,37 +137,30 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test("projects.searchRemote sends only the selected host's service credential", async () => {
-  vi.stubEnv("GH_TOKEN", "public-host-token");
-  const fetchImpl = mockGitHubFetch();
-  const github = { host: "ghe.example.test", apiBaseUrl: "https://ghe.example.test/api/v3" };
-  const boundConfig = {
-    gateway: {
-      github,
-      controlUi: { github: { host: "ghe.example.test", token: "enterprise-service-token" } },
+// The fork ships no GitHub library, so every search configuration gets the same explicit answer.
+test.each([
+  {
+    name: "a configured service credential",
+    cfg: {
+      gateway: {
+        github: { host: "ghe.example.test", apiBaseUrl: "https://ghe.example.test/api/v3" },
+        controlUi: { github: { host: "ghe.example.test", token: "enterprise-service-token" } },
+      },
     },
-  };
-  setRuntimeConfigSnapshot(boundConfig);
-
-  expect(
-    await searchRemote(boundConfig, "enterprise-bound-request", projectsHandlers),
-  ).toMatchObject({ ok: true, payload: { credential: "configured" } });
-  expectFetchAuthority(
-    fetchImpl,
-    /^https:\/\/ghe\.example\.test\/api\/v3\//u,
-    "Bearer enterprise-service-token",
-  );
-
-  fetchImpl.mockClear();
-  const mismatchedConfig = {
-    gateway: { github, controlUi: { github: { token: "public-service-token" } } },
-  };
-  setRuntimeConfigSnapshot(mismatchedConfig);
-  expect(
-    await searchRemote(mismatchedConfig, "enterprise-mismatched-request", projectsHandlers),
-  ).toMatchObject({
+  },
+  { name: "native search", cfg: nativeSearchConfig("a.ghe.example.test") },
+  { name: "anonymous public search", cfg: {} },
+])("projects.searchRemote with $name says GitHub support is not part of this build", async ({ cfg }) => {
+  vi.stubEnv("GH_TOKEN", "public-host-token");
+  using _ = vi
+    .spyOn(githubReadIdentity, "readCachedNativeGitHubToken")
+    .mockResolvedValue("synthetic-native-token");
+  const fetchImpl = mockGitHubFetch();
+  setRuntimeConfigSnapshot(cfg);
+  expect(await searchRemote(cfg, "openclaw")).toEqual({
     ok: false,
-    error: { message: expect.stringContaining("host binding") },
+    payload: undefined,
+    error: { code: "UNAVAILABLE", message: GITHUB_SUPPORT_UNAVAILABLE_MESSAGE, retryable: false },
   });
   expect(fetchImpl).not.toHaveBeenCalled();
 });
@@ -214,46 +183,6 @@ test("registered projects.searchRemote refuses aborted callers before credential
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-test("registered project search keeps an ambient Enterprise token at its declared host", async () => {
-  vi.stubEnv("GH_ENTERPRISE_TOKEN", "synthetic-host-a-ambient-token");
-  vi.stubEnv("GITHUB_ENTERPRISE_TOKEN", "");
-  vi.stubEnv("GH_HOST", "a.ghe.example.test");
-  const fetchImpl = mockGitHubFetch();
-  const allowed = nativeSearchConfig("a.ghe.example.test");
-  setRuntimeConfigSnapshot(allowed);
-  expect(await searchRemote(allowed, "ambient-allowed")).toMatchObject({ ok: true });
-  expectFetchAuthority(
-    fetchImpl,
-    /^https:\/\/a\.ghe\.example\.test\//,
-    "Bearer synthetic-host-a-ambient-token",
-  );
-  fetchImpl.mockClear();
-  const forbidden = nativeSearchConfig("b.ghe.example.test");
-  setRuntimeConfigSnapshot(forbidden);
-  expect(await searchRemote(forbidden, "ambient-forbidden")).toMatchObject({ ok: false });
-  expect(fetchImpl).not.toHaveBeenCalled();
-});
-
-test("registered anonymous native search does not borrow the service credential", async () => {
-  using _ = vi
-    .spyOn(githubReadIdentity, "readCachedNativeGitHubToken")
-    .mockResolvedValue(undefined);
-  const cfg = {
-    gateway: {
-      github: { host: "tenant.ghe.com", apiBaseUrl: "https://api.tenant.ghe.com" },
-      controlUi: { github: { host: "tenant.ghe.com", token: "synthetic-service-token" } },
-      projects: { nativeGitHubSearch: true },
-    },
-  };
-  const fetchImpl = mockGitHubFetch();
-  setRuntimeConfigSnapshot(cfg);
-  expect(await searchRemote(cfg, "anonymous-tenant")).toMatchObject({ ok: true });
-  expect(fetchImpl).toHaveBeenCalled();
-  for (const [, init] of fetchImpl.mock.calls) {
-    expect(new Headers(init?.headers).get("Authorization")).toBeNull();
-  }
-});
-
 test.each(["registered", "cloned"] as const)(
   "checkout options keep %s project placement with its owner",
   async (source) => {
@@ -268,33 +197,37 @@ test.each(["registered", "cloned"] as const)(
               originUrl: "https://github.com/openclaw/openclaw.git",
             })
           : await registerProjectRegistry({ path: outside });
-      // Session-scoped callers may open public GitHub repositories only.
-      mockRepositoryVisibility({ "openclaw/openclaw": "public" });
+      // Session-scoped callers may open public GitHub repositories only, and with no GitHub
+      // support in this build no repository proves public.
+      const fetchImpl = mockGitHubFetch();
       using gitReads = vi
         .spyOn(worktreeGit, "runGit")
         .mockRejectedValue(new Error("Git is stalled"));
       const cfg: OpenClawConfig = {
         agents: { entries: { main: { workspace, sandbox: { mode: "off" } } } },
       };
-      for (const scopes of [
-        ["operator.admin"],
-        ["operator.sessions.read", "operator.sessions.write"],
-      ]) {
-        expect(
-          await invoke(
-            "projects.checkoutOptions",
-            { projectId: project.id, agentId: "main" },
-            cfg,
-            scopes,
-          ),
-        ).toEqual({
-          ok: true,
-          payload: { current: source !== "cloned", worktree: true },
-          error: undefined,
-        });
-        expect(gitReads).not.toHaveBeenCalled();
-        gitReads.mockClear();
-      }
+      expect(
+        await invoke(
+          "projects.checkoutOptions",
+          { projectId: project.id, agentId: "main" },
+          cfg,
+          ["operator.admin"],
+        ),
+      ).toEqual({
+        ok: true,
+        payload: { current: source !== "cloned", worktree: true },
+        error: undefined,
+      });
+      expect(
+        await invoke(
+          "projects.checkoutOptions",
+          { projectId: project.id, agentId: "main" },
+          cfg,
+          ["operator.sessions.read", "operator.sessions.write"],
+        ),
+      ).toMatchObject({ ok: true, payload: { current: false, worktree: false } });
+      expect(gitReads).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
       const params = { projectId: project.id, agentId: "main" };
       expect(
         await invoke("projects.checkoutOptions", params, cfg, ["operator.read"]),
@@ -458,7 +391,7 @@ test("projects.list exposes safe repository identity at read scope and checkout 
       "https://github.com/openclaw/openclaworg.git",
     );
     await registerProjectRegistry({ path: privateRepo, name: "Org private" });
-    mockRepositoryVisibility({ "openclaw/openclaw": "public", "openclaw/openclaworg": "private" });
+    const fetchImpl = mockGitHubFetch();
     const cfg = projectConfig("/workspace/alpha");
 
     const readResult = await listProjects(cfg, { scopes: ["operator.sessions.read"] });
@@ -466,15 +399,11 @@ test("projects.list exposes safe repository identity at read scope and checkout 
       throw new Error("projects.list did not respond");
     }
     const readProjects = (readResult.payload as { projects: Record<string, unknown>[] }).projects;
+    // Read scope lists only repositories proven public, and this build cannot ask GitHub.
     expect(readProjects).toEqual([
       { id: "workspace:main", displayName: "alpha", source: "workspace", agentId: "main" },
-      {
-        id: "registered",
-        displayName: "Registered",
-        source: "registered",
-        repositoryIdentity: "openclaw/openclaw",
-      },
     ]);
+    expect(fetchImpl).not.toHaveBeenCalled();
     expect(readResult.payload).not.toHaveProperty("observedProjects");
     expect(readResult.payload).not.toHaveProperty("githubHost");
     expect(listRegistryRecords).not.toHaveBeenCalled();
@@ -545,7 +474,7 @@ test("project responses redact credentials and URL suffixes from registered orig
 
     // A credential-bearing origin has no verifiable public identity, so read-scope
     // discovery hides it instead of looking it up.
-    const fetchImpl = mockRepositoryVisibility({ "acme/private": "public" });
+    const fetchImpl = mockGitHubFetch();
     const read = await listProjects({}, { scopes: ["operator.sessions.read"] });
     expect(read).toMatchObject({ ok: true, payload: { projects: [{ id: "workspace:main" }] } });
     expect(fetchImpl).not.toHaveBeenCalled();
