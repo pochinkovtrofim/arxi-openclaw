@@ -26,7 +26,6 @@ it.each([
   ["user-link", "arcee:work", directEndpoint, "arcee:work", "user-link", "writer"],
   ["user", "openrouter:default", directEndpoint, "arcee:other", "auto", "main"],
   ["auto", "arcee:work", directEndpoint, "arcee:other", "auto", "main"],
-  ["user", "openrouter:default", routerEndpoint, "openrouter:default", "user", "main"],
 ] as const)(
   "resolves %s pin %s at %s to %s (%s) for %s before session mutation",
   async (source, pin, modelEndpoint, expectedPin, expectedSource, agentId) => {

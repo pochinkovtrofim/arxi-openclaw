@@ -1,8 +1,5 @@
-import path from "node:path";
 import { afterEach, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import * as pluginMetadata from "../plugins/plugin-metadata-snapshot.js";
-import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -126,41 +123,4 @@ export async function createRetiredModelFixture(
     models: { providers: { openai: { baseUrl: "https://api.openai.com/v1", models: [] } } },
   };
   return { state, cfg };
-}
-
-export async function createNativeXaiRetirementFixture() {
-  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
-  const { state, cfg } = await createRetiredModelFixture();
-  vi.stubEnv("XAI_API_KEY", undefined);
-  await state.writeAuthProfiles({
-    version: 1,
-    profiles: {
-      "xai:fixture": { provider: "xai", type: "api_key", key: "synthetic-xai-key" },
-    },
-  });
-  cfg.agents!.defaults = {
-    workspace: state.workspaceDir,
-    model: { primary: "Grok", fallbacks: ["xai/grok-4.3"] },
-    models: { "xai/auto": { alias: "Grok", params: { temperature: 0.25 } } },
-    modelPolicy: { allow: ["xai/auto", "xai/grok-4.3"] },
-  };
-  cfg.auth = { order: { xai: ["xai:fixture"] } };
-  cfg.models!.providers = {
-    xai: {
-      baseUrl: "https://api.x.ai/v1",
-      api: "openai-responses",
-      auth: "api-key",
-      models: [],
-    },
-  };
-  cfg.plugins = { allow: ["xai"], entries: { xai: { enabled: true } } };
-  const { repairStaleAgentModelRefs } =
-    await import("./doctor/shared/stale-agent-model-ref-repair.js");
-  const repair = (config: OpenClawConfig) => {
-    vi.spyOn(pluginMetadata, "resolvePluginMetadataSnapshot").mockReturnValueOnce(
-      createPluginMetadataSnapshotFixture({ plugins: [{ id: "xai", providers: ["xai"] }] }),
-    );
-    return repairStaleAgentModelRefs(config, { env: state.env });
-  };
-  return { cfg, state, repair };
 }

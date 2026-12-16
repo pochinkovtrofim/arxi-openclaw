@@ -83,7 +83,6 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server-methods/sessions-github-read.target.test.ts",
   "src/gateway/server-methods/sessions-lifecycle-dormant.test.ts",
   "src/gateway/server-reload-hot.cron-lazy.test.ts",
-  "src/gateway/server.beam-owned-view.test.ts",
   "src/gateway/server.config-patch.test.ts",
   "src/gateway/server.cron-schedule-validation.test.ts",
   "src/gateway/server.cron.test.ts",

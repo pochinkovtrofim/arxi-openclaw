@@ -438,14 +438,14 @@ describe("session companion embedded invocation", () => {
       Buffer.alloc(2_000_001),
     ]).toString("base64");
     const model = resolveBundledStaticCatalogModel({
-      provider: "mistral",
-      modelId: "mistral-medium-3-5",
-      cfg: { plugins: { entries: { mistral: { enabled: true } } } },
+      provider: "anthropic",
+      modelId: "claude-haiku-5-5",
+      cfg: { plugins: { entries: { anthropic: { enabled: true } } } },
       includeRuntimeDiscovery: true,
     });
     expect(model?.input).toContain("image");
     if (!model) {
-      throw new Error("Expected the real bundled Mistral catalog row");
+      throw new Error("Expected the real bundled Anthropic catalog row");
     }
     resolveModelAsync.mockRejectedValue(new Error("Unexpected additional discovery"));
     runEmbeddedAgent.mockImplementationOnce(async (params) => {

@@ -1423,7 +1423,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/plugin-state/plugin-state-publication.reconciliation.test.ts",
   "src/plugin-state/plugin-state-native-binding-facts.test.ts",
   "src/plugin-state/plugin-state-guard.test.ts",
-  "test/visitor-access-revocation.test.ts",
   "src/agents/tools/cron-tool.output-contract.test.ts",
   "src/plugins/services.control-ui-ingress.test.ts",
   "src/plugins/services.cron.test.ts",

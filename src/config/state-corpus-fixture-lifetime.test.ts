@@ -113,7 +113,7 @@ it("joins an aborted Doctor phase and database cleanup before removing inputs or
           },
         });
       });
-    const body = fixture.runCase("2026.9.2", "generic-github-token.json", controller.signal);
+    const body = fixture.runCase("2026.9.2", "empty-providers.json", controller.signal);
     const bodyResult = body.catch((error: unknown) => error);
     let teardown: Promise<void> | undefined;
     let restored = false;
@@ -262,7 +262,7 @@ it("retains fixture inputs and env when database or worker-scope cleanup cannot 
   let home: string | undefined;
   try {
     await expect(
-      fixture.runCase("2026.9.2", "generic-github-token.json", new AbortController().signal),
+      fixture.runCase("2026.9.2", "empty-providers.json", new AbortController().signal),
     ).rejects.toMatchObject({
       errors: [bodyFailure, databaseFailure, stateFailure, scopeFailure],
     });
@@ -274,7 +274,7 @@ it("retains fixture inputs and env when database or worker-scope cleanup cannot 
     expect(fixture.cleanup()).toBe(cleanup);
     await expect(fixture.cleanup()).rejects.toBe(failure);
     await expect(
-      fixture.runCase("2026.9.2", "generic-github-token.json", new AbortController().signal),
+      fixture.runCase("2026.9.2", "empty-providers.json", new AbortController().signal),
     ).rejects.toBe(failure);
     expect(doctor.runDoctorConfigPreflight).toHaveBeenCalledTimes(1);
     expect(workers.createSqliteReadOnlyWorkerScope).toHaveBeenCalledTimes(1);

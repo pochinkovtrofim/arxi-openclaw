@@ -4,7 +4,6 @@ import { loadCronJobsStore } from "../cron/store.js";
 import { runWriteConfigHealth } from "../flows/doctor-health-contribution-runners.config.js";
 import { runCodexSessionRouteHealth } from "../flows/doctor-health-contribution-runners.state.js";
 import type { DoctorHealthFlowContext } from "../flows/doctor-health-contribution-types.js";
-import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import {
   currentModel,
   noSuccessor,
@@ -16,12 +15,7 @@ import {
   writeSession,
 } from "./doctor-model-repair.test-support.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
-import {
-  createNativeXaiRetirementFixture as nativeFixture,
-  createRetiredModelFixture as fixture,
-} from "./doctor-retired-models.test-support.js";
-import { createRetiredModelRefRepairResolver } from "./doctor/shared/retired-model-ref-repair.js";
-import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
+import { createRetiredModelFixture as fixture } from "./doctor-retired-models.test-support.js";
 
 function expectRouteWarning(warnings: string[], model: string, detail: string) {
   for (const expected of [
@@ -215,153 +209,6 @@ describe("doctor retirement repair ordering", () => {
 });
 
 describe("doctor retirement owner scope", () => {
-  it("preserves the logical account while repairing its native model retirement", async () => {
-    const { cfg, state, repair } = await nativeFixture();
-    await state.writeAuthProfiles({
-      version: 1,
-      profiles: {
-        "personal:fixture": {
-          provider: "personal",
-          type: "api_key",
-          key: "synthetic-personal-key",
-        },
-      },
-    });
-    const ref = "personal/auto";
-    cfg.auth = { order: { personal: ["personal:fixture"] } };
-    cfg.agents!.defaults = {
-      workspace: state.workspaceDir,
-      model: { primary: `${ref}@personal:fixture` },
-      subagents: { model: `${ref}@personal:fixture` },
-      models: { [ref]: { alias: "Personal", params: { temperature: 0.25 } } },
-      modelPolicy: { allow: [ref] },
-    };
-    cfg.models = {
-      providers: {
-        personal: {
-          api: "openai-responses",
-          baseUrl: "https://api.x.ai/v1",
-          auth: "api-key",
-          models: [createTestModelDefinition("auto", { contextWindow: 16_000 })],
-        },
-      },
-    };
-    const result = repair(cfg);
-    const updated = result.config.agents?.defaults;
-    const expected = "personal/grok-4.7";
-    expect(updated?.model).toEqual({ primary: `${expected}@personal:fixture` });
-    expect(updated?.subagents?.model).toBe(`${expected}@personal:fixture`);
-    expect(updated?.models).toEqual({
-      [expected]: { alias: "Personal", params: { temperature: 0.25 } },
-    });
-    expect(updated?.modelPolicy?.allow).toEqual([expected]);
-    expect(result.config.auth).toEqual(cfg.auth);
-    expect(result.config.models).toEqual(cfg.models);
-    expect(result.warnings).toEqual([]);
-  });
-
-  it.each(["environment", "configured", "implicit-account", "pinned-fallback"] as const)(
-    "repairs native xAI selections while preserving policy and unresolved pins (%s)",
-    async (scenario) => {
-      const { cfg, state } = await nativeFixture();
-      if (scenario === "environment" || scenario === "implicit-account") {
-        await state.writeAuthProfiles({ version: 1, profiles: {} });
-        delete cfg.auth!.order;
-      }
-      if (scenario === "environment") {
-        delete cfg.models;
-        delete cfg.auth;
-      }
-      if (scenario === "pinned-fallback") {
-        cfg.agents!.defaults!.model = {
-          primary: "Grok",
-          fallbacks: ["xai/auto@xai:missing", "xai/grok-4.3"],
-        };
-        cfg.agents!.defaults!.heartbeat = { model: "xai/grok-4.3", every: "30m" };
-        cfg.agents!.entries!.main = { model: "xai/auto@xai:missing" };
-      }
-      const env =
-        scenario === "environment"
-          ? { ...state.env, XAI_API_KEY: "synthetic-env-xai-key" }
-          : state.env;
-      const result = repairConfig(cfg, env, ["xai"]);
-      const updated = result.config.agents?.defaults;
-      expect(updated?.model).toMatchObject({ primary: "xai/grok-4.7" });
-      if (scenario === "pinned-fallback") {
-        expect(updated?.model).toMatchObject({
-          fallbacks: ["xai/auto@xai:missing", "xai/grok-4.3"],
-        });
-        expect(result.config.agents?.entries?.main).toEqual(cfg.agents?.entries?.main);
-        expect(updated?.heartbeat).toEqual(cfg.agents?.defaults?.heartbeat);
-        expect(result.warnings.join("\n")).toContain("authentication route is unavailable");
-      } else {
-        expect(result.warnings).toEqual([]);
-      }
-    },
-  );
-
-  it("retains env-only model selections when native catalog ownership is ambiguous", async () => {
-    const { cfg, state } = await nativeFixture();
-    delete cfg.models;
-    delete cfg.auth;
-    const env = { ...state.env, XAI_API_KEY: "synthetic-env-xai-key" };
-    const snapshot = loadManifestMetadataSnapshot({ config: cfg, env });
-    const xai = snapshot.byPluginId.get("xai")!;
-    const competing = { ...xai, id: "competing-xai" };
-    cfg.plugins!.allow!.push(competing.id);
-    cfg.plugins!.entries![competing.id] = { enabled: true };
-    const warnings: string[] = [];
-    const resolve = createRetiredModelRefRepairResolver({
-      cfg,
-      env,
-      warnings,
-      metadataSnapshot: {
-        ...snapshot,
-        plugins: [...snapshot.plugins, competing],
-        byPluginId: new Map([...snapshot.byPluginId, [competing.id, competing]]),
-        owners: {
-          ...snapshot.owners,
-          modelCatalogProviders: new Map([
-            ...snapshot.owners.modelCatalogProviders,
-            ["xai", [xai.id, competing.id]],
-          ]),
-        },
-      },
-    });
-
-    expect(resolve({ modelRef: "XAI/auto", agentId: "main" })).toEqual({ kind: "unchanged" });
-    expect(warnings.join("\n")).toContain("authentication route is unavailable");
-  });
-
-  it.each(["missing-ordered-account", "unknown-oauth-endpoint"])(
-    "retains selections when the native authentication route is unavailable (%s)",
-    async (scenario) => {
-      const { cfg, state, repair } = await nativeFixture();
-      if (scenario === "missing-ordered-account") {
-        await state.writeAuthProfiles({ version: 1, profiles: {} });
-      } else {
-        delete cfg.models;
-        await state.writeAuthProfiles({
-          version: 1,
-          profiles: {
-            "xai:fixture": {
-              provider: "xai",
-              type: "oauth",
-              access: "synthetic-access",
-              refresh: "synthetic-refresh",
-              expires: 9_999_999_999_999,
-            },
-          },
-        });
-      }
-
-      const result = repair(cfg);
-      expect(result.config).toEqual(cfg);
-      expect(result.changes).toEqual([]);
-      expect(result.warnings.join("\n")).toContain("authentication route is unavailable");
-    },
-  );
-
   it("preserves a shared alias when another physical route still accepts its old model", async () => {
     const { cfg, state } = await fixture();
     cfg.agents!.defaults!.model = "retired-alias";

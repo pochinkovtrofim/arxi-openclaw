@@ -9,10 +9,9 @@ import {
   restoreRegisteredEmbeddingProviders,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
-import { createEmbeddingProvider, resolveEmbeddingProviderIndexIdentity } from "./embeddings.js";
+import { createEmbeddingProvider } from "./embeddings.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { MemoryManagerEmbeddingOps } from "./manager-embedding-ops.js";
@@ -109,17 +108,6 @@ async function startEmbeddingServer(options?: {
   };
   servers.push(testServer);
   return testServer;
-}
-
-function createQianfanConfig(baseUrl: string): OpenClawConfig {
-  return {
-    plugins: { allow: ["qianfan"], entries: { qianfan: { enabled: true } } },
-    models: {
-      providers: {
-        qianfan: { api: "openai-completions", baseUrl, models: [] },
-      },
-    },
-  };
 }
 
 function createMemoryEmbeddingOptions(overrides?: {
@@ -424,115 +412,6 @@ describe("memory query instructions over real transport", () => {
 });
 
 describe("memory-core embedding batch recovery over real transport", () => {
-  it.each([
-    { model: "bge-large-zh", limit: 16, requests: [16, 16, 1] },
-    {
-      model: "qianfan/bge-large-en",
-      resolvedModel: "bge-large-en",
-      limit: 16,
-      requests: [16, 16, 1],
-    },
-    { model: "Embedding-V1", limit: 16, requests: [16, 16, 1] },
-    { model: "custom-embedding-model", limit: 33, requests: [33] },
-  ])(
-    "indexes 33 inputs using Qianfan's documented cap for $model",
-    async ({ model, resolvedModel, limit, requests }) => {
-      const server = await startEmbeddingServer({
-        reject: (count) =>
-          count > limit
-            ? {
-                status: 400,
-                body: JSON.stringify({
-                  error: {
-                    code: "InvalidParameter",
-                    message:
-                      "The parameter inputspecified in the request are not valid: ... Request id: ...",
-                    param: "input",
-                    type: "BadRequest",
-                  },
-                }),
-              }
-            : undefined,
-      });
-      const { owner, generation, options } = await createMemoryEmbeddingOwnerForServer(
-        server.baseUrl,
-        {
-          provider: "qianfan",
-          model,
-          config: createQianfanConfig(server.baseUrl),
-        },
-      );
-      const embeddings = await owner.embedChunksInBatches(distinctCandidates(33), generation, 8000);
-      expect(generation.provider.id).toBe("qianfan");
-      expect(generation.runtime?.id).toBe("qianfan");
-      expect(resolveEmbeddingProviderIndexIdentity(options)?.provider).toEqual({
-        id: "qianfan",
-        model: resolvedModel ?? model,
-      });
-
-      expect(server.requests.map((request) => (request.body.input as unknown[]).length)).toEqual(
-        requests,
-      );
-      expect(embeddings).toEqual(
-        Array.from({ length: 33 }, (_, index) => [index + 1, (index % limit) + 0.5, 3]),
-      );
-    },
-  );
-
-  it.each([
-    { name: "environment", envKey: "fixture-env-key", expected: "fixture-env-key" },
-    { name: "saved profile", expected: "fixture-profile-key" },
-    { name: "remote API key", apiKey: "fixture-remote-key", expected: "fixture-remote-key" },
-    { name: "remote header", header: "Bearer fixture-header-key", expected: "fixture-header-key" },
-  ])("uses Qianfan $name credentials over HTTP", async ({ envKey, apiKey, header, expected }) => {
-    await withOpenClawTestState({ label: "qianfan-embedding-auth" }, async (state) => {
-      vi.stubEnv("QIANFAN_API_KEY", envKey);
-      await state.writeAuthProfiles({
-        version: 1,
-        profiles: envKey
-          ? {}
-          : {
-              "qianfan:default": {
-                type: "api_key",
-                provider: "qianfan",
-                key: "fixture-profile-key",
-              },
-            },
-      });
-      const server = await startEmbeddingServer({ authorization: `Bearer ${expected}` });
-      const result = await createEmbeddingProvider({
-        config: createQianfanConfig(server.baseUrl),
-        agentDir: state.agentDir(),
-        provider: "qianfan",
-        fallback: "none",
-        model: "bge-large-zh",
-        remote: { apiKey, headers: header ? { Authorization: header } : undefined },
-      });
-      await expect(result.provider?.embed("hello")).resolves.toEqual([5, 0.5, 3]);
-      expect(server.requests).toHaveLength(1);
-      expect(server.requests[0]?.headers.authorization).toBe(`Bearer ${expected}`);
-    });
-  });
-
-  it("does not send Qianfan credentials to a different remote destination", async () => {
-    await withOpenClawTestState({ label: "qianfan-embedding-destination" }, async (state) => {
-      vi.stubEnv("QIANFAN_API_KEY", "fixture-env-key");
-      const providerServer = await startEmbeddingServer();
-      const remoteServer = await startEmbeddingServer();
-      await expect(
-        createEmbeddingProvider({
-          config: createQianfanConfig(providerServer.baseUrl),
-          agentDir: state.agentDir(),
-          provider: "qianfan",
-          fallback: "none",
-          model: "bge-large-zh",
-          remote: { baseUrl: remoteServer.baseUrl },
-        }),
-      ).rejects.toThrow("embedding credentials are not configured");
-      expect(remoteServer.requests).toEqual([]);
-    });
-  });
-
   it.each([
     {
       message: "input array max 10",

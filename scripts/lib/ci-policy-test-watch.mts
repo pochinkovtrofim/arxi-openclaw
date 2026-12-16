@@ -1601,10 +1601,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   {
-    testFile: "src/gateway/server.models-native-retirement.test.ts",
-    watchGlobs: ["extensions/xai/openclaw.plugin.json"],
-  },
-  {
     testFile: "src/gateway/gateway-concurrent-streams.test.ts",
     watchGlobs: [
       "src/gateway/openai-http.ts",
@@ -1867,14 +1863,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/config/sessions/session-cold-storage-worker.ts",
       "src/config/sessions/session-accessor.sqlite-archive.worker.ts",
       "src/config/sessions/session-transcript-reconcile.worker.ts",
-    ],
-  },
-  {
-    testFile: "src/gateway/setup-inference.first-signin.integration.test.ts",
-    watchGlobs: [
-      "extensions/github-copilot/index.ts",
-      "extensions/github-copilot/login.ts",
-      "extensions/github-copilot/starter-model.ts",
     ],
   },
   ...[

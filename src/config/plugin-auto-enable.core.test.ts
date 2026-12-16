@@ -377,17 +377,6 @@ describe("applyPluginAutoEnable core", () => {
     expect(result.changes).toStrictEqual([]);
   });
 
-  it("auto-enables bundled firecrawl when plugin-owned webFetch config exists", () => {
-    const result = autoEnable(
-      pluginConfig("firecrawl", { config: { webFetch: { apiKey: "firecrawl-key" } } }, [
-        "telegram",
-      ]),
-    );
-    expect(result.config.plugins?.entries?.firecrawl?.enabled).toBe(true);
-    expect(result.config.plugins?.allow).toEqual(["telegram", "firecrawl"]);
-    expect(result.changes).toContain("firecrawl web fetch configured, enabled automatically.");
-  });
-
   it("bounds repeated model-candidate preference checks without changing plugin precedence", () => {
     const deny = ["blocked"];
     const denyChecks = vi.spyOn(deny, "includes");

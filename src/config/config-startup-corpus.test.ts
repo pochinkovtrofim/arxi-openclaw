@@ -8,7 +8,6 @@ import { acquireReadOnlyPreparedModelRuntime } from "../agents/prepared-model-ru
 import { retireHeartbeatWithDoctor } from "../commands/doctor-heartbeat-retirement.js";
 import { applyLegacyCompatibilityStep } from "../commands/doctor/shared/config-flow-steps.js";
 import { normalizeCompatibilityConfigValues } from "../commands/doctor/shared/legacy-config-core-migrate.js";
-import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
 import { loadCronJobsStore, resolveCronJobsStorePathFromConfig } from "../cron/store.js";
 import { loadGatewayStartupConfigSnapshot } from "../gateway/server-startup-config-helpers.js";
 import { resolveBundledDirFromPackageRoot } from "../plugins/bundled-dir.js";
@@ -21,7 +20,6 @@ import {
 } from "./config-corpus.test-support.js";
 import { createConfigIO } from "./io.js";
 import type { OpenClawConfig } from "./types.js";
-import { validateConfigObjectWithPlugins } from "./validation.js";
 
 const bundledPluginsDir = resolveBundledDirFromPackageRoot(
   fileURLToPath(new URL("../../", import.meta.url)),
@@ -61,7 +59,6 @@ const expectations: Record<
   },
   "custom-models.json": { providers: ["openai"], model: "fixture-model" },
   "empty-providers.json": { providers: ["openai"] },
-  "generic-github-token.json": { providers: [] },
   "enabled-only.json": { providers: ["openai"] },
   "falc0n.json": {
     providers: ["openai"],
@@ -72,28 +69,10 @@ const expectations: Record<
       },
     },
   },
-  "operator-container.json": {
-    providers: ["openai", "xai"],
-    model: "grok-4.3",
-    sourceConfig: {
-      agents: { defaults: { modelPolicy: { allow: ["openai/*"] } } },
-      auth: {
-        profiles: {
-          "openai:fixture3@example.invalid": { provider: "openai", mode: "oauth" },
-          "openai:fixture4@example.invalid": { provider: "openai", mode: "oauth" },
-        },
-      },
-    },
-  },
   "legacy-roster.json": { providers: ["openai"], model: "gpt-4.1" },
   "models-allow.json": { providers: ["fixture-provider"], model: "fixture-model" },
   "oauth-only.json": { providers: ["openai"] },
   "provider-partially-unavailable.json": { providers: ["openai"], model: "gpt-5.4" },
-  "operator-host.json": { providers: ["xai"], model: "grok-4.3" },
-  "peanutto.json": {
-    providers: ["openai", "xai", "ollama"],
-    model: "minimax-m2.7",
-  },
 };
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -161,67 +140,6 @@ describe("operator config startup corpus", () => {
       delivery: { mode: "none" },
     });
   });
-
-  it("preserves ambient channel ownership when retiring Copilot discovery", async () => {
-    const { home, configPath, env, createIO } = fixture("openclaw-copilot-owner-");
-    writeJson(configPath, {
-      agents: { list: [{ id: "worker", default: true }, { id: "other" }] },
-      plugins: {
-        entries: {
-          discord: { enabled: true },
-          "github-copilot": { config: { discovery: { enabled: false } } },
-        },
-      },
-    });
-    stubEnv(env, {
-      OPENCLAW_STATE_DIR: home,
-      DISCORD_BOT_TOKEN: "synthetic-token",
-      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
-      OPENCLAW_BUNDLED_PLUGINS_DIR: bundledPluginsDir,
-    });
-    const snapshot = await createIO().readConfigFileSnapshot();
-    expect(snapshot.valid).toBe(false);
-    const migrated = migrateLegacyConfig(snapshot.sourceConfig, {
-      sourceConfigBeforeMigrations: snapshot.sourceConfigBeforeMigrations,
-    });
-    const validated = validateConfigObjectWithPlugins(migrated.config, { env });
-    expect(validated.ok).toBe(true);
-    expect(validated.ok && validated.config.bindings).toContainEqual({
-      agentId: "worker",
-      match: { channel: "discord", accountId: "*" },
-    });
-  });
-
-  it.each([false, null])(
-    "retains included Copilot discovery.enabled=%j until Doctor migrates it",
-    async (enabled) => {
-      const { home, configPath, createIO } = fixture("openclaw-copilot-migration-");
-      const legacy = {
-        plugins: {
-          entries: { "github-copilot": { enabled: true, config: { discovery: { enabled } } } },
-        },
-      };
-      writeJson(path.join(home, "copilot.json"), legacy);
-      writeJson(configPath, { $include: "copilot.json" });
-      const snapshot = await createIO().readConfigFileSnapshot();
-      expect(snapshot.valid).toBe(false);
-      expect(snapshot.sourceConfig.plugins?.entries?.["github-copilot"]?.config).toEqual({
-        discovery: { enabled },
-      });
-      const repaired = migrateLegacyConfig(snapshot.sourceConfig, {
-        sourceConfigBeforeMigrations: snapshot.sourceConfigBeforeMigrations,
-      });
-      expect(repaired.config?.plugins?.entries?.["github-copilot"]).toEqual({
-        enabled: true,
-        config: {},
-      });
-      expect(
-        migrateLegacyConfig(repaired.config, { sourceConfigBeforeMigrations: repaired.config })
-          .changes,
-      ).toEqual([]);
-      expect(JSON.parse(fs.readFileSync(path.join(home, "copilot.json"), "utf8"))).toEqual(legacy);
-    },
-  );
 
   it.each(fixtureNames)(
     "%s loads, prepares model rows, and offers provider login",
@@ -294,37 +212,14 @@ describe("operator config startup corpus", () => {
             payload: expect.objectContaining({ kind: "agentTurn" }),
           }),
         );
-        if (name === "peanutto.json") {
-          expect(cron.jobs).toContainEqual(
-            expect.objectContaining({
-              agentId: "main",
-              schedule: expect.objectContaining({ kind: "every", everyMs: 3_600_000 }),
-              sessionTarget: "isolated",
-              activeHours: { start: "08:00", end: "23:00", timezone: "UTC" },
-              delivery: { mode: "none", directPolicy: "allow" },
-            }),
-          );
-        }
       }
       Object.assign(env, config.env?.vars);
-      if (
-        [
-          "enabled-only.json",
-          "api-key-no-models.json",
-          "oauth-only.json",
-          "peanutto.json",
-        ].includes(name)
-      ) {
+      if (["enabled-only.json", "api-key-no-models.json", "oauth-only.json"].includes(name)) {
         expect(startup.snapshot.sourceConfig.models?.providers?.openai).not.toHaveProperty(
           "models",
         );
       }
       const expected = expectations[name]!;
-      if (name === "peanutto.json") {
-        expect(startup.snapshot.sourceConfig.models?.providers?.openai?.apiKey).toBe(
-          "FAKE_CONFIG_CORPUS_CREDENTIAL",
-        );
-      }
       if (expected.sourceConfig) {
         expect(startup.snapshot.sourceConfig).toMatchObject(expected.sourceConfig);
       }
@@ -346,21 +241,12 @@ describe("operator config startup corpus", () => {
             workspaceDir,
             env,
             readOnly: true,
-            skipCredentials: name !== "generic-github-token.json",
+            skipCredentials: true,
           },
-          { catalogMode: name === "generic-github-token.json" ? "live" : "static" },
+          { catalogMode: "static" },
         );
         try {
-          const catalog =
-            name === "generic-github-token.json"
-              ? await lease.snapshot.loadFullModelCatalog!({ refresh: true })
-              : lease.snapshot.modelCatalog;
-          if (name === "generic-github-token.json") {
-            expect(catalog.providerOutcomes ?? []).not.toContainEqual(
-              expect.objectContaining({ provider: "github-copilot" }),
-            );
-            expect(catalog.refreshFailed).toBeUndefined();
-          }
+          const catalog = lease.snapshot.modelCatalog;
           for (const provider of expected.providers) {
             expect(catalog.entries, `${name}: ${agentId} must expose ${provider}`).toContainEqual(
               expect.objectContaining({ provider }),

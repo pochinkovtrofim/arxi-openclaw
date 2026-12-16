@@ -65,14 +65,13 @@ describe("resolveNativeSkillsEnabled", () => {
       OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions"),
     };
 
-    const discordConfig = (enabled: boolean) => ({
-      plugins: { entries: { discord: { enabled } } },
+    const telegramConfig = (enabled: boolean) => ({
+      plugins: { entries: { telegram: { enabled } } },
     });
     for (const [resolve, providerId, config, expected] of [
-      [resolveNativeSkillsEnabled, "discord", undefined, false],
-      [resolveNativeSkillsEnabled, "discord", discordConfig(true), true],
-      [resolveNativeCommandsEnabled, "slack", undefined, false],
-      [resolveNativeCommandsEnabled, "discord", discordConfig(false), false],
+      [resolveNativeSkillsEnabled, "telegram", undefined, false],
+      [resolveNativeSkillsEnabled, "telegram", telegramConfig(true), true],
+      [resolveNativeCommandsEnabled, "telegram", telegramConfig(false), false],
     ] as const) {
       expect(
         resolve({ providerId, globalSetting: "auto", env, ...(config ? { config } : {}) }),

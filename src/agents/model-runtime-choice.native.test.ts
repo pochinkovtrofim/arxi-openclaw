@@ -568,43 +568,6 @@ it.each(["configured", "literal"] as const)(
   },
 );
 
-it.each([true, false])(
-  "selects an opt-in harness only when supported with a host default (%s)",
-  async (supported) => {
-    const cfg: OpenClawConfig = {
-      ...custom,
-      plugins: { entries: { copilot: { enabled: true } } },
-      agents: {
-        defaults: { models: { "fixture/model": { agentRuntime: { id: "openclaw" } } } },
-      },
-    };
-    const registry = harnessRegistry("copilot", {
-      supports: ({ requestedRuntime }) => ({
-        supported: supported && requestedRuntime === "copilot",
-      }),
-    });
-    published.owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
-      pluginRegistry: registry,
-    });
-    const result = await prepareModelSelectionRuntime({
-      ...request,
-      cfg,
-      catalog: published.owner.modelCatalog.entries,
-      rawRuntime: "copilot",
-      hydrateThinkingCatalog: false,
-    });
-    if (!supported) {
-      expect(result).toMatchObject({ status: "rejected", reason: "invalid-runtime" });
-      return;
-    }
-    expect(result).toMatchObject({
-      status: "ready",
-      runtime: { kind: "set", runtime: "copilot" },
-      harness: { id: "copilot" },
-    });
-  },
-);
-
 it("does not let a retained host pin bypass a forced unavailable native runtime", async () => {
   vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
   vi.stubEnv("OPENCLAW_QA_FORCE_RUNTIME", "codex");

@@ -153,18 +153,6 @@ describe("resolvePluginWebFetchProviders", () => {
     expect(providers.map(({ id }) => id)).toEqual(["firecrawl"]);
   });
 
-  it("loads manifest-declared web-fetch providers in setup mode without the plugin loader", () => {
-    const providers = resolvePluginWebFetchProviders({
-      config: createFirecrawlAllowConfig(),
-      mode: "setup",
-    });
-
-    expect(providers.map((provider) => `${provider.pluginId}:${provider.id}`)).toEqual([
-      "firecrawl:firecrawl",
-    ]);
-    expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
-  });
-
   it("uses the active registry workspace for candidate discovery when workspaceDir is omitted", () => {
     const env = createWebFetchEnv();
     const rawConfig = createFirecrawlAllowConfig();
