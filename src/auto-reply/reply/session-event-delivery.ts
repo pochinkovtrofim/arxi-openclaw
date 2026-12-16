@@ -14,6 +14,7 @@ type SessionEventDeliveryParams = Pick<
   | "sessionKey"
   | "payload"
   | "replyKind"
+  | "runId"
   | "abortSignal"
   | "beforeDeliver"
   | "assertCurrent"
@@ -72,6 +73,8 @@ export function createSessionEventReplyDelivery(params: {
     deliveryAmbiguous: boolean;
     deliveryError?: string;
     summary?: string;
+    /** The started run whose replies these are; channels key durable sends by it. */
+    runId?: string;
     readonly channelRoute: DeliveryContext | undefined;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
@@ -132,6 +135,7 @@ export function createSessionEventReplyDelivery(params: {
         sessionKey: params.sessionKey,
         payload: deliveryPayload,
         replyKind: kind,
+        ...(state.runId ? { runId: state.runId } : {}),
         abortSignal: params.signal,
         beforeDeliver: async () => {
           await params.options.scheduledAutomation?.beforeDeliver?.();

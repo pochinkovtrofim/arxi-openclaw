@@ -158,6 +158,38 @@ describe("prepared reply routing", () => {
     }
   });
 
+  it("names the session event's started run on its final send", async () => {
+    const route = { channel: destination.channel, to: destination.to };
+    const scope = { agentId: "main", sessionKey: "agent:main:scheduled-reply" };
+    const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(async () => ({
+      channel: "matrix",
+      messageId: "sent",
+    }));
+    fixtures.register({ deliveryMode: "direct", sendText });
+    setRuntimeConfigSnapshot({});
+    try {
+      const delivery = createSessionEventReplyDelivery({
+        ...scope,
+        options: { ...scope, deliveryContext: route },
+        signal: new AbortController().signal,
+        target: () => undefined,
+        route: () => route,
+        prepareCurrent: async () => {},
+        assertCurrent: () => {},
+        assertEffectCurrent: () => {},
+        sourceReplyDelivered: () => false,
+      });
+      delivery.runId = "run-started";
+      await delivery.deliver({ text: "Today's draft" }, "final");
+      expect(delivery.delivered).toBe(true);
+      expect(sendText).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "Today's draft", sourceRunId: "run-started" }),
+      );
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
   it.each([
     ["generation", "raw"],
     ["generation", "prepared"],

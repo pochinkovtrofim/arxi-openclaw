@@ -572,7 +572,10 @@ export function enqueueSessionEventForHost(
           },
           beforeStart: () => prepareStart(),
           ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
-          onStarted: start,
+          onStarted: (runId) => {
+            delivery.runId = runId;
+            start();
+          },
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
             errorReason =
@@ -641,6 +644,7 @@ export function enqueueSessionEventForHost(
           } else if (batch.completion.kind === "aborted") {
             failure ??= "Session event execution was aborted";
           }
+          delivery.runId = batch.runId;
           try {
             for (const payload of batch.payloads) {
               await deliver(payload, batch.completion.kind === "progress" ? "block" : "final");

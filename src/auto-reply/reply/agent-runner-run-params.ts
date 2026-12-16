@@ -7,7 +7,6 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
@@ -17,7 +16,7 @@ import {
   resolveCronRunInferenceBinding,
 } from "../../cron/inference-binding.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
-import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
+import { resolveCronJobToolPolicyContext } from "../../cron/job-tool-policy-context.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -33,18 +32,7 @@ export function resolveReplyScheduledToolPolicy(
   if (!automation || run.scheduledToolPolicy) {
     return run.scheduledToolPolicy;
   }
-  const job = automation.job;
-  const toolsAllow = resolveCronRunToolsAllow(job);
-  return resolveScheduledToolPolicyContext({
-    toolsAllow,
-    scheduledToolPolicy: resolveCronScheduledToolPolicy({
-      toolsAllow,
-      scheduledToolPolicy: job.scheduledToolPolicy,
-      owner: job.owner,
-    }),
-    callerOrigin: job.toolsAllowProvenance?.callerOrigin,
-    execTarget: job.toolsAllowExecTarget,
-  });
+  return resolveCronJobToolPolicyContext(automation.job, resolveCronRunToolsAllow(automation.job));
 }
 
 export function resolveModelFallbackOptions(

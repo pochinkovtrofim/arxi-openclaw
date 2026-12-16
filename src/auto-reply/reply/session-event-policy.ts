@@ -16,7 +16,7 @@ import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
+import { resolveCronJobToolPolicyContext } from "../../cron/job-tool-policy-context.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
