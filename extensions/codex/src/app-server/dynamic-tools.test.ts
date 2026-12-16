@@ -64,6 +64,7 @@ import {
 } from "./dynamic-tools.test-support.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+  flattenCodexDynamicToolFunctions,
   type CodexDynamicToolCallResponse,
   type CodexDynamicToolSpec,
   type JsonValue,
@@ -503,6 +504,59 @@ describe("createCodexDynamicToolBridge", () => {
         tools: [expect.objectContaining({ name: "computer" })],
       }),
     ]);
+  });
+
+  it("keeps configured tools deferred and callable when other tools load directly", async () => {
+    const execute = vi.fn(async () => textToolResult("called"));
+    const tools = [
+      createTool("web_search"),
+      createTool("ro_call", { execute }),
+      createTool("google_workspace__google_private_drive_get"),
+      createTool("agents_list"),
+      createTool("computer", { catalogMode: "direct-only" }),
+      ...Array.from({ length: 20 }, (_, index) => createTool(`plain_${index}`)),
+    ];
+    const deferredToolNames = ["ro_call", "google_workspace__*", "agents_list", "computer"];
+    const bridge = createBridge(tools, { loading: "direct", deferredToolNames });
+
+    expect(bridge.availableSpecs.filter((spec) => !spec.name.startsWith("plain_"))).toEqual([
+      expect.objectContaining({ type: "function", name: "web_search" }),
+      expect.objectContaining({ type: "function", name: "agents_list" }),
+      expect.objectContaining({
+        type: "namespace",
+        name: CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE,
+        tools: [
+          expect.objectContaining({ name: "ro_call", deferLoading: true }),
+          expect.objectContaining({
+            name: "google_workspace__google_private_drive_get",
+            deferLoading: true,
+          }),
+        ],
+      }),
+      expect.objectContaining({
+        type: "namespace",
+        name: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+        tools: [expect.objectContaining({ name: "computer" })],
+      }),
+    ]);
+    const response = await bridge.handleToolCall({
+      ...createDynamicToolCall("ro_call", {}),
+      namespace: CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE,
+    });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(response).toMatchObject({ success: true });
+
+    const functionsOnly = createBridge(tools, {
+      loading: "direct",
+      functionToolsOnly: true,
+      deferredToolNames,
+    });
+    expect(functionsOnly.availableSpecs.every((spec) => spec.type === "function")).toBe(true);
+
+    const narrow = createBridge(tools.slice(0, 5), { loading: "direct", deferredToolNames });
+    expect(
+      flattenCodexDynamicToolFunctions(narrow.availableSpecs).some((tool) => tool.deferLoading),
+    ).toBe(false);
   });
 
   it("can register a durable tool schema while denying execution for the current turn", async () => {
@@ -1455,6 +1509,12 @@ describe("Codex automation tool references", () => {
     });
     await call(automationArgs(["openclaw_direct__read", "openclaw__read"]));
     expect(received(execute)).toEqual(automationArgs(["read", "openclaw__read"]));
+  });
+
+  it("resolves the dotted names that the developer instructions list for deferred tools", async () => {
+    const { call, execute } = setup();
+    await call(automationArgs(["openclaw.fixture__lookup_note", "openclaw.read", "read"]));
+    expect(received(execute)).toEqual(automationArgs(["fixture__lookup_note", "read", "read"]));
   });
 
   it.each<{ label: string; wrap: (toolsAllow: string[]) => JsonValue }>([

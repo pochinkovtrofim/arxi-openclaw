@@ -22,6 +22,7 @@ import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import {
   filterCodexDynamicTools,
   resolveCodexDynamicToolsLoadingForRuntime,
+  shouldDisableCodexToolSearchForModel,
 } from "./dynamic-tool-profile.js";
 import {
   createCodexDynamicToolBridge,
@@ -570,6 +571,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         registeredWithScopedMcp,
         isHostScopedAgentToolActive("openclaw"),
       ),
+      deferredToolNames: shouldDisableCodexToolSearchForModel(effectiveRuntimeModelId)
+        ? undefined
+        : pluginConfig.codexDynamicToolsDeferred,
       hookContext,
     });
     const captureCronCreatorToolAllowlist = async () => {

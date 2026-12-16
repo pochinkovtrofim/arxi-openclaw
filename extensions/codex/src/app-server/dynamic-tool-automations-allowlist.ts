@@ -18,6 +18,7 @@ export function createCodexAutomationsToolsAllowResolver(specs: readonly CodexDy
       // Match Codex's code_mode_name_for_tool_name, including leading underscores.
       const separator = spec.name.endsWith("_") || tool.name.startsWith("_") ? "" : "__";
       qualifiedNames.set(`${spec.name}${separator}${tool.name}`, tool.name);
+      qualifiedNames.set(`${spec.name}.${tool.name}`, tool.name);
     }
   }
 

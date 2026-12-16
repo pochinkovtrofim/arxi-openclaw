@@ -186,7 +186,11 @@
       "id": "dynamic-tools",
       "title": "Dynamic tools",
       "order": 10,
-      "properties": ["codexDynamicToolsLoading", "codexDynamicToolsExclude"]
+      "properties": [
+        "codexDynamicToolsLoading",
+        "codexDynamicToolsExclude",
+        "codexDynamicToolsDeferred"
+      ]
     },
     {
       "id": "native-sessions",
@@ -229,6 +233,11 @@
         "default": "searchable"
       },
       "codexDynamicToolsExclude": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": []
+      },
+      "codexDynamicToolsDeferred": {
         "type": "array",
         "items": { "type": "string" },
         "default": []
@@ -597,6 +606,11 @@
     "codexDynamicToolsExclude": {
       "label": "Dynamic Tool Excludes",
       "help": "Additional OpenClaw dynamic tool names to omit from Codex app-server turns.",
+      "advanced": true
+    },
+    "codexDynamicToolsDeferred": {
+      "label": "Deferred Dynamic Tools",
+      "help": "OpenClaw dynamic tool names, or prefixes ending in *, that stay behind Codex tool discovery even when other tools load directly. Use it only with models that run Codex Code Mode or tool search, where deferred tools stay listed in ALL_TOOLS.",
       "advanced": true
     },
     "discovery": {

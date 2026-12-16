@@ -155,6 +155,9 @@ export type CodexDynamicToolBridge = {
   };
 };
 
+/** Narrow runs, such as a device worker's, keep every tool in view: deferral saves nothing there. */
+const SMALL_DYNAMIC_TOOL_CATALOG_SIZE = 20;
+
 export function createCodexDynamicToolBridge(params: {
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
@@ -168,6 +171,7 @@ export function createCodexDynamicToolBridge(params: {
   loading?: CodexDynamicToolsLoading;
   functionToolsOnly?: boolean;
   directToolNames?: Iterable<string>;
+  deferredToolNames?: readonly string[];
 }): CodexDynamicToolBridge {
   const toolResultHookContext = toToolResultHookContext(params.hookContext);
   const { presentSkillResult, resultBound } = createCodexToolResultPresentation(params.hookContext);
@@ -263,6 +267,10 @@ export function createCodexDynamicToolBridge(params: {
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
+  const deferredToolNames =
+    registeredSpecTools.length > SMALL_DYNAMIC_TOOL_CATALOG_SIZE
+      ? params.deferredToolNames
+      : undefined;
   const specs =
     inheritedSpecs ??
     createCodexDynamicToolSpecs({
@@ -270,6 +278,7 @@ export function createCodexDynamicToolBridge(params: {
       loading: params.loading ?? "searchable",
       directToolNames,
       functionToolsOnly: params.functionToolsOnly,
+      deferredToolNames,
     });
   // Keep saved declarations fingerprinted, and preserve their schemas when no
   // Gateway policy applies. The managed view uses already-filtered concrete
@@ -299,6 +308,7 @@ export function createCodexDynamicToolBridge(params: {
           loading: params.loading ?? "searchable",
           directToolNames,
           functionToolsOnly: params.functionToolsOnly,
+          deferredToolNames,
         }),
     specs,
     resultContentSourceForTool: (toolName) => toolMap.get(toolName)?.tool.resultContentSource,

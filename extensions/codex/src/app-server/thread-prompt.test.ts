@@ -140,16 +140,24 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
           expect(instructions).not.toContain(name);
         }
       } else {
-        expect(instructions.includes("ALL_TOOLS")).toBe(enabled);
-        expect(instructions).toContain(
-          enabled
-            ? "native JavaScript `exec`"
-            : "Shell command tools execute operating-system commands",
-        );
-        expect(instructions).toContain("openclaw.dashboard");
+        // A model's own tool mode may run Code Mode while OpenClaw's native surface is off.
+        expect(instructions).toContain("ALL_TOOLS");
+        expect(instructions).toContain("native JavaScript `exec`");
+        expect(instructions).toContain("`tool_search`");
+        expect(instructions).toContain("`openclaw.dashboard` is `tools.openclaw__dashboard`");
       }
     },
   );
+
+  it("names plain tool calls when nothing is deferred and native JavaScript is off", () => {
+    const instructions = render(
+      {},
+      { nativeCodeModeEnabled: false, dynamicTools: [tool("dashboard"), tool("message")] },
+    );
+
+    expect(instructions).toContain("Shell command tools execute operating-system commands");
+    expect(instructions).not.toContain("ALL_TOOLS");
+  });
 });
 
 describe("buildDeveloperInstructions delegation guidance", () => {

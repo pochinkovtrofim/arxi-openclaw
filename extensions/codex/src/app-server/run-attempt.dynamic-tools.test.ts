@@ -250,6 +250,56 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     }
   });
 
+  it.each<[string, number, string, string[], string[] | undefined]>([
+    ["a full catalog", 24, "gpt-5.4-codex", ["ro_call", "google_workspace__drive_get"], undefined],
+    ["a 2-tool catalog", 2, "gpt-5.4-codex", [], undefined],
+    ["a device worker's allowlist", 24, "gpt-5.4-codex", [], ["ro_call", "plain_0"]],
+    ["a model without tool discovery", 24, "gpt-5.4-nano", [], undefined],
+  ])(
+    "sends configured deferred tools to thread/start behind discovery for %s",
+    async (_scenario, fillerCount, modelId, deferred, toolsAllow) => {
+      const tools = [
+        createRuntimeDynamicTool("ro_call"),
+        createRuntimeDynamicTool("google_workspace__drive_get"),
+        ...Array.from({ length: fillerCount - 2 }, (_, index) =>
+          createRuntimeDynamicTool(`plain_${index}`),
+        ),
+      ];
+      const harness = createStartedThreadHarness();
+      const params = Object.assign(
+        createTestParams(),
+        { runtimePlan: createCodexRuntimePlanFixture() },
+        { modelId, ...(toolsAllow ? { toolsAllow } : {}) },
+      );
+      setCodexTestToolFactory(params, () => tools);
+      setCodexTestModelSupportsTools(params, true);
+      onTestFinished(await bindProductionHarnessHostCapabilitiesForTest(params));
+      const run = runCodexAppServerAttempt(params, {
+        pluginConfig: {
+          codexDynamicToolsLoading: "direct",
+          codexDynamicToolsDeferred: ["ro_call", "google_workspace__*"],
+        },
+      });
+      try {
+        await run.waitForTurnAccepted();
+        const start = harness.requests.find(({ method }) => method === "thread/start")
+          ?.params as CodexThreadStartParams;
+        const specs = start.dynamicTools ?? [];
+        const deferredNames = flattenCodexDynamicToolFunctions(specs)
+          .filter((tool) => tool.deferLoading === true)
+          .map((tool) => tool.name);
+        expect(deferredNames).toEqual(deferred);
+        expect(flattenCodexDynamicToolFunctions(specs).map((tool) => tool.name)).toEqual(
+          expect.arrayContaining(toolsAllow ?? tools.map((tool) => tool.name)),
+        );
+        await completeRun(harness, run);
+      } finally {
+        harness.close();
+        await run;
+      }
+    },
+  );
+
   it("prepares hosted search policy for a recovered dashboard turn", async () => {
     // Restart recovery resumes Control UI sessions before the Gateway projection
     // serves their just-rewritten rows, so policy must prepare its own facts.

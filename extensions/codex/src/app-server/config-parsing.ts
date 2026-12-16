@@ -114,6 +114,7 @@ const codexSupervisionConfigSchema = z.strictObject({
 const codexPluginConfigSchema = z.strictObject({
   codexDynamicToolsLoading: z.enum(["searchable", "direct"]).optional(),
   codexDynamicToolsExclude: z.array(z.string()).optional(),
+  codexDynamicToolsDeferred: z.array(z.string()).optional(),
   sessionCatalog: codexSessionCatalogConfigSchema.optional(),
   discovery: codexDiscoveryConfigSchema.optional(),
   computerUse: z

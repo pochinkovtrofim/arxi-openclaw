@@ -246,6 +246,13 @@ export function buildCodexConversationTurnInstructions(
   ].join("\n\n");
 }
 
+function deferredCodeModeExample(names: ReadonlyMap<string, string>): string {
+  const [example] = [...names].toSorted(([left], [right]) => left.localeCompare(right));
+  return example
+    ? ` Inside \`exec\`, a deferred \`NAMESPACE.NAME\` is \`tools.NAMESPACE__NAME\`, so \`${example[0]}\` is \`tools.${example[1]}\`; read its \`ALL_TOOLS\` description for the arguments before the first call.`
+    : "";
+}
+
 export function buildDeveloperInstructions(
   params: CodexThreadPromptContext,
   options: {
@@ -258,6 +265,7 @@ export function buildDeveloperInstructions(
   } = {},
 ): string {
   const deferredToolNames = new Set<string>();
+  const deferredCodeModeNames = new Map<string, string>();
   const toolNames = new Map<string, string>();
   let messageTool: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   let sessionsSpawnTool: { name: string; parameters: unknown } | undefined;
@@ -276,6 +284,9 @@ export function buildDeveloperInstructions(
       const qualifiedName = spec.type === "namespace" ? `${spec.name}.${name}` : name;
       if (tool.deferLoading === true && name) {
         deferredToolNames.add(qualifiedName);
+        if (spec.type === "namespace") {
+          deferredCodeModeNames.set(qualifiedName, `${spec.name}__${name}`);
+        }
       }
       if (!toolNames.has(name)) {
         toolNames.set(name, qualifiedName);
@@ -311,14 +322,20 @@ export function buildDeveloperInstructions(
     params.toolsAllow?.length !== 0 &&
     params.delegationCapability !== "report_only" &&
     !isMessageOnlyCodexSourceReply(params);
+  const mixedDeferredToolGuidance =
+    "Call directly listed tools by their exact qualified names. Use `tool_search` for deferred tools when it is directly callable. Otherwise use Codex's native JavaScript `exec` to filter `ALL_TOOLS` and invoke the matching entry through `tools`. `ALL_TOOLS` and `tools` are JavaScript globals, not shell environment variables. OpenClaw shell command tools are separate from this JavaScript runner. Do not repeat a completed call to retrieve a result you already have.";
   const deferredToolDiscoveryGuidance = (
     options.nativeCodeModeEnabled === true ? deferredToolNames.size > 0 : toolNames.size > 0
   )
     ? options.nativeCodeModeEnabled === true
       ? options.nativeCodeModeOnlyEnabled === true
         ? "Deferred tools may be absent from the direct tool list. Use Codex's native JavaScript `exec` to filter `ALL_TOOLS` by name and description, then invoke the matching entry through `tools`. `ALL_TOOLS` and `tools` are JavaScript globals, not shell environment variables. OpenClaw shell command tools are separate from this JavaScript runner. Call directly listed tools by their exact qualified names."
-        : "Call directly listed tools by their exact qualified names. Use `tool_search` for deferred tools when it is directly callable. Otherwise use Codex's native JavaScript `exec` to filter `ALL_TOOLS` and invoke the matching entry through `tools`. `ALL_TOOLS` and `tools` are JavaScript globals, not shell environment variables. OpenClaw shell command tools are separate from this JavaScript runner. Do not repeat a completed call to retrieve a result you already have."
-      : "Call the supplied OpenClaw tools by their exact qualified names. Shell command tools execute operating-system commands, not JavaScript tool discovery."
+        : mixedDeferredToolGuidance
+      : // A model's own tool mode can run Code Mode while OpenClaw's native surface is off;
+        // configured deferred tools then load through the same discovery.
+        deferredToolNames.size > 0
+        ? mixedDeferredToolGuidance
+        : "Call the supplied OpenClaw tools by their exact qualified names. Shell command tools execute operating-system commands, not JavaScript tool discovery."
     : undefined;
   const sections = [
     policyInDeveloperCarrier
@@ -327,7 +344,7 @@ export function buildDeveloperInstructions(
     deferredToolNames.size > 0
       ? `Deferred searchable OpenClaw dynamic tools available: ${[...deferredToolNames]
           .toSorted((left, right) => left.localeCompare(right))
-          .join(", ")}.`
+          .join(", ")}.${deferredCodeModeExample(deferredCodeModeNames)}`
       : undefined,
     deferredToolDiscoveryGuidance,
     policyInDeveloperCarrier ? listToolPromptGuidance(toolNames.keys()).join("\n\n") : undefined,

@@ -74,7 +74,7 @@ export function resolveCodexDynamicToolsLoading(
 }
 
 /** Returns true for models whose tool-search path is unsupported or inefficient. */
-function shouldDisableCodexToolSearchForModel(modelId: string | undefined): boolean {
+export function shouldDisableCodexToolSearchForModel(modelId: string | undefined): boolean {
   return modelId?.trim().toLowerCase().split("/").at(-1) === "gpt-5.4-nano";
 }
 

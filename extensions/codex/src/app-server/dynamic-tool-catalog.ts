@@ -62,11 +62,18 @@ export function createCodexDynamicToolSpecs(params: {
   directToolNames?: Iterable<string>;
   /** Direct loading still namespaces direct-only tools; SIWC requires plain function specs. */
   functionToolsOnly?: boolean;
+  /** Names, or prefixes ending in `*`, that stay deferred when other tools load directly. */
+  deferredToolNames?: readonly string[];
 }): CodexDynamicToolSpec[] {
   const directToolNames = new Set([
     ...ALWAYS_DIRECT_DYNAMIC_TOOL_NAMES,
     ...(params.directToolNames ?? []),
   ]);
+  const deferredPatterns = params.functionToolsOnly ? [] : (params.deferredToolNames ?? []);
+  const isConfiguredDeferred = (name: string) =>
+    deferredPatterns.some((pattern) =>
+      pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern,
+    );
   const specs: CodexDynamicToolSpec[] = [];
   const namespaceTools: CodexDynamicToolFunctionSpec[] = [];
   const directOnlyNamespaceTools: CodexDynamicToolFunctionSpec[] = [];
@@ -97,7 +104,10 @@ export function createCodexDynamicToolSpecs(params: {
       directOnlyNamespaceTools.push(functionSpec);
       continue;
     }
-    if (params.loading === "direct" || directToolNames.has(entry.name)) {
+    if (
+      directToolNames.has(entry.name) ||
+      (params.loading === "direct" && !isConfiguredDeferred(entry.name))
+    ) {
       specs.push(functionSpec);
       continue;
     }
