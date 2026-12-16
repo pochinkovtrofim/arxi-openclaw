@@ -15,6 +15,7 @@ import type {
   CronAuthenticatedChannelRequester,
   CronCreatorAuthorityCapability,
   CronCreatorAuthorityRunScope,
+  CronFailureRepairToolsAllow,
   CronManagementEntitlement,
 } from "../gateway/cron-creator-authority-grant.types.js";
 import {
@@ -168,6 +169,32 @@ export function captureActiveCronManagementAuthority(params: {
         isActive,
       }
     : undefined;
+}
+
+/**
+ * The failing job, and the job's own tools, when this exact run is the scheduler's repair turn.
+ * Only the host's redeemed repair grant opens that scope; a provenance label, a child run or a
+ * later turn reads nothing. The fields are the hook context's, absent when they do not apply.
+ */
+export function readFailureRepairHookContext(runId: string | undefined): Readonly<{
+  failureRepairJobId?: string;
+  failureRepairToolsAllow?: CronFailureRepairToolsAllow;
+}> {
+  const scope = activeCronCreatorAuthority.getStore();
+  const entitlement = scope?.managementEntitlement;
+  if (
+    entitlement?.source !== "failure-repair" ||
+    !scope?.active ||
+    scope.signal.aborted ||
+    scope.isCurrent?.() === false ||
+    scope.runId !== runId?.trim()
+  ) {
+    return {};
+  }
+  return {
+    failureRepairJobId: entitlement.jobId,
+    ...(entitlement.toolsAllow ? { failureRepairToolsAllow: entitlement.toolsAllow } : {}),
+  };
 }
 
 /** Bind at tool construction, never rediscover authority from model arguments or routes. */

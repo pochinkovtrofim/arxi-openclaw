@@ -30,6 +30,7 @@ import {
 import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js";
 import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
+import { readFailureRepairHookContext } from "../cron-creator-authority-context.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
@@ -251,6 +252,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const skillUsagePaths = attempt.sandbox?.skillUsagePaths
     ? cloneSnapshot(attempt.sandbox.skillUsagePaths)
     : undefined;
+  const failureRepair = readFailureRepairHookContext(attempt.runId);
   const hookContext = Object.freeze({
     ...(attempt.agentId ? { agentId: attempt.agentId } : {}),
     ...(config ? { config } : {}),
@@ -280,6 +282,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       : {}),
     trigger: attempt.trigger,
     inputProvenance: attempt.inputProvenance ? cloneSnapshot(attempt.inputProvenance) : undefined,
+    ...failureRepair,
     approvalReviewerDeviceId: attempt.approvalReviewerDeviceId,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,

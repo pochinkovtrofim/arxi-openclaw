@@ -1,4 +1,6 @@
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { expandToolGroups } from "../agents/tool-policy-shared.js";
+import type { CronFailureRepairToolsAllow } from "../gateway/cron-creator-authority-grant.types.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
 import {
@@ -60,6 +62,32 @@ export function resolveCronRunToolsAllow(
     })
     ? ["*"]
     : job.payload.toolsAllow;
+}
+
+/**
+ * The tools a failing job's repair turn may use: the job's own run cap, `"all"` when the job
+ * runs unrestricted. Core groups expand; names normalize as the run's policy does.
+ */
+export function resolveCronFailureRepairToolsAllow(
+  job: Parameters<typeof resolveCronRunToolsAllow>[0],
+): CronFailureRepairToolsAllow {
+  const toolsAllow = resolveCronRunToolsAllow(job);
+  if (toolsAllow === undefined) {
+    return "all";
+  }
+  const entries = expandToolGroups(toolsAllow);
+  return entries.includes("*") ? "all" : Object.freeze(entries);
+}
+
+/** Reads the stored job now; a job deleted since the failure gives its repair turn no tools. */
+export function readCronFailureRepairToolsAllow(
+  resolveGatewayContext:
+    | (() => { cron: { getJob(id: string): CronStoredJob | undefined } } | undefined)
+    | undefined,
+  jobId: string,
+): CronFailureRepairToolsAllow | undefined {
+  const job = resolveGatewayContext?.()?.cron.getJob(jobId);
+  return job ? resolveCronFailureRepairToolsAllow(job) : undefined;
 }
 
 /** A script that never names `MCP` cannot reach it, so its evaluation starts no MCP server. */

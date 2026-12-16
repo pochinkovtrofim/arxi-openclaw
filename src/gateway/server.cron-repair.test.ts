@@ -175,7 +175,11 @@ describe("gateway cron failure repair", () => {
         makeCronJob("meeting sync", {
           sessionTarget: "isolated",
           wakeMode: "now",
-          payload: { kind: "agentTurn", message: "Follow scripts/sync.md." },
+          payload: {
+            kind: "agentTurn",
+            message: "Follow scripts/sync.md.",
+            toolsAllow: ["read", "arxi_device_browser"],
+          },
           delivery: { mode: "announce", channel: "telegram", to: group, threadId: 42 },
           owner: { agentId: "main", sessionKey: ownerSessionKey },
         }),
@@ -200,7 +204,14 @@ describe("gateway cron failure repair", () => {
           BodyForAgent: expect.stringContaining("Automation repair request from the scheduler"),
         });
         expect(repairAuthority).toMatchObject({
-          capability: { managementEntitlement: { source: "failure-repair", jobId } },
+          // The job's own tools as its store holds them when the turn starts.
+          capability: {
+            managementEntitlement: {
+              source: "failure-repair",
+              jobId,
+              toolsAllow: ["read", "ro_device_browser"],
+            },
+          },
           toolGrantJobId: jobId,
         });
 

@@ -60,6 +60,7 @@ import {
   resolveConversationCapabilityProfile,
 } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
+import { readFailureRepairHookContext } from "./cron-creator-authority-context.js";
 import { applyDelegationCapability } from "./delegation-capability.js";
 import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
@@ -682,6 +683,7 @@ export function* assembleOpenClawCodingTools(
   const turnSourceChannel = options?.messageChannel ?? options?.messageProvider;
   const turnSourceTo = options?.currentMessagingTarget ?? options?.currentChannelId;
   const requester = buildCodingToolHookRequester(options, turnSourceChannel);
+  const failureRepair = readFailureRepairHookContext(options?.runId);
   const hookContext = {
     awaitSessionDiffBaseline: options?.awaitSessionDiffBaseline,
     watchdogAttempt: options?.watchdogAttempt,
@@ -700,6 +702,7 @@ export function* assembleOpenClawCodingTools(
     runId: options?.runId,
     trigger: options?.trigger,
     inputProvenance: options?.inputProvenance,
+    ...failureRepair,
     approvalReviewerDeviceId: reviewerDeviceId,
     channelId: options?.hookChannelId ?? options?.currentChannelId,
     ...(Object.keys(requester).length > 0 ? { requester } : {}),

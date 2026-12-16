@@ -23,6 +23,7 @@ import type {
   CronRunTelemetry,
   CronStoredJob,
 } from "../../cron/types.js";
+import type { CronFailureRepairToolsAllowReader } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type {
@@ -123,6 +124,11 @@ export type SessionEventOptions = {
    * Host scheduler only; it grants nothing to any other source.
    */
   failureRepairJobId?: string;
+  /**
+   * Host scheduler only: reads that job's own tools from the stored job; each turn start of the
+   * repair (immediate or queued) calls it. `"all"` when unrestricted; undefined once it is gone.
+   */
+  readFailureRepairToolsAllow?: CronFailureRepairToolsAllowReader;
   contextKey?: string;
   /** Stable identity for durable host producers across restart handoffs. */
   sourceTurnId?: string;

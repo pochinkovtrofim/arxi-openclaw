@@ -25,8 +25,8 @@ import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure
 import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
 import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.js";
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
-import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { createFailureRepairCronAuthority } from "./get-reply-run.cron-requester.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
@@ -495,6 +495,7 @@ export async function executeFollowupTurn(params: {
               turn.runId,
               turn.queued.cronFailureRepairJobId,
               run.inputProvenance,
+              turn.queued.cronFailureRepairReadToolsAllow,
             );
       progressOpts.cronCreatorAuthorityCapability = capability;
       const runWithInput = () => withCurrentUserTurnInput(recorder, execute);

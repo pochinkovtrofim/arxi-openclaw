@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import { withCronManagementGrant } from "../../gateway/cron-creator-authority-grant.js";
+import type { CronFailureRepairToolsAllow } from "../../gateway/cron-creator-authority-grant.types.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -24,7 +25,12 @@ export const REPAIR_SESSION_KEY = "agent:main:telegram:direct:owner";
  * `granted`, the same host system turn holds no repair grant.
  */
 export async function withFailureRepairTurn<T>(
-  params: { runId: string; jobId: string; granted: boolean },
+  params: {
+    runId: string;
+    jobId: string;
+    granted: boolean;
+    toolsAllow?: CronFailureRepairToolsAllow;
+  },
   run: (turn: {
     identity: AgentRuntimeIdentity;
     admittedRunContext: AdmittedRunContext;
@@ -51,7 +57,11 @@ export async function withFailureRepairTurn<T>(
     const capability = createCronCreatorAuthorityCapability(
       params.runId,
       { kind: "unknown" },
-      { source: "failure-repair", jobId: params.jobId },
+      {
+        source: "failure-repair",
+        jobId: params.jobId,
+        ...(params.toolsAllow ? { toolsAllow: params.toolsAllow } : {}),
+      },
     )!;
     return await runWithCronCreatorAuthorityCapability(capability, asCaller);
   } finally {

@@ -1,3 +1,4 @@
+import type { CronFailureRepairToolsAllowReader } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 
 /**
@@ -7,10 +8,17 @@ import type { InputProvenance } from "../../sessions/input-provenance.js";
 declare const failureRepairGrantBrand: unique symbol;
 export type CronFailureRepairGrant = { readonly [failureRepairGrantBrand]: true };
 
-const failureRepairGrants = new WeakMap<object, string>();
+/** The failing job, and the scheduler's reader of its own tools for each turn start. */
+export type CronFailureRepairTarget = Readonly<{
+  jobId: string;
+  readToolsAllow?: CronFailureRepairToolsAllowReader;
+}>;
+
+const failureRepairGrants = new WeakMap<object, CronFailureRepairTarget>();
 
 export function mintCronFailureRepairGrant(
   jobId: string | undefined,
+  readToolsAllow?: CronFailureRepairToolsAllowReader,
 ): CronFailureRepairGrant | undefined {
   const repairJobId = jobId?.trim();
   if (!repairJobId) {
@@ -18,7 +26,10 @@ export function mintCronFailureRepairGrant(
   }
   // SAFETY: This mint registers the fresh handle in the private WeakMap; redemption rejects copies.
   const grant = Object.freeze({}) as CronFailureRepairGrant;
-  failureRepairGrants.set(grant, repairJobId);
+  failureRepairGrants.set(
+    grant,
+    Object.freeze({ jobId: repairJobId, ...(readToolsAllow ? { readToolsAllow } : {}) }),
+  );
   return grant;
 }
 
@@ -29,7 +40,7 @@ export function mintCronFailureRepairGrant(
 export function redeemCronFailureRepairGrant(
   grant: unknown,
   provenance: InputProvenance | undefined,
-): string | undefined {
+): CronFailureRepairTarget | undefined {
   return isCronFailureRepairInputProvenance(provenance) && typeof grant === "object" && grant
     ? failureRepairGrants.get(grant)
     : undefined;

@@ -501,7 +501,12 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...(options.source === "cron_failure_repair" && options.failureRepairJobId
-          ? { cronFailureRepair: mintCronFailureRepairGrant(options.failureRepairJobId) }
+          ? {
+              cronFailureRepair: mintCronFailureRepairGrant(
+                options.failureRepairJobId,
+                options.readFailureRepairToolsAllow,
+              ),
+            }
           : {}),
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,

@@ -5,6 +5,7 @@
  */
 import type { WorkerToolAttempt } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { CronFailureRepairToolsAllow } from "../gateway/cron-creator-authority-grant.types.js";
 import type { DiagnosticToolTerminalReason } from "../infra/diagnostic-events.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type {
@@ -41,6 +42,16 @@ export type HookContext = {
   trigger?: string;
   /** Native input origin retained for tool-owned scheduled-run authorization. */
   inputProvenance?: InputProvenance;
+  /**
+   * The failed automation this run repairs, set only on the scheduler's own repair turn from
+   * its redeemed grant (`readFailureRepairHookContext`).
+   */
+  failureRepairJobId?: string;
+  /**
+   * That job's own tools, read from the stored job when the repair turn started: `"all"` for an
+   * unrestricted job. A tool may give the repair turn a scheduled run's access only when listed.
+   */
+  failureRepairToolsAllow?: CronFailureRepairToolsAllow;
   /** Device-scoped operator session allowed to review approvals initiated by this run. */
   approvalReviewerDeviceId?: string;
   trace?: DiagnosticTraceContext;

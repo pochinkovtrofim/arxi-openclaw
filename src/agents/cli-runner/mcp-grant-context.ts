@@ -12,6 +12,7 @@ import { cloneExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import {
   bindCronManagementToolConstruction,
   captureCronRequesterGrantIssuer,
+  readFailureRepairHookContext,
 } from "../cron-creator-authority-context.js";
 import type { DelegationCapability } from "../delegation-capability.js";
 import {
@@ -223,6 +224,8 @@ export function buildCliMcpGrantContext(params: {
     (isToolPolicyMessageProvider(policyProvider) ? policyProvider : undefined);
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
   const runOrigin = buildCliRunOrigin(params.run);
+  // Read in the run's scope: the loopback server answers tool calls outside it.
+  const failureRepair = readFailureRepairHookContext(params.run.runId);
   const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
   const delegationCapability = readCliMcpDelegationCapability(params.run);
   const factoryInputProvenance =
@@ -325,6 +328,7 @@ export function buildCliMcpGrantContext(params: {
     ...(bashElevated ? { bashElevated } : {}),
     ...(params.run.trigger ? { trigger: params.run.trigger } : {}),
     ...(runOrigin.trace || runOrigin.inputProvenance ? { runOrigin } : {}),
+    ...failureRepair,
     ...(params.run.continuesConversation ? { continuesConversation: true } : {}),
     ...(normalizeOptionalString(params.run.approvalReviewerDeviceId)
       ? { approvalReviewerDeviceId: params.run.approvalReviewerDeviceId?.trim() }

@@ -22,6 +22,7 @@ import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
+import { readCronFailureRepairToolsAllow } from "../cron/tools-allow.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
@@ -117,6 +118,8 @@ async function runGatewayCronFailureRepair(
       sessionKey: request.sessionKey,
       source: "cron_failure_repair",
       failureRepairJobId: request.jobId,
+      readFailureRepairToolsAllow: () =>
+        readCronFailureRepairToolsAllow(resolveGatewayContext, request.jobId),
       contextKey: `cron-failure-repair:${request.repairId}`,
       expectedTarget: target,
       // Only the agent's authored reply reaches the chat; the next alert owns escalation.

@@ -40,7 +40,10 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { ReplyTurnParticipants } from "../sessions/session-controller.contracts.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
-import type { CronCreatorAuthorityGrant } from "./cron-creator-authority-grant.types.js";
+import type {
+  CronCreatorAuthorityGrant,
+  CronFailureRepairToolsAllow,
+} from "./cron-creator-authority-grant.types.js";
 
 /** Set by MCP authentication; caller-token conversation headers cannot select a binding. */
 export type McpCurrentConversationOrigin = "run-bound-grant" | "server-session" | "caller-token";
@@ -153,6 +156,10 @@ export type McpLoopbackRequestContext = {
    * Not tool authority, which reads the top-level `inputProvenance`.
    */
   runOrigin?: CliRunOrigin;
+  /** Host-minted from the scheduler's repair grant (`readFailureRepairHookContext`). */
+  failureRepairJobId?: string;
+  /** The repaired job's own tools, from the same grant; never from headers. */
+  failureRepairToolsAllow?: CronFailureRepairToolsAllow;
   approvalReviewerDeviceId?: string;
   channelContext?: PluginHookChannelContext;
   senderName?: string;

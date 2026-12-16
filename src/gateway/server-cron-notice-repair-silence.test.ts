@@ -92,11 +92,13 @@ it("lets the agent stay silent after a posted automation notice", async () => {
     expect(settled.status).toBe("completed");
     // One model call: silence is accepted, not retried into a filler reply.
     expect(output).toHaveBeenCalledTimes(1);
-    // The posted notice's turn may fix only that job, as the scheduler's repair turn can.
+    // The posted notice's turn may fix only that job, as the scheduler's repair turn can, and
+    // gets the job's own tools: this job has no list, so all of them.
     const [turn] = expectDefined(runEmbeddedAgentMock.mock.calls[0], "notice repair turn");
     expect(turn.cronCreatorAuthorityCapability?.managementEntitlement).toEqual({
       source: "failure-repair",
       jobId: job.id,
+      toolsAllow: "all",
     });
     expect(turn.prompt).toContain(CRON_FAILURE_REPAIR_SCOPE);
   } finally {

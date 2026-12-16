@@ -46,6 +46,7 @@ export function registerFailureRepairGrantCases(params: {
     "grants a queued repair turn its failing job only from the scheduler: %s",
     async (source, provenance, granted) => {
       resetFollowupTurnTestState();
+      let storedTools: readonly string[] | undefined = ["ro_agenda"];
       const ingress = createOwnerIngress(
         "non-owner",
         "telegram",
@@ -66,7 +67,7 @@ export function registerFailureRepairGrantCases(params: {
                 cronCreatorAuthorityCapability: forgedCapability(),
               } as object),
             })
-          : { cronFailureRepair: mintCronFailureRepairGrant("job-1") }),
+          : { cronFailureRepair: mintCronFailureRepairGrant("job-1", () => storedTools) }),
       };
       let immediate: CronCreatorAuthorityCapability | undefined;
       let queuedSource: FollowupRun | undefined;
@@ -99,8 +100,12 @@ export function registerFailureRepairGrantCases(params: {
       try {
         await params.runPrepared({ ...ingress, opts });
         expect(immediate?.managementEntitlement).toEqual(
-          granted ? { source: "failure-repair", jobId: "job-1" } : undefined,
+          granted
+            ? { source: "failure-repair", jobId: "job-1", toolsAllow: ["ro_agenda"] }
+            : undefined,
         );
+        // The Owner changes the job's tools while the repair waits behind the active turn.
+        storedTools = ["ro_device_browser"];
         scheduleFollowupDrain(key, async (run) => {
           await executeQueuedFollowupTurnForTest(run, {
             runId: `queued-${source}-repair`,
@@ -114,7 +119,9 @@ export function registerFailureRepairGrantCases(params: {
         });
         expect(getFollowupTurnTestState().execute).toHaveBeenCalledOnce();
         expect(queued?.managementEntitlement).toEqual(
-          granted ? { source: "failure-repair", jobId: "job-1" } : undefined,
+          granted
+            ? { source: "failure-repair", jobId: "job-1", toolsAllow: ["ro_device_browser"] }
+            : undefined,
         );
         expect(queued?.runId).toBe(granted ? `queued-${source}-repair` : undefined);
       } finally {

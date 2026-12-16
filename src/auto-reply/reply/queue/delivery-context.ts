@@ -377,6 +377,7 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
     sourceTurnId: authoritySource?.sourceTurnId,
     createChannelCronAuthority: authoritySource?.createChannelCronAuthority,
     cronFailureRepairJobId: authoritySource?.cronFailureRepairJobId,
+    cronFailureRepairReadToolsAllow: authoritySource?.cronFailureRepairReadToolsAllow,
     readAdmissionConfig: authoritySource?.readAdmissionConfig,
     operatorAuthority: authoritySource?.operatorAuthority,
     personalBootstrapEligible:

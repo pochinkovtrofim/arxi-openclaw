@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
-import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
+import {
+  cronJobNeedsCreatorReauthorization,
+  readCronFailureRepairToolsAllow,
+  resolveCronFailureRepairToolsAllow,
+} from "./tools-allow.js";
+import type { CronStoredJob } from "./types.js";
 
 describe("cron job creator reauthorization detection", () => {
   const accountPolicy = createAccountCronScheduledToolPolicy({
@@ -97,5 +102,42 @@ describe("cron job creator reauthorization detection", () => {
         job: { ...command, trigger: { script: "return { fire: false };" } },
       }),
     ).toBe(true);
+  });
+});
+
+describe("a failing job's own tools for its repair turn", () => {
+  const job = (toolsAllow?: string[], extra: Partial<CronStoredJob["payload"]> = {}) =>
+    ({
+      id: "job-1",
+      payload: { kind: "agentTurn", message: "Check.", toolsAllow, ...extra },
+    }) as CronStoredJob;
+
+  it("names an unrestricted job as all, never as an empty list", () => {
+    expect(resolveCronFailureRepairToolsAllow(job())).toBe("all");
+    expect(resolveCronFailureRepairToolsAllow(job(["*"]))).toBe("all");
+    expect(resolveCronFailureRepairToolsAllow(job(["ro_agenda", "*"]))).toBe("all");
+  });
+
+  it("keeps a finite list as the run's policy reads it", () => {
+    expect(resolveCronFailureRepairToolsAllow(job(["ro_device_browser"]))).toEqual([
+      "ro_device_browser",
+    ]);
+    // Older automations keep the old Ro tool names; the run grants the new tools for them.
+    expect(resolveCronFailureRepairToolsAllow(job([" Arxi_Device_Browser ", "read"]))).toEqual([
+      "ro_device_browser",
+      "read",
+    ]);
+    expect(resolveCronFailureRepairToolsAllow(job([]))).toEqual([]);
+  });
+
+  it("reads the stored job when the turn starts, and nothing once it is gone", () => {
+    const jobs = new Map([["job-1", job(["ro_agenda"])]]);
+    const read = () =>
+      readCronFailureRepairToolsAllow(() => ({ cron: { getJob: (id) => jobs.get(id) } }), "job-1");
+    jobs.set("job-1", job(["ro_device_browser"]));
+    expect(read()).toEqual(["ro_device_browser"]);
+    jobs.delete("job-1");
+    expect(read()).toBeUndefined();
+    expect(readCronFailureRepairToolsAllow(undefined, "job-1")).toBeUndefined();
   });
 });

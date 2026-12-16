@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   mintCronFailureRepairGrant,
   redeemCronFailureRepairGrant,
@@ -10,7 +10,7 @@ const repair = { kind: "internal_system", sourceTool: "cron_failure_repair" } as
 describe("failure-repair automation grant", () => {
   it("belongs only to the scheduler's own repair input", () => {
     const grant = mintCronFailureRepairGrant(" job-1 ");
-    expect(redeemCronFailureRepairGrant(grant, repair)).toBe("job-1");
+    expect(redeemCronFailureRepairGrant(grant, repair)).toEqual({ jobId: "job-1" });
     expect(redeemCronFailureRepairGrant(grant, undefined)).toBeUndefined();
     expect(mintCronFailureRepairGrant(" ")).toBeUndefined();
     // A continuation built from the repair turn keeps the grant but not its source.
@@ -41,5 +41,42 @@ describe("failure-repair automation grant", () => {
     expect(
       createFailureRepairCronAuthority("run-1", "job-1", { kind: "external_user" }),
     ).toBeUndefined();
+  });
+
+  it("reads the failing job's own tools when the turn starts, not when it was queued", () => {
+    const store = new Map<string, string[] | "all">([["job-1", ["ro_agenda"]]]);
+    const reader = vi.fn(() => {
+      const value = store.get("job-1");
+      return Array.isArray(value) ? [...value] : value;
+    });
+    const target = redeemCronFailureRepairGrant(
+      mintCronFailureRepairGrant("job-1", reader),
+      repair,
+    );
+    expect(target).toEqual({ jobId: "job-1", readToolsAllow: reader });
+    expect(reader).not.toHaveBeenCalled();
+    const start = () =>
+      createFailureRepairCronAuthority("run-1", target?.jobId, repair, target?.readToolsAllow)
+        ?.managementEntitlement;
+    // The Owner edits the job while the repair waits behind another turn.
+    store.set("job-1", ["ro_device_browser"]);
+    const entitlement = start();
+    expect(entitlement).toEqual({
+      source: "failure-repair",
+      jobId: "job-1",
+      toolsAllow: ["ro_device_browser"],
+    });
+    expect(
+      entitlement?.source === "failure-repair" && Object.isFrozen(entitlement.toolsAllow),
+    ).toBe(true);
+    store.set("job-1", "all");
+    expect(start()).toEqual({ source: "failure-repair", jobId: "job-1", toolsAllow: "all" });
+    // A job deleted before the turn starts leaves the repair its job id and no job tools.
+    store.delete("job-1");
+    expect(start()).toEqual({ source: "failure-repair", jobId: "job-1" });
+    // A turn that is not the scheduler's repair never reads the job.
+    reader.mockClear();
+    expect(createFailureRepairCronAuthority("run-1", "job-1", undefined, reader)).toBeUndefined();
+    expect(reader).not.toHaveBeenCalled();
   });
 });

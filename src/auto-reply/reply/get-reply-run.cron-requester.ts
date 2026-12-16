@@ -1,5 +1,6 @@
 import { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
 import { normalizeCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
+import type { CronFailureRepairToolsAllowReader } from "../../gateway/cron-creator-authority-grant.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
@@ -45,13 +46,17 @@ export function createFailureRepairCronAuthority(
   runId: string,
   jobId: string | undefined,
   provenance: InputProvenance | undefined,
+  readToolsAllow?: CronFailureRepairToolsAllowReader,
 ) {
   const repairJobId = isCronFailureRepairInputProvenance(provenance) ? jobId?.trim() : undefined;
+  // Read at this turn's start: an edit or deletion while the repair waited in the queue counts.
+  const read = repairJobId ? readToolsAllow?.() : undefined;
+  const toolsAllow = read === "all" || !read ? read : Object.freeze([...read]);
   return repairJobId
     ? createCronCreatorAuthorityCapability(
         runId,
         { kind: "unknown" },
-        { source: "failure-repair", jobId: repairJobId },
+        { source: "failure-repair", jobId: repairJobId, ...(toolsAllow ? { toolsAllow } : {}) },
       )
     : undefined;
 }

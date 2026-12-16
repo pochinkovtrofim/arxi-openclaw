@@ -26,6 +26,7 @@ import { isJobEnabled } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
+import { readCronFailureRepairToolsAllow } from "../cron/tools-allow.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
@@ -403,6 +404,10 @@ export function createGatewayCronTargetResolver(
               // and silence is a complete answer.
               source: "cron_failure_repair" as const,
               failureRepairJobId: jobId,
+              readFailureRepairToolsAllow: () =>
+                jobId === undefined
+                  ? undefined
+                  : readCronFailureRepairToolsAllow(resolveGatewayContext, jobId),
               suppressErrorDelivery: true as const,
               replyExpectation: "optional" as const,
             }

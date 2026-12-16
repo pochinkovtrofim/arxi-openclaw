@@ -408,10 +408,9 @@ export async function executePreparedReplyRun(
   const channelOwnerAuthority = getCommandOwnerAuthority(ctx);
   const { senderIsOwner } = command;
   // Only the host's session event mints the grant, and only on the scheduler's repair input.
-  const cronFailureRepairJobId = redeemCronFailureRepairGrant(
-    opts?.cronFailureRepair,
-    inputProvenance,
-  );
+  const cronFailureRepair = redeemCronFailureRepairGrant(opts?.cronFailureRepair, inputProvenance);
+  const cronFailureRepairJobId = cronFailureRepair?.jobId;
+  const cronFailureRepairReadToolsAllow = cronFailureRepair?.readToolsAllow;
   const authorityRunId =
     (freshChannelCronAuthorityTurn && command.senderIsOwner) || cronFailureRepairJobId
       ? (opts?.runId ?? crypto.randomUUID())
@@ -443,6 +442,7 @@ export async function executePreparedReplyRun(
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
     createChannelCronAuthority,
     cronFailureRepairJobId,
+    cronFailureRepairReadToolsAllow,
     prompt: queuedBody,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
@@ -693,7 +693,12 @@ export async function executePreparedReplyRun(
   const createdCronCreatorAuthorityCapability = !authorityRunId
     ? undefined
     : cronFailureRepairJobId && !inheritedCronCreatorAuthorityCapability
-      ? createFailureRepairCronAuthority(authorityRunId, cronFailureRepairJobId, inputProvenance)
+      ? createFailureRepairCronAuthority(
+          authorityRunId,
+          cronFailureRepairJobId,
+          inputProvenance,
+          cronFailureRepairReadToolsAllow,
+        )
       : createChannelCronAuthority?.(authorityRunId);
   const cronCreatorAuthorityCapability =
     inheritedCronCreatorAuthorityCapability ?? createdCronCreatorAuthorityCapability;

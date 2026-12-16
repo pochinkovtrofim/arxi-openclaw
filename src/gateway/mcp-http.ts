@@ -468,6 +468,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     ...(requestContext.trigger ? { trigger: requestContext.trigger } : {}),
                     ...(requestContext.requester ? { requester: requestContext.requester } : {}),
                     ...requestContext.runOrigin,
+                    ...(requestContext.failureRepairJobId
+                      ? { failureRepairJobId: requestContext.failureRepairJobId }
+                      : {}),
+                    ...(requestContext.failureRepairJobId && requestContext.failureRepairToolsAllow
+                      ? { failureRepairToolsAllow: requestContext.failureRepairToolsAllow }
+                      : {}),
                     approvalReviewerDeviceId: requestContext.approvalReviewerDeviceId,
                     channelId: requestContext.currentChannelId,
                     turnSourceChannel: requestContext.messageProvider,

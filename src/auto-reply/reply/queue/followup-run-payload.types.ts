@@ -14,7 +14,10 @@ import type { ChannelAdmissionEvidence } from "../../../channels/message-access/
 import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { ReplyToMode } from "../../../config/types.base.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { CronCreatorAuthorityRunScope as CronCreatorAuthorityCapability } from "../../../gateway/cron-creator-authority-grant.types.js";
+import type {
+  CronCreatorAuthorityRunScope as CronCreatorAuthorityCapability,
+  CronFailureRepairToolsAllowReader,
+} from "../../../gateway/cron-creator-authority-grant.types.js";
 import type { GatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
 import type { MediaFact } from "../../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../../media/prompt-image-order.js";
@@ -67,6 +70,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   ) => CronCreatorAuthorityCapability | undefined;
   /** The scheduler's repair turn: queued execution grants management of this job only. */
   cronFailureRepairJobId?: string;
+  /** Reads that job's own tools again when the queued turn starts. */
+  cronFailureRepairReadToolsAllow?: CronFailureRepairToolsAllowReader;
   /** Original operator capability retained by this turn's queue/run lifecycle. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /**

@@ -928,6 +928,8 @@ describe("mcp loopback server", () => {
         trace: { traceId: "0123456789abcdef0123456789abcdef" },
         inputProvenance: { kind: "external_user" },
       },
+      failureRepairJobId: "bound-repair-job",
+      failureRepairToolsAllow: ["ro_device_browser"],
       senderName: "Bound Name",
       senderUsername: "bound-user",
       senderE164: "+15557654321",
@@ -1003,6 +1005,9 @@ describe("mcp loopback server", () => {
       // Permission proofs go by the run's trace; steward-only tools check the
       // input's origin.
       ...boundContext.runOrigin,
+      // The scheduler's repair grant, read in the run's scope when the grant was minted.
+      failureRepairJobId: "bound-repair-job",
+      failureRepairToolsAllow: ["ro_device_browser"],
       channelId: "discord:bound",
       turnSourceChannel: "discord",
       turnSourceTo: "discord:bound",
