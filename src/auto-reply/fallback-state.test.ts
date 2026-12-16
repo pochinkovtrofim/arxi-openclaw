@@ -149,17 +149,18 @@ it.each([false, true])("recognizes CLI aliases with setup discovery=%s", (setup)
   });
 });
 
-const selected = "arcee/trinity-large-preview";
-const alias = "arcee/arcee-ai/trinity-large-preview";
-const arcee = {
-  ...pair("arcee", "trinity-large-preview", "arcee", "arcee-ai/trinity-large-preview"),
+// OpenAI owns the legacy gpt-5.4-codex id as the same catalog model as gpt-5.4.
+const selected = "openai/gpt-5.4";
+const alias = "openai/gpt-5.4-codex";
+const legacyAlias = {
+  ...pair("openai", "gpt-5.4", "openai", "gpt-5.4-codex"),
   attempts: [],
   cfg: {},
 };
 it.each([{}, notice(selected, alias, "selected model unavailable")])(
-  "does not persist an Arcee wire alias as fallback: %j",
+  "does not persist a provider-owned model alias as fallback: %j",
   (state) => {
-    const params = { ...arcee, state };
+    const params = { ...legacyAlias, state };
     expect(transition(params)).toMatchObject({
       fallbackActive: false,
       fallbackTransitioned: false,
@@ -171,10 +172,10 @@ it.each([{}, notice(selected, alias, "selected model unavailable")])(
   },
 );
 it.each([
-  ["arcee", "arcee-ai/trinity-large-thinking"],
-  ["openrouter", "arcee-ai/trinity-large-preview"],
+  ["openai", "gpt-6.3-astra"],
+  ["openrouter", "openai/gpt-5.4"],
 ])("retains a genuine provider/model change: %s/%s", (activeProvider, activeModel) => {
-  const params = { ...arcee, activeProvider, activeModel };
+  const params = { ...legacyAlias, activeProvider, activeModel };
   const activeModelRef = `${activeProvider}/${activeModel}`;
   expect(transition(params)).toMatchObject({
     fallbackActive: true,

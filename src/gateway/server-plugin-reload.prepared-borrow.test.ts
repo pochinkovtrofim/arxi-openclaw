@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
@@ -53,7 +52,6 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { createAccessPolicyTransport } from "./server-methods/agent.visitor-access.test-support.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import * as bootstrap from "./server-plugin-bootstrap.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
@@ -528,34 +526,55 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
     }),
 );
 
-// Protect the service-to-agent-tool contract through the actual replacement loader.
-// Existing visitor tests only start an already-enabled plugin; registry recovery
-// fixtures substitute their own candidate loader and do not resolve agent tools.
+// Protect the service-to-agent-tool contract through the actual replacement loader: the
+// agent run must borrow the Gateway instance whose service started, never a fresh module.
 it.for(["cold start", "hot enable", "hot limits"] as const)(
-  "%s lets a published agent runtime use the visitor service",
+  "%s lets a published agent runtime use the plugin service",
   (mode, { signal }) =>
     withOpenClawTestState({ label: "plugin-hot-runtime-store" }, async (state) => {
-      const pluginId = "visitor-access";
-      const visitorToolName = "visitor_revoke";
-      const bundledDir = fileURLToPath(new URL("../../extensions/", import.meta.url));
-      const provider = createAccessPolicyTransport();
-      vi.stubGlobal("fetch", provider.fetcher);
-      vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
-      vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
-      vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", undefined);
-      const visitorConfig = {
-        accountId: "test-account",
-        appId: "test-app",
-        apiToken: "synthetic-visitor-token",
-      };
-      const configFor = (enabled: boolean): OpenClawConfig => ({
+      const pluginId = "service-tool";
+      const serviceToolName = "service_probe";
+      const pluginFile = writeFixturePlugin(
+        state.path("plugins"),
+        pluginId,
+        {
+          contracts: { tools: [serviceToolName] },
+          configSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: { limit: { type: "number" } },
+          },
+        },
+        `let started = false;
+          api.registerService({ apiVersion: 2, id: "service-tool-runtime",
+            start() { started = true; }, stop() { started = false; } });
+          api.registerTool({ contextVersion: 2, create: () => ({
+            name: ${JSON.stringify(serviceToolName)}, description: "Report the service limit",
+            parameters: { type: "object", properties: {} },
+            async execute() {
+              const limit = api.runtime.config.current().plugins?.entries?.[${JSON.stringify(pluginId)}]?.config?.limit;
+              return { content: [{ type: "text", text: started ? "service limit " + limit : "service not started" }] };
+            } }) }, { name: ${JSON.stringify(serviceToolName)} });`,
+      );
+      const providerFile = writeFixturePlugin(
+        state.path("plugins"),
+        providerPluginId,
+        { providers: ["fixture"] },
+        "",
+      );
+      vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+      const configFor = (enabled: boolean, limit = 50): OpenClawConfig => ({
         ...modelConfig(state.workspaceDir),
         plugins: {
-          allow: [pluginId],
+          allow: [pluginId, providerPluginId],
+          load: { paths: [pluginFile, providerFile] },
           slots: { memory: "none" },
-          entries: { [pluginId]: { enabled, config: visitorConfig } },
+          entries: {
+            [pluginId]: { enabled, config: { limit } },
+            [providerPluginId]: { enabled: true },
+          },
         },
-        tools: { allow: [visitorToolName] },
+        tools: { allow: [serviceToolName] },
       });
       let config = configFor(mode !== "hot enable");
       await using fixture = await createPublishedPluginFixture(state, config);
@@ -580,7 +599,7 @@ it.for(["cold start", "hot enable", "hot limits"] as const)(
         logHooks: log,
       });
       if (mode === "hot enable") {
-        expect(fixture.tools(visitorToolName, undefined, config)).toEqual([]);
+        expect(fixture.tools(serviceToolName, undefined, config)).toEqual([]);
         const nextConfig = configFor(true);
         const changedPaths = [`plugins.entries.${pluginId}.enabled`];
         await state.writeConfig(nextConfig);
@@ -603,15 +622,7 @@ it.for(["cold start", "hot enable", "hot limits"] as const)(
       assert(gatewayInstance);
       if (mode === "hot limits") {
         const held = await fixture.acquireTurn(published);
-        config = {
-          ...config,
-          plugins: {
-            ...config.plugins,
-            entries: {
-              [pluginId]: { enabled: true, config: { ...visitorConfig, maxVisitors: 75 } },
-            },
-          },
-        };
+        config = configFor(true, 75);
         // The hot config owner commits without replacing the service or the held turn.
         setRuntimeConfigSnapshot(config);
         await fixture.refresh(config);
@@ -621,20 +632,15 @@ it.for(["cold start", "hot enable", "hot limits"] as const)(
       await gatewayInstance.waitForRetainedWork(signal);
       const retainedBeforeRun = gatewayInstance.retainedWorkCount;
       const runLease = await fixture.acquireTurn(mode === "hot limits" ? undefined : published);
-      const tool = fixture
-        .tools(visitorToolName, runLease, config)
-        .find(({ name }) => name === visitorToolName);
-      assert(tool, "enabled tool must resolve for the owner agent");
-      const result = await tool.execute("visitor-revoke-call", {
-        email: "absent@example.test",
-      });
-      expect(result).toMatchObject({
-        content: [
-          {
-            type: "text",
-            text: "No visitor grant found for absent@example.test; nothing to revoke.",
-          },
-        ],
+      // Agent runs resolve and call tools inside their lease, as the borrow probe above does.
+      await runLease.run(async () => {
+        const tool = fixture
+          .tools(serviceToolName, runLease, config)
+          .find(({ name }) => name === serviceToolName);
+        assert(tool, "enabled tool must resolve for the owner agent");
+        await expect(tool.execute("service-probe-call", {})).resolves.toMatchObject({
+          content: [{ type: "text", text: `service limit ${mode === "hot limits" ? 75 : 50}` }],
+        });
       });
       expect(runLease.snapshot.pluginRegistry?.plugins.find(({ id }) => id === pluginId)).toBe(
         record,

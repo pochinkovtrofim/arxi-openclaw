@@ -111,32 +111,32 @@ async function createFixture(selected = diagnostic) {
   };
 }
 
-it("does not persist or project a fallback for the selected model's wire identity", async () => {
-  const fixture = await createFixture({ provider: "arcee", model: "trinity-large-preview" });
+it("does not persist or project a fallback for a provider-owned alias of the selected model", async () => {
+  const fixture = await createFixture({ provider: "openai", model: "gpt-5.4" });
   const { context } = fixture;
   const entry = context.activeSessionEntry!;
   entry.fallbackNotice = {
     kind: "active",
-    selectedModel: "arcee/trinity-large-preview",
-    activeModel: "arcee/arcee-ai/trinity-large-preview",
+    selectedModel: "openai/gpt-5.4",
+    activeModel: "openai/gpt-5.4-codex",
     reason: "selected model unavailable",
   };
   await fixture.replace(entry);
 
   const accounting = await fixture.account({
-    provider: "arcee",
-    model: "arcee-ai/trinity-large-preview",
+    provider: "openai",
+    model: "gpt-5.4-codex",
   });
   expect(accounting.fallbackTransition).toMatchObject({
     fallbackActive: false,
     fallbackCleared: false,
   });
   expect(fixture.read()?.fallbackNotice).toBeUndefined();
-  await fixture.persist({ provider: "arcee", model: "arcee-ai/trinity-large-preview" });
+  await fixture.persist({ provider: "openai", model: "gpt-5.4-codex" });
   const stored = fixture.read()!;
   expect(fixture.project(stored)).toMatchObject({
-    modelProvider: "arcee",
-    model: "trinity-large-preview",
+    modelProvider: "openai",
+    model: "gpt-5.4",
     ...noActiveModel,
   });
 });

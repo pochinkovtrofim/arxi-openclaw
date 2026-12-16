@@ -64,7 +64,7 @@ it.each([
   { source: "native", authorized: true },
   { source: "native", authorized: false },
 ] as const)(
-  "preserves dashboard skill ownership for $source with authorized=$authorized",
+  "keeps a workspace control-ui skill out of $source /dashboard with authorized=$authorized",
   async ({ source, authorized }) => {
     const { fixture, cfg } = await createCommandReplyFixture("dashboard-reply");
     const skillDir = path.join(fixture.workspaceDir, "skills", "control-ui");
@@ -99,14 +99,14 @@ it.each([
       expect(runEmbeddedAgent).not.toHaveBeenCalled();
       return;
     }
-    expect([reply].flat()).toEqual([expect.objectContaining({ text: "Dashboard prepared" })]);
-    expect(runEmbeddedAgent).toHaveBeenCalledOnce();
-    const input = vi.mocked(runEmbeddedAgent).mock.calls[0]![0];
-    expect(input.explicitSkillSelections).toEqual([
-      { name: "control_ui", path: path.resolve("skills/control-ui/SKILL.md") },
+    // Only the bundled control-ui skill may back /dashboard, and the fork ships none, so a
+    // workspace skill with the same name gets no turn and the command says why.
+    expect([reply].flat()).toEqual([
+      expect.objectContaining({
+        text: "Dashboard support is unavailable because the control-ui skill is unavailable for this agent.",
+      }),
     ]);
-    expect(input.prompt).toContain("release health");
-    expect(input.prompt.match(/Use the following explicitly referenced skills/gu)).toHaveLength(1);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
   },
 );
 

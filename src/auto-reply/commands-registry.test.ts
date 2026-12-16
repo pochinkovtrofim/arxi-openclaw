@@ -515,10 +515,11 @@ describe("commands registry args", () => {
     const command = nativeCommand("think");
     const menu = argMenu({
       command,
-      cfg: { agents: { defaults: { model: { primary: "moonshot/kimi-k3" } } } },
+      cfg: { agents: { defaults: { model: { primary: "openai/gpt-6.3-astra" } } } },
     });
+    // The bundled row offers max and maps off to null, which the generic menu would list.
     expect(menuValues(menu)).toContain("max");
-    expect(menuValues(menu)).not.toContain("low");
+    expect(menuValues(menu)).not.toContain("off");
   });
   it.each<[unknown, CommandArgChoiceContext["catalog"]]>([
     [modelConfig("ollama", ollamaModel), undefined],
