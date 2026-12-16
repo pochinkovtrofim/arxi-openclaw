@@ -3,6 +3,7 @@ import { applyFileBackedSessionStoreMaintenance } from "../config/sessions/store
 import type { SessionEntry } from "../config/sessions/types.js";
 import { parentRowFactsFromEntry } from "../cron/execution-context-admission.js";
 import { classifyScheduledParent, resolveScheduledPrincipal } from "../cron/execution-context.js";
+import { resolveCronRunSessionKeys } from "../cron/isolated-agent/session-key.js";
 import type { CronStoredJob } from "../cron/types.js";
 import {
   expectSessionAutomationSource,
@@ -167,3 +168,48 @@ it("a hot reload to disabled cron releases the deferral left by an unloaded enab
   const released = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
   expect(released[otherKey]).toMatchObject({ archiveReason: "stale-dashboard" });
 });
+
+function namedTargetJob(enabled: boolean): CronStoredJob {
+  return {
+    id: "interest-watch",
+    enabled,
+    agentId: "main",
+    sessionTarget: "session:arxi-interest-watch-abc",
+  } as CronStoredJob;
+}
+
+describe.each(phases.filter(([phase]) => phase !== "stale-dashboard"))(
+  "%s maintenance of a job's named session",
+  (_phase, overrides, archiveReason) => {
+    it.each([
+      ["keeps", true, undefined],
+      ["archives", false, archiveReason],
+    ])("%s the quiet session when the job is enabled=%s", async (_label, enabled, expected) => {
+      const job = namedTargetJob(enabled);
+      registerJobs([job]);
+      const namedKey = resolveCronRunSessionKeys({
+        job,
+        sessionKey: "arxi-interest-watch-abc",
+        agentId: "main",
+        cfg: {},
+      }).agentSessionKey;
+      expect(namedKey).toBe("agent:main:arxi-interest-watch-abc");
+      const now = Date.now();
+      const store: Record<string, SessionEntry> = {
+        [namedKey]: { sessionId: "watch-session", updatedAt: now - 40 * DAY_MS },
+        [otherKey]: { sessionId: "other-session", updatedAt: now - 35 * DAY_MS },
+      };
+      await applyFileBackedSessionStoreMaintenance({
+        store,
+        storePath,
+        maintenanceConfig: { ...off, ...overrides },
+        log: { warn: () => {}, info: () => {} },
+        artifacts: {
+          archiveRemovedSessionTranscripts: async () => new Set<string>(),
+          cleanupArchivedSessionTranscripts: async () => {},
+        },
+      });
+      expect(store[namedKey]?.archiveReason).toBe(expected);
+    });
+  },
+);

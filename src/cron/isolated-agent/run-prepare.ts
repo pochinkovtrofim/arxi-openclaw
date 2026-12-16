@@ -38,7 +38,10 @@ import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronWorkspaceLease } from "../run-workspace.js";
 import { resolveCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
-import { isFreshContextCronSessionTarget } from "../session-target.js";
+import {
+  isFreshContextCronSessionTarget,
+  resolveCronSessionTargetSessionKey,
+} from "../session-target.js";
 import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import {
   resolveCronModelSelection,
@@ -60,6 +63,7 @@ import {
   type RunCronAgentTurnParams,
   type WithRunSession,
 } from "./run-prepare-runtime.js";
+import { restoreMaintenanceArchivedCronSession } from "./run-session-restore.js";
 import {
   beginCronPreparationEffect,
   createCronRunContinuationSession,
@@ -199,6 +203,17 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     let operatorAuthority = await admitOperator();
     const now = Date.now();
     const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
+    if (!usesDetachedRunSession && resolveCronSessionTargetSessionKey(input.job.sessionTarget)) {
+      await restoreMaintenanceArchivedCronSession({
+        agentId,
+        storePath: resolveSessionStorePathCore(runtimeCfg.session?.store, { agentId }),
+        sessionKey: agentSessionKey,
+        assertCurrent: () => {
+          input.assertCurrent?.();
+          signal.throwIfAborted();
+        },
+      });
+    }
     const cronSession: MutableCronSession = await prepareCronSession({
       cfg: runtimeCfg,
       sessionKey: agentSessionKey,

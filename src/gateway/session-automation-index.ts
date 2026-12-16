@@ -3,7 +3,9 @@ import { registerSessionMaintenancePreserveKeysProvider } from "../config/sessio
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { resolveScheduledPrincipal } from "../cron/execution-context.js";
+import { resolveCronAgentSessionKey } from "../cron/isolated-agent/session-key.js";
 import { resolveCronJobSessionBindings } from "../cron/job-session-bindings.js";
+import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { getChildLogger } from "../logging/logger.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
@@ -157,10 +159,11 @@ function refreshAutomationKeys(cfg: OpenClawConfig) {
 
 /**
  * Creating conversations of enabled jobs, resolved exactly as occurrence
- * admission resolves the parent it pauses on when that row is archived.
- * Disabled or removed jobs release their parent on the next maintenance pass.
+ * admission resolves the parent it pauses on when that row is archived, and
+ * the named conversations they run in. Disabled or removed jobs release both
+ * on the next maintenance pass.
  */
-function* enabledAutomationParentSessionKeys(): Generator<string> {
+function* enabledAutomationSessionKeys(): Generator<string> {
   const defaultAgentId = source?.getDefaultAgentId();
   for (const job of source?.getJobs() ?? []) {
     if (!job.enabled) {
@@ -174,12 +177,26 @@ function* enabledAutomationParentSessionKeys(): Generator<string> {
     if (!("error" in principal) && principal.kind === "parent") {
       yield principal.parent.sessionKey;
     }
+    const named = namedTargetSessionKey(job, agentId);
+    if (named) {
+      yield named;
+    }
+  }
+}
+
+/** The conversation a `session:<name>` job runs in, which stays quiet between its runs. */
+function namedTargetSessionKey(job: CronStoredJob, agentId: string): string | undefined {
+  try {
+    const target = resolveCronSessionTargetSessionKey(job.sessionTarget);
+    return target ? resolveCronAgentSessionKey({ sessionKey: target, agentId }) : undefined;
+  } catch {
+    return undefined;
   }
 }
 
 // Automatic archiving would pause these jobs at their next occurrence.
 registerSessionMaintenancePreserveKeysProvider(async () => ({
-  capture: enabledAutomationParentSessionKeys,
+  capture: enabledAutomationSessionKeys,
   // Before the first load, any idle chat could be a parent.
   isPending: () => awaitingSource && !source,
   dispose() {},
