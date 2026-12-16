@@ -69,7 +69,7 @@ ADD: First call {action:"plan",names:["Morning brief"]} (or ALL requested names 
 ${watcherSetup}
 
 SCHEDULE:
-- {kind:"at",at:"ISO-8601"}: one-shot; missing offset=UTC, so give the offset of the time you mean. Auto-deletes after successful completion unless an explicit session continuation calls next_check; failed/unknown required delivery retains it disabled.
+- {kind:"at",at:"ISO-8601"}: one-shot; missing offset=UTC, so give the offset of the time you mean. Auto-deletes after successful completion unless its "current" or session continuation calls next_check; failed/unknown required delivery retains it disabled.
 - {kind:"every",everyMs}.
 - {kind:"cron",expr,tz?:"IANA"}: wall time in tz, never UTC-convert; omitted tz=Gateway host local, which may not be the user's zone, so pass tz.${streamScheduleLine}${eventScheduleLine}
 
@@ -77,7 +77,7 @@ TARGET+PAYLOAD:
 - "current" (agentTurn default) = this conversation's context, for watchers and delayed work. For user-requested standalone recurring duties, use "current" (or "isolated" when this conversation's context is not needed), not Main/Home or a named session, unless requested otherwise; keep what must carry between runs in the job's scratch. Current runs are detached with bounded chat context and their own identity, not resumed parent turns. While this conversation is current, the run works at this conversation's saved workspace root with its sandbox (otherwise the scheduled agent workspace); resetting the conversation ends the run. Cloud worker placement is not inherited. Reassigning the stable cron key cancels its in-flight turns. Verify checkout/tool access for repository work. Results go to the resolved destination (${resultRoute}); delivery does not resume the original agent.
 - "isolated" = fresh detached session; standalone background work recorded in cron run history.
 - "main" = heartbeat lane; payload {kind:"systemEvent",text} (systemEvent default target).
-- "session:<key>" + agentTurn runs a turn inside that existing conversation (same history, saved workspace/worktree). To resume a conversation at a saved time (a reminder, or follow-up from another session), add an at + agentTurn job with sessionTarget "session:<your session key from Runtime>" and message = instructions for your next turn. If that one-shot turn still needs to wait, call next_check in:"5m" to rearm this same job after successful run completion (minimum 2s); target, payload, and tool cap stay unchanged. Without a proposal it completes normally.
+- Named "session:<key>" targets are refused for scheduled jobs: there a run loses the Owner's keys, apps, memory and delivery. To follow up in this conversation at a saved time (a reminder, or a later check), add an at + agentTurn job with sessionTarget "current" and message = instructions for that turn. If that one-shot turn still needs to wait, call next_check in:"5m" to rearm this same job after successful run completion (minimum 2s); target, payload, and tool cap stay unchanged. Without a proposal it completes normally.
 - {kind:"agentTurn",message,includeReasoning?}; includeReasoning includes reasoning only alongside a meaningful delivered result; timeoutSeconds 0=none.
 - Inherited MCP authority covers model-callable tools, not interactive app-view-only capabilities.${scriptPayloadLine}
 

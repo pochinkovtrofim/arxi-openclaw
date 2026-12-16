@@ -5,14 +5,15 @@ import { computeNextRunAtMs } from "../schedule.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { CronJob, CronRunStatus } from "../types.js";
 
-/** Only explicit conversation continuations can rearm a one-shot through next_check. */
+/** A `current` or `session:` follow-up may rearm its one-shot through next_check. */
 export function isCronOneShotContinuationJob(
   job: Pick<CronJob, "schedule" | "payload" | "sessionTarget">,
 ): boolean {
   return (
     job.schedule.kind === "at" &&
     job.payload.kind === "agentTurn" &&
-    resolveCronSessionTargetSessionKey(job.sessionTarget) !== undefined
+    (job.sessionTarget === "current" ||
+      resolveCronSessionTargetSessionKey(job.sessionTarget) !== undefined)
   );
 }
 

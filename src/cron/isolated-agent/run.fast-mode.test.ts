@@ -58,10 +58,10 @@ describe("runCronIsolatedAgentTurn invocation ownership", () => {
   it.each([
     { schedule: "at", target: "session:agent:default:main", eligible: true },
     { schedule: "at", target: "isolated", eligible: false },
-    { schedule: "at", target: "current", eligible: false },
+    { schedule: "at", target: "current", eligible: true },
     { schedule: "cron", target: "session:agent:default:main", eligible: false },
   ])(
-    "accepts next_check only for an explicit one-shot continuation ($schedule, $target)",
+    "accepts next_check only for a one-shot follow-up of a conversation ($schedule, $target)",
     async ({ schedule, target, eligible }) => {
       let invocationRunId = "";
       h.runEmbeddedAgentMock.mockImplementationOnce(async (runParams) => {
