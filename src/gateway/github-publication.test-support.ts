@@ -313,6 +313,8 @@ export function commandResult(stdout = "", code = 0) {
     killed: false,
     stdout: Buffer.from(stdout),
     stderr: Buffer.alloc(0),
+    // runCommandBuffered reports how the process ended; callers trust exit codes only on "exit".
+    termination: "exit" as const,
   };
 }
 

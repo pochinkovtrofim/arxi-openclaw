@@ -20,6 +20,10 @@ import {
 } from "../projects/project-registry.kernel.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import {
+  repositoryVisibility,
+  resetRepositoryVisibility,
+} from "./github-public-api.test-support.js";
+import {
   commandResult,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
@@ -30,6 +34,12 @@ import { createContext as createRequestContext } from "./server-plugin-in-proces
 import { createOperatorWsClient } from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
 import { prepareGatewayConnectOperatorAccess } from "./server/ws-connection/connect-operator-access.js";
 import { resolveSessionMutationAuthorizationAsync } from "./session-sharing-authorization-async.js";
+
+vi.mock("./github-public-api.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./github-public-api.js")>();
+  const { withRepositoryVisibility } = await import("./github-public-api.test-support.js");
+  return { ...actual, gitHubPublicApi: withRepositoryVisibility(actual.gitHubPublicApi) };
+});
 
 const mocks = githubPublicationTestMocks();
 async function fixture(backend?: Parameters<typeof createPublicationActionFixture>[0]) {
@@ -90,10 +100,8 @@ describe("session PR actions through the agent tool and registered Gateway metho
           },
         });
       }
-      vi.stubGlobal("fetch", async () => Response.json({ visibility: "public" }));
-      onTestFinished(() => {
-        vi.unstubAllGlobals();
-      });
+      repositoryVisibility.current = "public";
+      onTestFinished(resetRepositoryVisibility);
       const issueNumber = selection === "bound" ? 7 : 125200;
       const url = `https://github.com/openclaw/openclaw/pull/${issueNumber}#issuecomment-123`;
       const body = "I verified the fix.";

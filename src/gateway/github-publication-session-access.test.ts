@@ -31,6 +31,10 @@ import { registerProjectRegistry } from "../projects/project-registry.js";
 import { deriveGitHubPublicationTaskId } from "../state/github-publication-requester.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
+import {
+  repositoryVisibility,
+  resetRepositoryVisibility,
+} from "./github-public-api.test-support.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import { readPublicationCommit } from "./github-publication-git.test-support.js";
 import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
@@ -51,6 +55,12 @@ import { prepareGatewayConnectOperatorAccess } from "./server/ws-connection/conn
 import { createGatewaySession } from "./session-create-service.js";
 import { resolveSessionWorkspaceRoots } from "./session-workspace-roots.js";
 import * as allocation from "./session-worktree-preparation.js";
+
+vi.mock("./github-public-api.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./github-public-api.js")>();
+  const { withRepositoryVisibility } = await import("./github-public-api.test-support.js");
+  return { ...actual, gitHubPublicApi: withRepositoryVisibility(actual.gitHubPublicApi) };
+});
 
 const mocks = githubPublicationTestMocks();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -357,20 +367,13 @@ describe("local checkout publication", () => {
       expect(await listSessionChildEntriesReadOnly(scope)).toEqual([]);
     }
     let projectId: string | undefined;
-    let projectVisibility =
-      outcome.includes("private") || outcome === "writer project" ? "private" : "public";
     if (outcome.includes("project")) {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn<typeof fetch>(async (input) => {
-          const url =
-            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-          expect(new URL(url).pathname).toBe("/repos/openclaw/openclaw");
-          return Response.json({ visibility: projectVisibility });
-        }),
-      );
+      repositoryVisibility.current =
+        outcome.includes("private") || outcome === "writer project" ? "private" : "public";
       onTestFinished(() => {
-        vi.unstubAllGlobals();
+        const requested = repositoryVisibility.requested;
+        resetRepositoryVisibility();
+        expect(requested.filter((name) => name !== "openclaw/openclaw")).toEqual([]);
       });
       let projectRoot = source.cwd;
       if (outcome === "foreign project") {
@@ -704,7 +707,7 @@ describe("local checkout publication", () => {
         expect(await fs.readFile(path.join(linked, "artifact.txt"), "utf8")).toBe("another chat\n");
       }
       if (outcome === "project") {
-        projectVisibility = "private";
+        repositoryVisibility.current = "private";
         // A retry checks current access again before it reaches the accepted receipt.
         for (const key of ["local-checkout", "new-project-task"]) {
           expect(await invoke(publicationSource, true, key)).toMatchObject([

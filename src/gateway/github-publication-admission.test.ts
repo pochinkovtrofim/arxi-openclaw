@@ -34,6 +34,10 @@ import {
   personalPublicationRequest,
 } from "./github-personal-publication.test-support.js";
 import {
+  repositoryVisibility,
+  resetRepositoryVisibility,
+} from "./github-public-api.test-support.js";
+import {
   createRequesterPolicyFixture,
   publicationGuestEmail,
 } from "./github-publication-requester.test-support.js";
@@ -49,6 +53,12 @@ import {
 } from "./worker-environments/placement-dispatch-test-fixtures.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import { seedAttachedPlacementEnvironment } from "./worker-environments/placement-test-fixtures.js";
+
+vi.mock("./github-public-api.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./github-public-api.js")>();
+  const { withRepositoryVisibility } = await import("./github-public-api.test-support.js");
+  return { ...actual, gitHubPublicApi: withRepositoryVisibility(actual.gitHubPublicApi) };
+});
 
 const mocks = githubPublicationTestMocks();
 const publisher = { source: "system-configured" as const, accountId: 42, login: "roboclaw-bot" };
@@ -391,8 +401,7 @@ describe("project issue creation through the guest tool and registered Gateway m
       worktree: undefined,
     });
     expect(loadSessionEntryReadOnly(f.guestSource.session)?.worktree).toBeUndefined();
-    const visibility = vi.fn<typeof fetch>(async () => Response.json({ visibility: "public" }));
-    vi.stubGlobal("fetch", visibility);
+    repositoryVisibility.current = "public";
     mocks.runCommand
       .mockReset()
       .mockResolvedValue(commandResult(JSON.stringify({ number: 7, url, authorId: 42 })));
@@ -423,13 +432,13 @@ describe("project issue creation through the guest tool and registered Gateway m
         operator?.release();
       }
     };
-    return { f, invoke, project, visibility };
+    return { f, invoke, project };
   }
 
   installGitHubPublicationTestHarness({ creatorEmail: publicationGuestEmail, sandbox: "required" });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(resetRepositoryVisibility);
   it("files as the selected publisher without a worktree, then refuses if the project goes private", async () => {
-    const { invoke, visibility } = await fixture();
+    const { invoke } = await fixture();
     const result = await invoke(input);
     expect(result.details).toEqual({ status: "created", url });
     expect(mocks.runCommand).toHaveBeenCalledTimes(1);
@@ -449,7 +458,7 @@ describe("project issue creation through the guest tool and registered Gateway m
         input: JSON.stringify({ title: input.title, body: input.body }),
       }),
     );
-    visibility.mockImplementation(async () => Response.json({ visibility: "private" }));
+    repositoryVisibility.current = "private";
     await expect(invoke(input)).rejects.toThrow(/no registered GitHub repository available/);
     expect(mocks.runCommand).toHaveBeenCalledTimes(1);
   });

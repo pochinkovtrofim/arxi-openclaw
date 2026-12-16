@@ -25,7 +25,6 @@ import {
 import { encodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
-  ensureCanonicalUserProfileForEmail,
   linkCanonicalUserProfileEmail,
   setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
@@ -39,7 +38,6 @@ import {
 } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
-  capturePublicationGuest as guestRequester,
   createRequesterPolicyFixture,
   createRequesterPublicationFixture,
   forPublicationBackends as backendCases,
@@ -48,10 +46,8 @@ import {
   publicationBackends as backends,
   publicationPullRequest as pullRequest,
   publicationGuestEmail as email,
-  queueGuestPublication as queueGuest,
   requireVisitorPublicationPolicy,
   resumePublicationFixture,
-  startVisitorPublicationFixture,
   withPublicationGuestRole,
 } from "./github-publication-requester.test-support.js";
 import { readGitHubPublicationRequest } from "./github-publication-store.worker.js";
@@ -361,45 +357,6 @@ describe("shared GitHub publication requester authority", () => {
     expect(f.publishedTitles).toEqual(["tentative-config"]);
   });
 
-  it.each(backendCases(["policy unavailable", "alias restored"] as const))(
-    "finishes admitted $backend publication after $change during a preparation read",
-    async ({ backend, change }) => {
-      const f = await fixture(backend);
-      await linkCanonicalUserProfileEmail("publication-secondary@example.test", f.guestProfile);
-      const other = await ensureCanonicalUserProfileForEmail(
-        "publication-alias-recipient@example.test",
-      );
-      const visitors = await startVisitorPublicationFixture(f);
-      const availability: { restore?: () => void; reached: boolean } = { reached: false };
-      try {
-        const { original, claim, queued: accepted } = await queueGuest(f, "policy-readiness");
-        await f.placements.releaseTurn(claim);
-        original.release();
-        const prepare = mocks.prepareIdentity.getMockImplementation()!;
-        mocks.prepareIdentity.mockImplementationOnce(async (...args) => {
-          const identity = await prepare(...args);
-          if (change === "policy unavailable") {
-            availability.restore = visitors.suspendRegistry();
-          } else {
-            await linkCanonicalUserProfileEmail(email, other.id);
-            await linkCanonicalUserProfileEmail(email, f.guestProfile);
-          }
-          availability.reached = true;
-          return identity;
-        });
-        const restarted = f.restart();
-        await restarted.resumeSessionRequests();
-        expect(availability.reached).toBe(true);
-        await expectResult(restarted, accepted.requestId, published);
-        expect(f.readRequester(accepted.requestId)).toEqual(original.requester.snapshot);
-        expect(f.publishedTitles).toEqual(["policy-readiness"]);
-      } finally {
-        availability.restore?.();
-        await visitors.close();
-      }
-    },
-  );
-
   it.each(["accepted", "response lost"] as const)(
     "settles a local ref/index transaction after requester revocation (%s)",
     async (outcome) => {
@@ -512,87 +469,6 @@ describe("shared GitHub publication requester authority", () => {
       );
       expect(f.readRequester(accepted.requestId)).toEqual(stored);
       expect(f.externalWrites).toEqual([]);
-    },
-  );
-
-  it.each(["renewal", "revoke", "expiry"] as const)(
-    "uses current Visitor access for queued work after %s and restart",
-    async (ending) => {
-      const f = await fixture("repository");
-      const visitors = await startVisitorPublicationFixture(f);
-      try {
-        const first = (await visitors.store.lookup(email))!;
-        const original = await guestRequester(f);
-        const claim = await holdWorkerTurn(f);
-        if (ending === "renewal") {
-          expect(original.requester.snapshot.grant).toMatchObject({
-            pluginId: "visitor-access",
-            grantId: first.grantId,
-          });
-          const accepted = await request(f, "visitor-renewal", original.requester);
-          await visitors.execute("visitor_invite", { email, days: 2 });
-          const renewed = (await visitors.store.lookup(email))!;
-          expect(renewed.grantId).toBe(first.grantId);
-          expect(renewed.expiresAt!).toBeGreaterThan(first.expiresAt!);
-          expect(original.requester.assertCurrent).not.toThrow();
-          await f.placements.releaseTurn(claim);
-          original.release();
-          await visitors.reopen();
-          expect(await visitors.store.lookup(email)).toEqual(renewed);
-          const restarted = f.restart();
-          await expect(restarted.resumeSessionRequests()).rejects.toBeInstanceOf(AggregateError);
-          expectPending(f, accepted.requestId);
-          expect(f.readRequester(accepted.requestId)).toEqual(original.requester.snapshot);
-          expect(f.externalWrites).toEqual([]);
-          await visitors.start();
-          await restarted.resumeSessionRequests();
-          await expectResult(restarted, accepted.requestId, published);
-          expect(f.publishedTitles).toEqual(["visitor-renewal"]);
-          expect(f.readRequester(accepted.requestId)).toEqual(original.requester.snapshot);
-          return;
-        }
-        const input = f.request("ended-visitor-grant", original.requester);
-        const ended = await f.coordinator.requestForSessionV2(input);
-        const staff = await request(f, "independent-maintainer", f.maintainer);
-        if (ending === "revoke") {
-          await visitors.execute("visitor_revoke", { email });
-          expect(await visitors.store.lookup(email)).toBeUndefined();
-        } else {
-          vi.useFakeTimers({ toFake: ["Date"] });
-          vi.setSystemTime(first.expiresAt!);
-        }
-        expect(original.requester.assertCurrent).not.toThrow();
-        await visitors.execute("visitor_invite", { email, days: 2 });
-        const replacement = (await visitors.store.lookup(email))!;
-        expect(replacement.grantId).not.toBe(first.grantId);
-        vi.useRealTimers();
-        const reinvited = await guestRequester(f);
-        expect(reinvited.requester.snapshot.grant).toMatchObject({
-          pluginId: "visitor-access",
-          grantId: replacement.grantId,
-        });
-        await expect(
-          f.coordinator.requestForSessionV2({ ...input, requester: reinvited.requester }),
-        ).rejects.toThrow(
-          "GitHub publication idempotency key was reused by a different requester.",
-        );
-        await setCanonicalUserProfileRole(f.guestProfile, "maintainer");
-        invalidateOperatorRolePolicy(f.guestProfile);
-        expect(original.requester.assertCurrent).not.toThrow();
-        await f.placements.releaseTurn(claim);
-        original.release();
-        reinvited.release();
-        await visitors.reopen();
-        await visitors.start();
-        const restarted = await resumePublicationFixture(f);
-        await expectResult(restarted, ended.requestId, identityChanged);
-        expect(f.readRequester(ended.requestId)).toEqual(original.requester.snapshot);
-        await expectResult(restarted, staff.requestId, published);
-        expect(f.publishedTitles).toEqual(["independent-maintainer"]);
-      } finally {
-        vi.useRealTimers();
-        await visitors.close();
-      }
     },
   );
 

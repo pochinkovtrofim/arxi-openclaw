@@ -447,7 +447,7 @@ import { loadavg, devNull } from "node:os";
 import { createHistogram } from "node:perf_hooks";
 import { Session } from "node:inspector/promises";
 import { AsyncLocalStorage, createHook, executionAsyncId } from "node:async_hooks";
-import { startVisitorPublicationFixture, createRequesterPublicationFixture, capturePublicationGuest } from "./github-publication-requester.test-support.js";
+import { createRequesterPublicationFixture, capturePublicationGuest } from "./github-publication-requester.test-support.js";
 import { currentGitHubPublicationConfig } from "./github-publication-availability.js";
 import { prepareGatewayConnectOperatorAccess } from "./server/ws-connection/connect-operator-access.js";
 import { installGitHubPublicationTestHarness } from "./github-publication.test-support.js";
@@ -502,7 +502,6 @@ it("measures actions at the registered boundary with a large authority inventory
  const roles=Number(process.env.LANE2450_ROLES ?? 2000);
  for(let i=0;i<(lineage?0:sessions);i++) await upsertSessionEntryCore({agentId:"main",sessionKey:\`agent:main:fixture:\${i}\`},{sessionId:\`fixture-\${i}\`,updatedAt:1,createdActor:{type:"human",source:"profile",id:f.guestProfile}});
  for(let i=0;i<runs;i++) subagentRuns.set(\`fixture-\${i}\`,createSubagentRunRecord({runId:\`fixture-\${i}\`,childSessionKey:\`agent:main:subagent:fixture-\${i}\`,requesterSessionKey:\`agent:main:fixture:\${i%sessions}\`,completionRequesterSessionId:\`fixture-\${i%sessions}\`,requesterDisplayKey:"fixture",task:"fixture",cleanup:"keep",createdAt:i+1,...(${Boolean(values["active-runs"])} ? {} : {endedAt:i+2})}));
- await using visitors = await startVisitorPublicationFixture(f);
  const current=currentGitHubPublicationConfig();
  const team=${values["team-fixture"] ? `JSON.parse(await fs.readFile(${JSON.stringify(path.join(path.resolve(values["team-fixture"]), "openclaw.json"))},"utf8"))` : "undefined"};
  let config={...current,agents:{...current.agents,entries:{...team?.agents?.entries,...current.agents?.entries},defaults:{...team?.agents?.defaults,...current.agents?.defaults,model:"fixture/model"}},gateway:{...current.gateway,roles:{...current.gateway!.roles!,assignments:{byGithubLogin:Object.fromEntries([...Array.from({length:roles},(_,i)=>[\`fixture-\${i}\`,"guest"]),[${JSON.stringify(values["assignment-miss"] ? "unrelated-contributor" : "contributor")},"guest"]])}}}};

@@ -143,8 +143,9 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
       expect(await restarted.coordinator.readAsync("base-fetch-unconfirmed")).toMatchObject({
         status: "failed",
       });
+      // Each recovery attempt retries the transient DNS failure once inside its deadline.
       expect(transport.mock.calls.filter(([argv]) => argv.includes("fetch"))).toHaveLength(
-        oldReceipt ? 1 : 3,
+        (oldReceipt ? 1 : 3) * 2,
       );
       expect(
         transport.mock.calls.filter(([argv]) => argv.includes("push") || argv.includes("POST")),
