@@ -5,7 +5,10 @@ import {
   type McpLoopbackToolCallStart,
   waitForMcpLoopbackToolCallCaptureIdle,
 } from "../../gateway/mcp-http.loopback-runtime.js";
-import { diagnosticHttpStatusCode } from "../../infra/diagnostic-error-metadata.js";
+import {
+  diagnosticHttpStatusCode,
+  diagnosticToolResultCode,
+} from "../../infra/diagnostic-error-metadata.js";
 import type { CliBackendTurnInterrupt } from "../../plugins/cli-backend.types.js";
 import {
   normalizeAcceptedSessionSpawnResult,
@@ -422,11 +425,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         inFlightPreparedMessagingCalls.delete(call);
       },
       onToolCallResult: (call) => {
-        // Only the content-free status of a thrown error is kept, not the error.
+        // Only a content-free status or identifier is kept, never the error text.
         const errorCode =
-          call.outcome !== "blocked" && call.outcome !== "completed" && call.result instanceof Error
-            ? diagnosticHttpStatusCode(call.result)
-            : undefined;
+          call.outcome === "blocked" || call.outcome === "completed"
+            ? undefined
+            : call.result instanceof Error
+              ? diagnosticHttpStatusCode(call.result)
+              : diagnosticToolResultCode(readToolResultDetails(call.result));
         const terminalOutcome: Deadline.CliToolTerminalOutcome =
           call.outcome === "blocked"
             ? { outcome: call.outcome, deniedReason: call.deniedReason }

@@ -1594,3 +1594,22 @@ describe("Codex tool operator hints", () => {
     });
   });
 });
+
+describe("returned tool failures", () => {
+  it.each([
+    [{ error: "mac_offline" }, "mac_offline"],
+    [{ code: "owner_input_required", error: "mac_offline" }, "owner_input_required"],
+    [{ error: "The Mac said: window Budget.xlsx is not open" }, undefined],
+  ])("keep only the failure's own identifier %j", async (details, errorCode) => {
+    const tool = createTool("ro_mac", {
+      execute: vi.fn(async () => ({ content: [{ type: "text", text: "Not done" }], details })),
+    });
+    const bridge = createSingleToolBridge(tool, { directToolNames: ["ro_mac"] });
+    const response = await bridge.handleToolCall({
+      ...createDynamicToolCall("ro_mac", {}, "mac-1"),
+      namespace: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+    });
+    expect(response.success).toBe(false);
+    expect(response.errorCode).toBe(errorCode);
+  });
+});

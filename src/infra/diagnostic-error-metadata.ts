@@ -152,6 +152,21 @@ export function diagnosticHttpStatusCode(err: unknown): string | undefined {
   return undefined;
 }
 
+const CONTENT_FREE_RESULT_CODE = /^[a-z_]{1,64}$/u;
+
+/** A returned tool failure's own identifier from `details.code` or `details.error`. */
+export function diagnosticToolResultCode(
+  details: Record<string, unknown> | undefined,
+): string | undefined {
+  for (const key of ["code", "error"]) {
+    const value = readOwnDataProperty(details, key);
+    if (typeof value === "string" && CONTENT_FREE_RESULT_CODE.test(value)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 /** Classifies transport-style failures without exposing raw error messages. */
 export function diagnosticErrorFailureKind(err: unknown): DiagnosticErrorFailureKind | undefined {
   const code = findDiagnosticErrorProperty(err, (candidate) => {

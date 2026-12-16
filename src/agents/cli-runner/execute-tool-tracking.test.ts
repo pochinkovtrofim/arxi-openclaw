@@ -219,6 +219,42 @@ describe("CLI loopback tool outcomes", () => {
     });
     tracking.finalizeCapture(() => {});
   });
+
+  it.each([
+    [{ error: "mac_offline" }, "mac_offline"],
+    [{ code: "owner_input_required", error: "mac_offline" }, "owner_input_required"],
+    [{ error: "The Mac said: window Budget.xlsx is not open" }, undefined],
+  ])("keep only a returned failure's own identifier %j", (details, errorCode) => {
+    const tracking = createTracking();
+    tracking.handleCliToolUseStart({
+      toolCallId: "mac-1",
+      name: "mcp__openclaw__ro_mac",
+      kind: "mcp_tool_use",
+      args: {},
+    });
+    const capture = markMcpLoopbackToolCallStarted({
+      captureKey: "deadline-test",
+      toolName: "ro_mac",
+      args: {},
+    });
+    if (!capture) {
+      throw new Error("expected captured ro_mac call");
+    }
+    updateMcpLoopbackToolCallCapture(capture, { toolName: "ro_mac", args: {} });
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      toolName: "ro_mac",
+      args: {},
+      outcome: "failed",
+      result: { content: [{ type: "text", text: "failed" }], details },
+    });
+    markMcpLoopbackToolCallFinished(capture);
+    expect(tracking.resolveCliLoopbackTerminalOutcome("mac-1")).toEqual({
+      outcome: "failed",
+      ...(errorCode ? { errorCode } : {}),
+    });
+    tracking.finalizeCapture(() => {});
+  });
 });
 
 it("carries a loopback tool's sign-in button to the CLI reply", () => {

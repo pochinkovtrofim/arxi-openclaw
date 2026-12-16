@@ -592,8 +592,10 @@ export function createCodexDynamicToolBridge(params: {
             // Middleware may replace screenshots; retain coordinates only for exact frame bytes.
             invalidateCodexComputerFrame(params.computerContextEpoch);
           }
+          const resultDetails = asOptionalRecord(result.details);
           const errorCode = resultIsError
-            ? readDynamicToolErrorCode(asOptionalRecord(result.details)?.code)
+            ? (readDynamicToolErrorCode(resultDetails?.code) ??
+              readDynamicToolErrorCode(resultDetails?.error))
             : undefined;
           const response: CodexDynamicToolRuntimeResponse = {
             contentItems,
