@@ -56,6 +56,12 @@ vi.mock("../../infra/update-install-status.js", async (importOriginal) => ({
     installReceipt: null,
   }),
 }));
+// mock-isolation: the answer for an unrecognized install depends on container detection, so the
+// suite pins it instead of inheriting the host's (the release check container has /.dockerenv).
+const container = vi.hoisted(() => ({ detected: false }));
+vi.mock("../../infra/container-environment.js", () => ({
+  isContainerEnvironment: () => container.detected,
+}));
 // mock-isolation: no OCM manager owns this host's updates; admission otherwise runs for real.
 vi.mock("../../infra/ocm-update-client.js", () => ({ resolveOcmUpdateManager: async () => null }));
 
@@ -86,6 +92,7 @@ beforeEach(async () => {
   lifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
   install.root = "/tmp/openclaw-checkout";
   install.kind = "git";
+  container.detected = false;
   scheduleGatewayRestart.mockClear();
   policyHost.context = undefined;
   policyHost.payload = undefined;
@@ -368,16 +375,19 @@ it("prepares package installs through the release path on the stable channel", a
   );
 });
 
-it("refuses an unrecognized installation before recording or preparing an update", async () => {
-  install.kind = "unknown";
-  const { payload } = await invoke({});
-  expect(payload).toMatchObject({
-    ok: false,
-    runId: null,
-    code: "unmanaged-package-install",
-  });
-  expect(prepareUpdate).not.toHaveBeenCalled();
-});
+it.each([
+  { detected: false, code: "unmanaged-package-install" },
+  { detected: true, code: "container-image-install" },
+])(
+  "refuses an unrecognized installation before recording or preparing an update (container=$detected)",
+  async ({ detected, code }) => {
+    install.kind = "unknown";
+    container.detected = detected;
+    const { payload } = await invoke({});
+    expect(payload).toMatchObject({ ok: false, runId: null, code });
+    expect(prepareUpdate).not.toHaveBeenCalled();
+  },
+);
 
 async function preparePolicyCase(config: OpenClawConfig) {
   policyConfig = config;
