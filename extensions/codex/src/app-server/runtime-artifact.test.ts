@@ -555,3 +555,63 @@ it
     await expect(captureBefore(startOptions(command))).rejects.toThrow("unsupported entry");
   },
 );
+
+async function sealNodeForTest(node: string, owner: { uid?: bigint; mode?: bigint } = {}) {
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === node) {
+      throw Object.assign(new Error(`EACCES: permission denied, open '${node}'`), {
+        code: "EACCES",
+      });
+    }
+    return await open(...args);
+  });
+  const lstat = fs.lstat.bind(fs);
+  const identity = { ino: undefined as bigint | undefined };
+  vi.spyOn(fs, "lstat").mockImplementation((async (
+    file: string,
+    options?: { bigint?: boolean },
+  ) => {
+    const stat = await lstat(file, options as { bigint: true });
+    if (file !== node || options?.bigint !== true) {
+      return stat;
+    }
+    return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+      uid: owner.uid ?? 0n,
+      mode: owner.mode ?? 0o100711n,
+      ...(identity.ino === undefined ? {} : { ino: identity.ino }),
+    });
+  }) as typeof fs.lstat);
+  return identity;
+}
+
+it.runIf(supportsPosix)("binds an execute-only root-owned Node by its file identity", async () => {
+  const root = makeRoot();
+  const { launcher, binDir } = await createNpmLauncherFixture(root);
+  const node = path.join(binDir, "node");
+  overrideProperty(process, "execPath", node);
+  const identity = await sealNodeForTest(node);
+  const { binding } = await captureBinding(
+    startOptions(launcher, { commandSource: "resolved-managed", env: { PATH: binDir } }),
+  );
+  await expect(validateArtifact(binding)).resolves.toBe(true);
+  identity.ino = 1n;
+  await expect(validateArtifact(binding)).resolves.toBe(false);
+});
+
+it.runIf(supportsPosix).each([
+  ["owned by another user", { uid: 1000n }],
+  ["writable by its group", { mode: 0o100731n }],
+  ["not executable", { mode: 0o100600n }],
+])("still refuses an unreadable Node %s", async (_label, owner) => {
+  const root = makeRoot();
+  const { launcher, binDir } = await createNpmLauncherFixture(root);
+  const node = path.join(binDir, "node");
+  overrideProperty(process, "execPath", node);
+  await sealNodeForTest(node, owner);
+  await expect(
+    captureBinding(
+      startOptions(launcher, { commandSource: "resolved-managed", env: { PATH: binDir } }),
+    ),
+  ).rejects.toThrow("EACCES");
+});

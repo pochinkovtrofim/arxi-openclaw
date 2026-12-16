@@ -120,6 +120,39 @@ function sameOpenedFile(left: BigIntStats, right: BigIntStats): boolean {
   return ARTIFACT_STAT_FIELDS.every((field) => left[field] === right[field]);
 }
 
+// A root-owned executable that no one else can write and this process cannot read
+// (an execute-only interpreter sealed against attaching) changes only through root,
+// which also changes its inode or ctime: bind that identity instead of its bytes.
+function isRootSealed(stat: BigIntStats): boolean {
+  return (
+    stat.isFile() && stat.uid === 0n && (stat.mode & 0o022n) === 0n && (stat.mode & 0o111n) !== 0n
+  );
+}
+
+async function sealedFileFingerprint(params: {
+  filePath: string;
+  lexical: BigIntStats;
+  budget: ArtifactHashBudget;
+  signal?: AbortSignal;
+}): Promise<Readonly<{ contentHash: string; mode: string; size: string }>> {
+  throwIfAborted(params.signal);
+  const current = await fs.lstat(params.filePath, { bigint: true });
+  if (!sameOpenedFile(params.lexical, current) || !isRootSealed(current)) {
+    throw new Error(`Codex runtime artifact changed while reading: ${params.filePath}`);
+  }
+  if (params.budget.fileCount + 1 > MAX_ARTIFACT_FILES) {
+    throw new Error("Codex runtime artifact exceeds the bounded file count");
+  }
+  params.budget.fileCount += 1;
+  const { dev, ino, mode, uid, gid, size, mtimeNs, ctimeNs } = current;
+  const identity = [dev, ino, mode, uid, gid, size, mtimeNs, ctimeNs].map(String);
+  return {
+    contentHash: `sealed:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`,
+    mode: String(current.mode),
+    size: String(current.size),
+  };
+}
+
 async function readRegularFileFingerprint(params: {
   filePath: string;
   budget: ArtifactHashBudget;
@@ -131,7 +164,15 @@ async function readRegularFileFingerprint(params: {
     throw new Error(`Codex runtime artifact contains a non-regular file: ${params.filePath}`);
   }
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-  const handle = await fs.open(params.filePath, flags);
+  let handle: Awaited<ReturnType<typeof fs.open>>;
+  try {
+    handle = await fs.open(params.filePath, flags);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "EACCES" || !isRootSealed(lexical)) {
+      throw error;
+    }
+    return await sealedFileFingerprint({ ...params, lexical });
+  }
   try {
     const before = await handle.stat({ bigint: true });
     if (!before.isFile()) {
