@@ -65,6 +65,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     runId: string,
     isCurrentOwner?: () => boolean,
   ) => CronCreatorAuthorityCapability | undefined;
+  /** The scheduler's repair turn: queued execution grants management of this job only. */
+  cronFailureRepairJobId?: string;
   /** Original operator capability retained by this turn's queue/run lifecycle. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /**

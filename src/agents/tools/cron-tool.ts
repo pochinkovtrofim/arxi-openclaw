@@ -157,7 +157,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
     name: AUTOMATIONS_TOOL_NAME,
     displaySummary: CRON_TOOL_DISPLAY_SUMMARY,
     description: buildCronToolDescription({
-      repairJobId,
       triggersEnabled,
       callerScoped,
       selfRemoveOnly,

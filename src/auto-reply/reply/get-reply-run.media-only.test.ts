@@ -61,6 +61,7 @@ import {
   loadEmbeddedAgentRuntime,
   loadSessionUpdatesRuntime,
 } from "./get-reply-run-helpers.js";
+import { registerFailureRepairGrantCases } from "./get-reply-run.failure-repair-grant.test-support.js";
 import { runPreparedReply } from "./get-reply-run.js";
 import {
   bindOwnerIngress,
@@ -662,6 +663,8 @@ describe("runPreparedReply media-only handling", () => {
       },
     );
   });
+
+  registerFailureRepairGrantCases({ runPrepared });
 
   registerSteeringIntentProducerCases({
     runPrepared,

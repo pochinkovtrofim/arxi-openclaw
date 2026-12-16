@@ -29,6 +29,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
+import { mintCronFailureRepairGrant } from "./cron-failure-repair-grant.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,
@@ -499,6 +500,9 @@ export function enqueueSessionEventForHost(
             waitingProvider = provider;
           },
         ),
+        ...(options.source === "cron_failure_repair" && options.failureRepairJobId
+          ? { cronFailureRepair: mintCronFailureRepairGrant(options.failureRepairJobId) }
+          : {}),
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,

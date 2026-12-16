@@ -19,10 +19,6 @@ export function assertCronRepairScope(
   }
 }
 
-export function describeCronRepairTool(repairJobId: string): string {
-  return `Repair only the failing automation ${repairJobId}. Actions: get jobId (its schedule, payload and tools); update jobId job with {payload:{toolsAllow:[...]}} to give its runs tools you have in this conversation (the full list: current tools plus the missing ones, by exact name), or {enabled:false} to pause it; run jobId runMode:"force" to run it now and wait for the result. Other automations and fields are unavailable.`;
-}
-
 /** Names this turn can lend: its own final tool surface, by canonical name and alias. */
 function readLendableTools(
   surface: readonly CronCreatorToolAllowlistEntry[] | undefined,

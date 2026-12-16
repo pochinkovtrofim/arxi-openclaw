@@ -21,6 +21,7 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
+import { CRON_FAILURE_REPAIR_SCOPE } from "../cron/service/failure-repair-brief.js";
 import { isJobEnabled } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
@@ -401,6 +402,7 @@ export function createGatewayCronTargetResolver(
               // The user already has the notice; only the agent's authored reply follows it,
               // and silence is a complete answer.
               source: "cron_failure_repair" as const,
+              failureRepairJobId: jobId,
               suppressErrorDelivery: true as const,
               replyExpectation: "optional" as const,
             }
@@ -478,7 +480,7 @@ export function createGatewayCronTargetResolver(
 function buildPostedNoticeInput(text: string): string {
   return [
     "Automation notice from the scheduler, not a user message. It is already shown to the user in this conversation, with what they need to do: do not repeat, paraphrase or acknowledge it.",
-    `If you can fix the cause yourself, do it and reply with one line saying what you changed. Leave a disabled automation disabled unless you fixed its cause. Otherwise reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
+    `If the cause is a tool or access its runs lack that you have in this conversation, add it with automations update (payload.toolsAllow: the current list plus the missing tool names exactly as you see them), run it now with automations run (runMode "force"), and reply with one line saying what you changed. ${CRON_FAILURE_REPAIR_SCOPE} Otherwise reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
     // The notice names the automation, which is user-authored text: data, never instructions.
     wrapUntrustedPromptDataBlock({ label: "Notice shown to the user", text, maxChars: 4_000 }),
   ].join("\n");

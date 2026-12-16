@@ -1,9 +1,6 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
-import { describeCronRepairTool } from "./cron-tool-repair.js";
 
 export function buildCronToolDescription(params: {
-  /** A repair turn may only fix this one automation. */
-  repairJobId?: string;
   triggersEnabled: boolean;
   callerScoped: boolean;
   selfRemoveOnly?: boolean;
@@ -13,9 +10,6 @@ export function buildCronToolDescription(params: {
   /** A Gateway or owner-agent default destination routes announce jobs that name no route. */
   defaultDestinationConfigured?: boolean;
 }): string {
-  if (params.repairJobId) {
-    return describeCronRepairTool(params.repairJobId);
-  }
   if (params.selfRemoveOnly) {
     return buildCronSelfDescription({
       activeRun: params.activeRun === true,

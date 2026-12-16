@@ -1,15 +1,18 @@
 import type { GetReplyOptions } from "./get-reply-options.types.js";
 
+/** Host-owned silence, event custody and automation grants; a plugin can never pass them. */
+const HOST_ONLY_REPLY_OPTIONS = [
+  "replyExpectation",
+  "internalEventExecution",
+  "onReplyOperationAdmitted",
+  "onReplyOperationOwned",
+  "cronCreatorAuthorityCapability",
+  "cronFailureRepair",
+] as const;
+
 type PublicReplyOptions<T> = T extends undefined
   ? undefined
-  : Omit<
-      T,
-      | "replyExpectation"
-      | "internalEventExecution"
-      | "onReplyOperationAdmitted"
-      | "onReplyOperationOwned"
-      | "assertChannelAuthority"
-    >;
+  : Omit<T, (typeof HOST_ONLY_REPLY_OPTIONS)[number] | "assertChannelAuthority">;
 
 type PublicReplyFunction<T> = T extends (params: infer P) => infer R
   ? (params: PublicReplyParams<P>) => R
@@ -33,7 +36,6 @@ export type PublicReplyParams<T> = {
         : T[K];
 };
 
-/** Silence permission and event custody are host-owned, never accepted from plugin options. */
 export function publicReplyOptions(
   options: GetReplyOptions | undefined,
 ): GetReplyOptions | undefined {
@@ -41,10 +43,9 @@ export function publicReplyOptions(
     return undefined;
   }
   const publicOptions = { ...options };
-  Reflect.deleteProperty(publicOptions, "replyExpectation");
-  Reflect.deleteProperty(publicOptions, "internalEventExecution");
-  Reflect.deleteProperty(publicOptions, "onReplyOperationAdmitted");
-  Reflect.deleteProperty(publicOptions, "onReplyOperationOwned");
+  for (const key of HOST_ONLY_REPLY_OPTIONS) {
+    Reflect.deleteProperty(publicOptions, key);
+  }
   return publicOptions;
 }
 

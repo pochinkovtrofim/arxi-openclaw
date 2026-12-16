@@ -116,6 +116,7 @@ async function runGatewayCronFailureRepair(
       agentId,
       sessionKey: request.sessionKey,
       source: "cron_failure_repair",
+      failureRepairJobId: request.jobId,
       contextKey: `cron-failure-repair:${request.repairId}`,
       expectedTarget: target,
       // Only the agent's authored reply reaches the chat; the next alert owns escalation.

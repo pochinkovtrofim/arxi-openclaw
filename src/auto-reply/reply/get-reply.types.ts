@@ -26,6 +26,7 @@ import { getRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.shared.js";
 import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
+import type { CronFailureRepairGrant } from "./cron-failure-repair-grant.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
 import type { ReplyCallbackCustodyBinding } from "./reply-callback-custody.js";
 import type { ReplyOptionsWithOperationRunState } from "./reply-operation-run-state.js";
@@ -100,6 +101,8 @@ type InternalReplySessionOptions = {
   admittedSessionSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Host-stamped exact-run capability for late Codex creator-authority capture. */
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
+  /** The scheduler's repair turn: the one failing job it may get, fix and run. Host only. */
+  cronFailureRepair?: CronFailureRepairGrant;
   /** Current external dashboard turn only; never persisted or inherited by another run. */
   dashboardReadAdmission?: DashboardMessageReadAdmission;
   expectedExistingSessionId?: string;

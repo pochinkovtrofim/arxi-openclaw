@@ -8,6 +8,10 @@ const REPAIR_PAYLOAD_MAX_CHARS = 4_000;
 const REPAIR_ERROR_MAX_CHARS = 3_000;
 const REPAIR_TOOLS_MAX_CHARS = 1_500;
 
+/** What the automations tool does on a repair turn; the tool and the Gateway enforce it. */
+export const CRON_FAILURE_REPAIR_SCOPE =
+  "On this turn automations works on this automation only: get it, update its payload.toolsAllow or pause it (enabled:false), and run it. It cannot change its schedule or payload text, or turn it back on.";
+
 // The conversation, not the scheduler, knows the user's language and what they already heard.
 const USER_MESSAGE_RULE =
   "Whatever you tell the user, write as yourself, to them, in the language you speak with them in this conversation: what the automation already found or did, one plain sentence on what is missing, and one action they can take. No lists of steps, tools or errors.";
@@ -57,8 +61,7 @@ export function buildCronFailureRepairBrief(params: {
   const reported = params.reportedByAgent
     ? "; its last run reported that it could not do its work"
     : "";
-  const fixSteps =
-    "Fixable by you: a tool or access its runs lack that you have in this conversation (add it with automations update, giving payload.toolsAllow as the current list plus the missing tool names exactly as you see them), or the helper script or instructions file the payload follows.";
+  const fixSteps = `Fixable by you: a tool or access its runs lack that you have in this conversation (add it with automations update, giving payload.toolsAllow as the current list plus the missing tool names exactly as you see them), or the helper script or instructions file the payload follows. ${CRON_FAILURE_REPAIR_SCOPE}`;
   const runNow = `fix it, run it now with automations run (runMode "force") so the user still gets this run's result, and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer`;
   const toolCeiling = describeToolCeiling(job);
   return [

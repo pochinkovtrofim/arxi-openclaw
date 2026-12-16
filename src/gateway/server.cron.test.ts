@@ -8,7 +8,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import type WebSocket from "ws";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type * as CronDelivery from "../cron/delivery.js";
 import { readCronRunRecordsForTests } from "../cron/run-history.test-support.js";
@@ -36,8 +35,6 @@ import {
   runCronJobAndWaitForFinished,
   waitForCronEvent,
 } from "./server-cron.events.test-support.js";
-import { installCronRepairTurn } from "./server.cron-repair-turn.test-support.js";
-import { registerCronRepairCases } from "./server.cron-repair.cases.js";
 import {
   expectCronJobIdFromResponse,
   expectCronRows as rows,
@@ -52,7 +49,6 @@ import {
   testState,
   writeSessionStore,
 } from "./test-helpers.js";
-import { gatewayReplyMock } from "./test-helpers.runtime-state.js";
 
 // mock-isolation: Synthetic model only; repair turns keep real session-event admission.
 vi.mock("../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
@@ -979,111 +975,4 @@ describe("gateway server cron", () => {
       expect.objectContaining({ id: jobId, trigger: validTrigger }),
     ]);
   });
-
-  registerCronRepairCases(() => caseDir, startCronClient, sendCronAnnouncePayloadStrictMock);
-
-  test.for(["success", "error"] as const)(
-    "sends an owner-topic failure notice once while the same failure repeats (turn %s)",
-    { timeout: 45_000 },
-    async (outcome, { signal }) => {
-      testState.cronEnabled = true;
-      const group = "-100155462274";
-      const ownerSessionKey = `agent:main:telegram:group:${group}:topic:42`;
-      const hour = new Date().getUTCHours();
-      testState.sessionStorePath = path.join(caseDir, "sessions.json");
-      await writeSessionStore({
-        agentId: "main",
-        entries: {
-          [ownerSessionKey]: {
-            sessionId: "owner-topic-session",
-            updatedAt: Date.now(),
-            chatType: "group",
-            deliveryContext: { channel: "telegram", to: group, threadId: 42 },
-            lastChannel: "telegram",
-            lastTo: group,
-            lastThreadId: 42,
-          },
-        },
-      });
-      const { request, run } = await startCronClient();
-      // The retired heartbeat is an ordinary automation; its window and target must
-      // not constrain an independent repair turn in the owner's conversation.
-      const proactive = await request(
-        "cron.add",
-        makeCronJob("Independent periodic check", {
-          schedule: { kind: "every", everyMs: 3_600_000 },
-          sessionTarget: "isolated",
-          payload: { kind: "agentTurn", message: "Check pending work." },
-          delivery: { mode: "none" },
-          activeHours: {
-            start: `${String((hour + 2) % 24).padStart(2, "0")}:00`,
-            end: `${String((hour + 3) % 24).padStart(2, "0")}:00`,
-            timezone: "UTC",
-          },
-          idleOnly: true,
-        }),
-      );
-      expect(proactive.ok, JSON.stringify(proactive.error ?? null)).toBe(true);
-      await prepareGatewayReplyRuntimeForTest({ force: true });
-      const repairTurnStarted = createDeferred();
-      const finishRepairTurn = createDeferred();
-      // A repair's runtime error stays out of the owner chat; the next alert escalates.
-      const chatDelivery = vi.spyOn(routedReplies, "routePreparedReply");
-      const repairTurn = installCronRepairTurn(async () => {
-        repairTurnStarted.resolve();
-        await finishRepairTurn.promise;
-        return outcome === "error" ? { error: "The model provider timed out." } : "NO_REPLY";
-      });
-      cronIsolatedRun.mockResolvedValue({ status: "error", error: "scripts/sync.md is missing" });
-      const added = await request(
-        "cron.add",
-        makeCronJob("meeting sync", {
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: { kind: "agentTurn", message: "Follow scripts/sync.md." },
-          delivery: { mode: "announce", channel: "telegram", to: group, threadId: 42 },
-          owner: { agentId: "main", sessionKey: ownerSessionKey },
-        }),
-      );
-      expect(added.ok, JSON.stringify(added.error ?? null)).toBe(true);
-      const jobId = expectCronJobIdFromResponse(added);
-
-      try {
-        await run(jobId);
-        await run(jobId);
-
-        await withinTest(repairTurnStarted.promise, signal);
-        expect(gatewayReplyMock).toHaveBeenCalledOnce();
-        // The owner topic's own session and route, as a host system turn: no periodic-job session.
-        expect(repairTurn.context()).toMatchObject({
-          SessionKey: ownerSessionKey,
-          InternalTurnSource: "event",
-          InputProvenance: { kind: "internal_system", sourceTool: "cron_failure_repair" },
-          OriginatingChannel: "telegram",
-          OriginatingTo: group,
-          MessageThreadId: 42,
-          BodyForAgent: expect.stringContaining("Automation repair request from the scheduler"),
-        });
-
-        // The same failure while the owner turn works is not raised again.
-        await run(jobId);
-        const pending = await request("cron.get", { id: jobId });
-        expect(pending.ok).toBe(true);
-        expect(pending.payload).toMatchObject({
-          state: { consecutiveErrors: 3, lastFailureNotificationDeliveryStatus: "not-requested" },
-        });
-        expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
-        expect(gatewayReplyMock).toHaveBeenCalledOnce();
-        expect(cronIsolatedRun).toHaveBeenCalledTimes(3);
-      } finally {
-        finishRepairTurn.resolve();
-      }
-      expect(chatDelivery).not.toHaveBeenCalled();
-      chatDelivery.mockRestore();
-      // The owner turn was the user's notice: the same failure stays quiet until its daily reminder.
-      await run(jobId);
-      expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
-      expect(gatewayReplyMock).toHaveBeenCalledOnce();
-    },
-  );
 });

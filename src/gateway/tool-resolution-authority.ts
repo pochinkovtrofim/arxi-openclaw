@@ -2,6 +2,7 @@ import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
+import { bindCronManagementGrant } from "../agents/cron-creator-authority-context.js";
 import {
   isInternalOwnerRequester,
   resolveRequesterToolPolicies,
@@ -143,6 +144,8 @@ export function resolveGatewaySenderAuthority(
     senderIsOwner?: boolean;
     admittedRunContext?: AdmittedRunContext;
     toolsAllow?: readonly string[];
+    runId?: string;
+    cfg?: OpenClawConfig;
   },
   surface: "http" | "loopback",
 ): { senderIsOwner?: boolean; scheduledTools: GatewayScheduledToolAccess } {
@@ -163,10 +166,17 @@ type GatewayScheduledToolAccess = Readonly<{
  * A scheduled occurrence on the CLI loopback takes its automations scope from
  * its context, as the embedded run does: a tool restricted to the run's own
  * job, exempt from the owner-only denial, or no tool when the scope is `none`.
+ * A run bound to a management grant (the scheduler's repair turn) is exempt as
+ * the embedded run is; the tool and the Gateway fence what it manages.
  * Ingress turns and runs without a context keep the owner-only rule.
  */
 function resolveGatewayScheduledToolAccess(
-  params: { admittedRunContext?: AdmittedRunContext; toolsAllow?: readonly string[] },
+  params: {
+    admittedRunContext?: AdmittedRunContext;
+    toolsAllow?: readonly string[];
+    runId?: string;
+    cfg?: OpenClawConfig;
+  },
   surface: "http" | "loopback",
 ): GatewayScheduledToolAccess {
   const scope =
@@ -174,6 +184,8 @@ function resolveGatewayScheduledToolAccess(
       ? readScheduledOccurrenceAutomationsScope(params.admittedRunContext)
       : undefined;
   const selfJobId = readScheduledAutomationsSelfJobId(scope);
+  const managementGranted =
+    surface === "loopback" && Boolean(bindCronManagementGrant(params.runId, params.cfg));
   const automationsDenied = scope !== undefined && !selfJobId;
   return {
     toolOptions: {
@@ -189,7 +201,7 @@ function resolveGatewayScheduledToolAccess(
         (name) =>
           name !== "sessions" &&
           (name !== "portal" || !sessionPortal) &&
-          (name !== AUTOMATIONS_TOOL_NAME || !selfJobId),
+          (name !== AUTOMATIONS_TOOL_NAME || !(selfJobId || managementGranted)),
       ),
       ...(automationsDenied ? [AUTOMATIONS_TOOL_NAME] : []),
     ],

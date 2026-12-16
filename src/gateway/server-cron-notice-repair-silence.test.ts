@@ -8,6 +8,7 @@ import { buildSystemPromptReport } from "../agents/system-prompt-report.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { startEmbeddedTurn } from "../auto-reply/reply/session-event.test-support.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { CRON_FAILURE_REPAIR_SCOPE } from "../cron/service/failure-repair-brief.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { captureSessionGeneration } from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
@@ -91,6 +92,13 @@ it("lets the agent stay silent after a posted automation notice", async () => {
     expect(settled.status).toBe("completed");
     // One model call: silence is accepted, not retried into a filler reply.
     expect(output).toHaveBeenCalledTimes(1);
+    // The posted notice's turn may fix only that job, as the scheduler's repair turn can.
+    const [turn] = expectDefined(runEmbeddedAgentMock.mock.calls[0], "notice repair turn");
+    expect(turn.cronCreatorAuthorityCapability?.managementEntitlement).toEqual({
+      source: "failure-repair",
+      jobId: job.id,
+    });
+    expect(turn.prompt).toContain(CRON_FAILURE_REPAIR_SCOPE);
   } finally {
     handoff.mockRestore();
   }

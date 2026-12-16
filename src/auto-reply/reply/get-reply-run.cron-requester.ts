@@ -2,7 +2,9 @@ import { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-
 import { normalizeCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
+import { isCronFailureRepairInputProvenance } from "./cron-failure-repair-grant.js";
 
 const log = createSubsystemLogger("cron");
 
@@ -32,6 +34,26 @@ export function resolveReplyCronChannelRequester(
     accountId: principal.accountId,
     senderId: principal.senderId,
   });
+}
+
+/**
+ * The scheduler's repair turn manages only its failing job: get it, fix its tools or pause
+ * it, and run it. The tool and the Gateway both fence the entitlement to that job. `jobId`
+ * comes from a redeemed grant, here or in the queued turn the reply runtime built from it.
+ */
+export function createFailureRepairCronAuthority(
+  runId: string,
+  jobId: string | undefined,
+  provenance: InputProvenance | undefined,
+) {
+  const repairJobId = isCronFailureRepairInputProvenance(provenance) ? jobId?.trim() : undefined;
+  return repairJobId
+    ? createCronCreatorAuthorityCapability(
+        runId,
+        { kind: "unknown" },
+        { source: "failure-repair", jobId: repairJobId },
+      )
+    : undefined;
 }
 
 /** Capture the original source once; a queued start checks its admitted owner once more. */

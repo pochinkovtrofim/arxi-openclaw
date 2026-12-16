@@ -1,4 +1,5 @@
 import { expect, vi } from "vitest";
+import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent-runner/run.js";
 import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
@@ -13,7 +14,10 @@ type RepairTurnContext = Parameters<typeof gatewayReplyMock>[0];
  * dispatch; only the model call is synthetic. `respond` decides the turn's result.
  */
 export function installCronRepairTurn(
-  respond: (params: RunEmbeddedAgentParams) => Promise<string | { error: string }>,
+  respond: (
+    params: RunEmbeddedAgentParams,
+    admittedRunContext: AdmittedRunContext,
+  ) => Promise<string | { error: string }>,
 ): { context: () => RepairTurnContext | undefined } {
   let repairContext: RepairTurnContext | undefined;
   gatewayReplyMock.mockImplementationOnce((ctx, options, config) => {
@@ -23,11 +27,11 @@ export function installCronRepairTurn(
   });
   vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (params) => {
     expect(params.preparedRunAdmission, "ordinary reply admission").toBeDefined();
-    await params.preparedRunAdmission!.admit("gateway", params.runId);
+    const admittedRunContext = await params.preparedRunAdmission!.admit("gateway", params.runId);
     params.onExecutionPhase?.({ phase: "model_call_started" });
     await params.onExecutionStarted?.();
     await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-    const reply = await respond(params);
+    const reply = await respond(params, admittedRunContext);
     if (typeof reply !== "string") {
       // A runtime failure the reply runtime reports as an error payload (timeout, provider).
       return { payloads: [{ text: reply.error, isError: true }], meta: { durationMs: 1 } };

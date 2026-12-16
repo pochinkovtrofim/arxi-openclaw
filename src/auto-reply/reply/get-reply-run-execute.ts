@@ -46,6 +46,7 @@ import { getGroupThreadTurn } from "../group-thread-context.js";
 import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
 import type { OriginatingChannelType } from "../templating.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
+import { redeemCronFailureRepairGrant } from "./cron-failure-repair-grant.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunAdmission } from "./get-reply-run-admission.js";
@@ -56,6 +57,7 @@ import {
 } from "./get-reply-run-helpers.js";
 import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
+  createFailureRepairCronAuthority,
   createReplyCronAuthorityFactory,
   logReplyCronOwnerWithoutAuthority,
 } from "./get-reply-run.cron-requester.js";
@@ -405,8 +407,13 @@ export async function executePreparedReplyRun(
   });
   const channelOwnerAuthority = getCommandOwnerAuthority(ctx);
   const { senderIsOwner } = command;
+  // Only the host's session event mints the grant, and only on the scheduler's repair input.
+  const cronFailureRepairJobId = redeemCronFailureRepairGrant(
+    opts?.cronFailureRepair,
+    inputProvenance,
+  );
   const authorityRunId =
-    freshChannelCronAuthorityTurn && command.senderIsOwner
+    (freshChannelCronAuthorityTurn && command.senderIsOwner) || cronFailureRepairJobId
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
@@ -418,7 +425,12 @@ export async function executePreparedReplyRun(
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
         })
       : undefined;
-  if (authorityRunId && !inheritedCronCreatorAuthorityCapability && !createChannelCronAuthority) {
+  if (
+    authorityRunId &&
+    !cronFailureRepairJobId &&
+    !inheritedCronCreatorAuthorityCapability &&
+    !createChannelCronAuthority
+  ) {
     logReplyCronOwnerWithoutAuthority(sessionCtx, {
       channel: messageProvider,
       accountId: ctx.AccountId ?? sessionCtx.AccountId,
@@ -430,6 +442,7 @@ export async function executePreparedReplyRun(
   const followupRun = {
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
     createChannelCronAuthority,
+    cronFailureRepairJobId,
     prompt: queuedBody,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
@@ -677,9 +690,11 @@ export async function executePreparedReplyRun(
     });
     bindSourceReplyDeliveryRuntime(followupRun.run, sourceReplyDeliveryRuntime);
   }
-  const createdCronCreatorAuthorityCapability = authorityRunId
-    ? createChannelCronAuthority?.(authorityRunId)
-    : undefined;
+  const createdCronCreatorAuthorityCapability = !authorityRunId
+    ? undefined
+    : cronFailureRepairJobId && !inheritedCronCreatorAuthorityCapability
+      ? createFailureRepairCronAuthority(authorityRunId, cronFailureRepairJobId, inputProvenance)
+      : createChannelCronAuthority?.(authorityRunId);
   const cronCreatorAuthorityCapability =
     inheritedCronCreatorAuthorityCapability ?? createdCronCreatorAuthorityCapability;
   const execute = () =>

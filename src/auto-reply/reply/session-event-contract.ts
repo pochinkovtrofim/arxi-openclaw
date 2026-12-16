@@ -118,6 +118,11 @@ export type SessionEventOptions = {
     // The scheduler's repair request for a failing job, or the repair turn of a job notice
     // already posted to the chat; hidden from chat display.
     | "cron_failure_repair";
+  /**
+   * The failing job a `cron_failure_repair` turn may get, fix (tools, pause) and run.
+   * Host scheduler only; it grants nothing to any other source.
+   */
+  failureRepairJobId?: string;
   contextKey?: string;
   /** Stable identity for durable host producers across restart handoffs. */
   sourceTurnId?: string;
