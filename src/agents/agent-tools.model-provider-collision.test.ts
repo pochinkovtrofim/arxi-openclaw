@@ -22,7 +22,8 @@ beforeEach(() => {
     vi.stubEnv(name, undefined);
   }
   // Route selection needs a configured managed fallback without forcing a provider.
-  vi.stubEnv("BRAVE_API_KEY", "test-managed-search-key");
+  // It must be a search plugin this fork ships: Brave was removed, so its key enables nothing.
+  vi.stubEnv("OCTEN_API_KEY", "test-managed-search-key");
 });
 afterEach(() => {
   clearRuntimeConfigSnapshot();
