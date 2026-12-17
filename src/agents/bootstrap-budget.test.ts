@@ -156,16 +156,16 @@ describe("bootstrap budget", () => {
     });
 
     const exhaustedTotal = analyze(
-      [stat("AGENTS.md", 2_000, 2_000), stat("USER.md", 5_000, 0)],
+      [stat("AGENTS.md", 2_000, 2_000), stat("USER.md", 13_000, 0)],
       20_000,
       2_040,
     );
     expect(exhaustedTotal.truncatedFiles[0]?.causes).toContain("total-limit");
 
     const laterExhaustion = analyze(
-      [stat("USER.md", 5_000, 4_000), stat("SOUL.md", 100, 0)],
+      [stat("USER.md", 13_000, 12_000), stat("SOUL.md", 100, 0)],
       20_000,
-      4_040,
+      12_040,
     );
     const user = laterExhaustion.truncatedFiles.find((file) => file.name === "USER.md");
     const soul = laterExhaustion.truncatedFiles.find((file) => file.name === "SOUL.md");

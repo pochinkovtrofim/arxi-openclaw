@@ -104,7 +104,7 @@ describe("personal bootstrap", () => {
   it("retains the shared USER budget when the workspace resembles a personal directory", async () => {
     const workspaceDir = path.join(tempDirs.make("bootstrap-solo-"), "users", "arbitrary");
     await fs.mkdir(workspaceDir, { recursive: true });
-    await fs.writeFile(path.join(workspaceDir, "USER.md"), "Shared preferences. ".repeat(300));
+    await fs.writeFile(path.join(workspaceDir, "USER.md"), "Shared preferences. ".repeat(700));
     const alice = ensureProfileForEmail("alice@example.test");
     const warn = vi.fn();
     const context = await resolveBootstrapContextForRun({
@@ -163,7 +163,7 @@ describe("personal bootstrap", () => {
         boundary === "read-budget"
           ? "personal".repeat(300_000)
           : boundary === "budget"
-            ? "personal".repeat(600)
+            ? "personal".repeat(1_600)
             : "personal preferences",
       );
       const context = await resolveBootstrapContextForRun({

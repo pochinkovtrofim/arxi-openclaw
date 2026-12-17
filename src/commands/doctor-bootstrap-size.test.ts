@@ -68,20 +68,20 @@ it("explains the retained excerpts using the real bootstrap output", async () =>
 });
 
 it.each([
-  { sizes: [3_500], injected: [3_500], cap: 20_000, fixed: true, tunable: false },
-  { sizes: [5_000, 25_000], injected: [4_000, 20_000], cap: 20_000, fixed: true, tunable: true },
-  { sizes: [5_000], injected: [2_000], cap: 2_000, fixed: false, tunable: true },
+  { sizes: [10_500], injected: [10_500], cap: 20_000, fixed: true, tunable: false },
+  { sizes: [13_000, 25_000], injected: [12_000, 20_000], cap: 20_000, fixed: true, tunable: true },
+  { sizes: [13_000], injected: [2_000], cap: 2_000, fixed: false, tunable: true },
 ])("explains fixed and tunable caps: %j", async ({ sizes, injected, cap, fixed, tunable }) => {
   const text = await message(
     sizes.map((size, i) => file(i ? "AGENTS.md" : "USER.md", size)),
     injected,
     { bootstrapMaxChars: cap },
   );
-  expect(text.includes("fixed 4,000-character bootstrap cap")).toBe(fixed);
+  expect(text.includes("fixed 12,000-character bootstrap cap")).toBe(fixed);
   expect(text.includes("agents.entries.*.bootstrapMaxChars")).toBe(tunable);
   if (!tunable) {
     expect(text).toContain("Workspace bootstrap files are near configured limits:");
-    expect(text).toContain("USER.md: 3,500 chars (88% of max/file 4,000)");
+    expect(text).toContain("USER.md: 10,500 chars (88% of max/file 12,000)");
     expect(text).not.toContain("bootstrapMaxChars");
   }
 });
