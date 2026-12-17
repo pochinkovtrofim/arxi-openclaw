@@ -92,6 +92,7 @@ export function buildCronFailureRepairBrief(params: {
           "1. If its work is still needed and you can do it now, do it; the failed automation stays disabled.",
           `2. If the work is no longer needed, reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
           "3. Otherwise, ask the user for what you need to continue.",
+          CRON_FAILURE_REPAIR_SCOPE,
           USER_MESSAGE_RULE,
         ]
       : [

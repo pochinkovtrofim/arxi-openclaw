@@ -230,4 +230,35 @@ describe("resolveTransientCronRetryDecision", () => {
       reason: "transient retry",
     });
   });
+
+  it("retries a one-shot and holds its alert on pre-provider storage contention even after runner entry", async () => {
+    const busyText =
+      "OpenClaw is busy saving your conversation. Wait a moment, then check the conversation before trying again.";
+    const job = makeJob("at");
+    job.owner = { sessionKey: "agent:main:owner" };
+    job.failureAlert = { after: 1, cooldownMs: 0 };
+    const notices = await executeAndApply(job, {
+      runIsolatedAgentJob: vi.fn(async () => ({
+        status: "error" as const,
+        error: busyText,
+        errorClassification: { kind: "transient-preflight" as const, preProvider: true as const },
+        executionStarted: true,
+      })),
+    });
+    expect(job.enabled).toBe(true);
+    expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
+    expect(notices).toEqual([]);
+
+    const postProviderJob = makeJob("at");
+    await executeAndApply(postProviderJob, {
+      runIsolatedAgentJob: vi.fn(async () => ({
+        status: "error" as const,
+        error: busyText,
+        errorClassification: { kind: "reason" as const, reason: "unknown" as const },
+        executionStarted: true,
+      })),
+    });
+    expect(postProviderJob.enabled).toBe(false);
+    expect(postProviderJob.state.nextRunAtMs).toBeUndefined();
+  });
 });

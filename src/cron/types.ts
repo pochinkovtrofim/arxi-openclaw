@@ -198,7 +198,8 @@ export type CronRunErrorClassification =
   /** `reportedByAgent`: the run's final answer reported AUTOMATION_FAILED; no runtime fault. */
   | { kind: "permanent"; reportedByAgent?: true }
   | { kind: "session-conflict" }
-  | { kind: "transient-preflight" }
+  /** `preProvider`: the runner entered (`executionStarted: true`), but failed before any model turn started. */
+  | { kind: "transient-preflight"; preProvider?: true }
   /** Operator cancellation or lifecycle retirement, never an execution timeout. */
   | { kind: "aborted" };
 

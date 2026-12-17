@@ -36,6 +36,7 @@ import {
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../infra/restart-recovery-errors.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
   logMessageDispatchCompleted,
   logMessageDispatchStarted,
@@ -84,6 +85,29 @@ import type { CronCompletedPromptRun, RunCronAgentTurnResult } from "./run.types
 import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
 
 const cronExecutorRuntimeLoader = createLazyImportLoader(() => import("./run-executor.runtime.js"));
+
+function isTransientStorageLockError(err: unknown): boolean {
+  const failure = classifyGatewayStorageFailure(err);
+  return failure === "SQLITE_BUSY" || failure === "SQLITE_LOCKED";
+}
+
+function readErrorProviderStarted(err: unknown): boolean | undefined {
+  return findErrorProperty(err, (candidate) => {
+    try {
+      if (
+        typeof candidate !== "object" ||
+        candidate === null ||
+        !("providerStarted" in candidate)
+      ) {
+        return undefined;
+      }
+      const value = (candidate as { providerStarted?: unknown }).providerStarted;
+      return typeof value === "boolean" ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+}
 
 // Release the full session snapshot after persistence and delivery to avoid retaining skill prompts.
 async function disposeCronRunContext(params: {
@@ -184,6 +208,14 @@ async function runCronIsolatedAgentTurnInTrace(
         executionStarted: false,
       };
     }
+    if (isTransientStorageLockError(err)) {
+      return {
+        status: "error",
+        error: normalizeCronRunErrorText(err),
+        errorClassification: { kind: "transient-preflight", preProvider: true },
+        executionStarted: false,
+      };
+    }
     throw err;
   }
   if (!preparation.ok) {
@@ -227,6 +259,7 @@ async function runCronIsolatedAgentTurnInTrace(
             let runContextOwnerToken: string | undefined;
             let runLifecycleGeneration = admittedLifecycleGeneration;
             let executionStarted = false;
+            let fallbackStarted = false;
             const assertInvocationCurrent = () => {
               params.assertCurrent?.();
               abortSignal.throwIfAborted();
@@ -298,6 +331,9 @@ async function runCronIsolatedAgentTurnInTrace(
               assertInvocationCurrent();
               const markStarted = () => {
                 executionStarted = true;
+                if (info?.isFallback === true) {
+                  fallbackStarted = true;
+                }
                 if (info?.lifecycleGeneration) {
                   runLifecycleGeneration = info.lifecycleGeneration;
                 }
@@ -586,6 +622,18 @@ async function runCronIsolatedAgentTurnInTrace(
               const configurationRefusal = resolveCronConfigurationRefusal(
                 isCronLaneTimeout ? undefined : err,
               );
+              // `onExecutionStarted` fires at runner entry before Codex `runtime-start`; only
+              // retry SQLite lock contention when the failure precedes any provider turn.
+              const transientPreProviderStorageLock =
+                !configurationRefusal &&
+                !isCronLaneTimeout &&
+                terminalOutcome.reason === "failed" &&
+                isTransientStorageLockError(err) &&
+                (!executionStarted ||
+                  (terminalOutcome.providerStarted !== true &&
+                    readErrorProviderStarted(err) === false &&
+                    completedPromptRuns.length === 0 &&
+                    !fallbackStarted));
               outcome = "error";
               outcomeError = error;
               const admissionDisposition =
@@ -634,11 +682,13 @@ async function runCronIsolatedAgentTurnInTrace(
                       ? { kind: "session-conflict" }
                       : interruptedByRestart || lifecycleAbortController.signal.aborted
                         ? { kind: "aborted" }
-                        : resolveCronAgentErrorClassification(
-                            terminalOutcome,
-                            errorReason,
-                            configurationRefusal?.errorClassification,
-                          ),
+                        : transientPreProviderStorageLock
+                          ? { kind: "transient-preflight", preProvider: true }
+                          : resolveCronAgentErrorClassification(
+                              terminalOutcome,
+                              errorReason,
+                              configurationRefusal?.errorClassification,
+                            ),
                 executionStarted,
                 usage,
                 ...(admissionDisposition ? { admissionDisposition } : {}),

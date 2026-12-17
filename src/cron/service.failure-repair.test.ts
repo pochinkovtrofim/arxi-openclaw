@@ -9,6 +9,7 @@ import {
   setupFailureAlertSuite,
 } from "./service.failure-alert.test-helpers.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
+import { CRON_FAILURE_REPAIR_SCOPE } from "./service/failure-repair-brief.js";
 import { dispatchCronNotification } from "./service/notification-dispatch.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./service/state.js";
 import { applyJobResult } from "./service/timer-outcomes.js";
@@ -386,6 +387,7 @@ describe("CronService failure repair", () => {
           // The repair turn already runs in the owner conversation, so the brief no longer
           // hands it a session target to schedule a continuation into.
           expect(request?.message).toContain("the failed automation stays disabled");
+          expect(request?.message).toContain(CRON_FAILURE_REPAIR_SCOPE);
           expect(request?.message).not.toContain(`session:${ownerSessionKey}`);
           expect(request?.message).toMatch(/<untrusted-text[^>]*>[\s\S]*await automations/u);
           expect(request?.message).toMatch(/<untrusted-text[^>]*>[\s\S]*wake is invalid_input/u);

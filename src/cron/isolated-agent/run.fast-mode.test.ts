@@ -379,4 +379,64 @@ describe("runCronIsolatedAgentTurn session cleanup", () => {
       });
     },
   );
+
+  it.each([
+    {
+      label: "pre-provider SQLITE_BUSY after runner entry",
+      code: "SQLITE_BUSY",
+      start: true,
+      providerStarted: false,
+      expected: { kind: "transient-preflight", preProvider: true },
+    },
+    {
+      label: "pre-provider SQLITE_LOCKED after runner entry",
+      code: "SQLITE_LOCKED",
+      start: true,
+      providerStarted: false,
+      expected: { kind: "transient-preflight", preProvider: true },
+    },
+    {
+      label: "SQLITE_BUSY before runner entry",
+      code: "SQLITE_BUSY",
+      start: false,
+      providerStarted: undefined,
+      expected: { kind: "transient-preflight", preProvider: true },
+    },
+    {
+      label: "post-provider SQLITE_BUSY without providerStarted=false",
+      code: "SQLITE_BUSY",
+      start: true,
+      providerStarted: undefined,
+      expected: { kind: "reason", reason: "unknown" },
+    },
+    {
+      label: "pre-provider SQLITE_FULL (non-lock storage error)",
+      code: "SQLITE_FULL",
+      start: true,
+      providerStarted: false,
+      expected: { kind: "reason", reason: "unknown" },
+    },
+  ])(
+    "classifies $label correctly for one-shot retries",
+    async ({ code, start, providerStarted, expected }) => {
+      h.mockRunCronFallbackPassthrough();
+      h.runEmbeddedAgentMock.mockImplementationOnce(async (runParams) => {
+        if (start) {
+          await runParams.onExecutionStarted?.();
+        }
+        const cause = Object.assign(new Error("database contention"), { code });
+        const err = new Error("Lost Codex binding lease: session-key:test", { cause });
+        if (providerStarted !== undefined) {
+          Object.assign(err, { providerStarted });
+        }
+        throw err;
+      });
+      const result = await runJob({
+        schedule: { kind: "at", at: "2026-07-27T12:00:00.000Z" },
+        delivery: { mode: "none" },
+      });
+      expect(result.status).toBe("error");
+      expect(result.errorClassification).toEqual(expected);
+    },
+  );
 });

@@ -120,6 +120,7 @@ describe("Codex attempt preparation timing", () => {
           throw failure;
         }),
       ).rejects.toBe(failure);
+      expect((failure as Error & { providerStarted?: boolean }).providerStarted).toBe(false);
       expect(warn).toHaveBeenCalledOnce();
       expect(warn.mock.calls[0]?.[1]).toMatchObject({
         stage: "tools",
@@ -129,6 +130,23 @@ describe("Codex attempt preparation timing", () => {
       expect(JSON.stringify(warn.mock.calls)).not.toContain(failure.message);
     },
   );
+
+  it("does not annotate a shared error once the attempt abort signal has fired", async () => {
+    const controller = new AbortController();
+    const sharedReason = new Error("shutdown");
+    controller.abort(sharedReason);
+    const preparation = createCodexAttemptPreparationTiming({
+      runId: "run-1",
+      sessionId: "session-1",
+      abortSignal: controller.signal,
+    });
+    await expect(
+      preparation.measure("runtime-start", async () => {
+        throw sharedReason;
+      }),
+    ).rejects.toBe(sharedReason);
+    expect("providerStarted" in sharedReason).toBe(false);
+  });
 
   it("starts the clock where the harness began loading the runtime", async () => {
     let nowMs = 1_000;

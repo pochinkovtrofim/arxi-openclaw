@@ -125,11 +125,21 @@ export function resolveCronNextRunWithLowerBound(params: {
  */
 export function holdsFailureNotificationForRetry(
   job: CronJob,
-  result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
+  result: {
+    error?: string;
+    errorClassification?: CronRunErrorClassification;
+    failureNotificationDetail?: CronFailureNotificationDetail;
+  },
   category: CronRetryOn | undefined,
 ): boolean {
   if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
     return result.failureNotificationDetail.catalogUnavailable;
+  }
+  if (
+    result.errorClassification?.kind === "transient-preflight" &&
+    result.errorClassification.preProvider === true
+  ) {
+    return true;
   }
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
     return false;
@@ -164,7 +174,13 @@ export function resolveTransientCronRetryDecision(params: {
   const retryHint =
     params.errorClassification?.kind === "session-conflict" ||
     params.errorClassification?.kind === "transient-preflight"
-      ? { retryable: params.executionStarted !== true, category: undefined }
+      ? {
+          retryable:
+            params.executionStarted !== true ||
+            (params.errorClassification.kind === "transient-preflight" &&
+              params.errorClassification.preProvider === true),
+          category: undefined,
+        }
       : resolveCronExecutionRetryHint({
           error: params.error,
           retryOn: undefined,

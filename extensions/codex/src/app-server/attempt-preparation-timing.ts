@@ -12,7 +12,10 @@ import { isCodexAppServerProfilerEnabled } from "./profiler-flag.js";
  * this attempt: the clock starts there and that load is the first stage.
  */
 export function createCodexAttemptPreparationTiming(
-  params: Pick<EmbeddedRunAttemptParamsV2, "runId" | "sessionId" | "sessionKey" | "config">,
+  params: Pick<
+    EmbeddedRunAttemptParamsV2,
+    "runId" | "sessionId" | "sessionKey" | "config" | "abortSignal"
+  >,
   runtimeLoadStartedAt?: number,
 ) {
   let trackerStartedAt = runtimeLoadStartedAt;
@@ -69,6 +72,17 @@ export function createCodexAttemptPreparationTiming(
         const result = await run();
         outcome = "completed";
         return result;
+      } catch (error) {
+        // Every measured stage runs before `ready()` hands the turn to the native provider.
+        if (
+          !params.abortSignal?.aborted &&
+          error instanceof Error &&
+          Object.isExtensible(error) &&
+          !("providerStarted" in error)
+        ) {
+          Object.assign(error, { providerStarted: false });
+        }
+        throw error;
       } finally {
         tracker.mark(stage);
         // Emit completed slow stages immediately: a later stalled stage must
