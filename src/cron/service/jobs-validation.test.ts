@@ -90,4 +90,28 @@ describe("cron trigger enablement", () => {
       "cron triggers are disabled because the operator set cron.triggers.enabled: false; remove it or set it to true",
     );
   });
+
+  it("allows one-shot at-schedule triggers only when both once and deleteAfterRun are true", () => {
+    const at = { kind: "at" as const, at: "2027-01-01T00:00:00.000Z" };
+    expect(() =>
+      assertTriggerSupport({
+        schedule: at,
+        deleteAfterRun: true,
+        trigger: { script: "json({ fire: false })", once: true },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertTriggerSupport({
+        schedule: at,
+        trigger: { script: "json({ fire: false })" },
+      }),
+    ).toThrow(/schedule\.kind="at" cannot include trigger/);
+    expect(() =>
+      assertTriggerSupport({
+        schedule: at,
+        deleteAfterRun: true,
+        trigger: { script: "json({ fire: false })" },
+      }),
+    ).toThrow(/schedule\.kind="at" cannot include trigger/);
+  });
 });

@@ -38,7 +38,12 @@ export function isFreshContextCronSessionTarget(
     typeof sessionTarget === "string" && sessionTarget.startsWith("session:")
       ? sessionTarget.slice(8).trim()
       : "";
-  return name !== "" && (freshContextSessions?.includes(name) ?? false);
+  if (name === "" || !freshContextSessions?.length) {
+    return false;
+  }
+  return freshContextSessions.some((entry) =>
+    entry.endsWith("*") ? entry.length > 1 && name.startsWith(entry.slice(0, -1)) : entry === name,
+  );
 }
 
 /**

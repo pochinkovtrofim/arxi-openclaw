@@ -573,6 +573,39 @@ describe("buildAgentSystemPrompt", () => {
     expect(prompt).toContain("belongs to this session");
   });
 
+  it("places mutable USER.md and MEMORY.md after static files and system policy sections for cache stability", () => {
+    const build = (memoryText: string) =>
+      renderPrompt({
+        toolNames: ["read", "message"],
+        contextFiles: [
+          { path: "MEMORY.md", content: memoryText },
+          { path: "TOOLS.md", content: "Tool notes" },
+          { path: "AGENTS.md", content: "Alpha" },
+          { path: "/tmp/openclaw/USER.md", content: "Shared prefs" },
+          {
+            path: "/tmp/openclaw/users/person/USER.md",
+            content: "Personal prefs",
+            personalUser: true,
+          },
+        ],
+      });
+    const first = build("Initial durable memory");
+    const second = build("Updated durable memory with new facts");
+    expect(first.indexOf("## AGENTS.md")).toBeLessThan(first.indexOf("## TOOLS.md"));
+    expect(first.indexOf("## TOOLS.md")).toBeLessThan(first.indexOf("## Tooling"));
+    expect(first.indexOf("## Tooling")).toBeLessThan(first.indexOf("## /tmp/openclaw/USER.md"));
+    expect(first.indexOf("## /tmp/openclaw/USER.md")).toBeLessThan(
+      first.indexOf("## /tmp/openclaw/users/person/USER.md"),
+    );
+    expect(first.indexOf("## /tmp/openclaw/users/person/USER.md")).toBeLessThan(
+      first.indexOf("## MEMORY.md"),
+    );
+    expect(first.indexOf("## MEMORY.md")).toBeLessThan(first.lastIndexOf("\n## Runtime\n"));
+    const splitAt = first.indexOf("# User and Memory Context");
+    expect(splitAt).toBeGreaterThan(first.indexOf("## Tooling"));
+    expect(second.slice(0, splitAt)).toBe(first.slice(0, splitAt));
+  });
+
   it("gates sub-agent orchestration guidance on available tools", () => {
     const msg = renderPrompt({ toolNames: ["message", "sessions_send"] });
     const spawn = renderPrompt({ toolNames: ["sessions_spawn"] });

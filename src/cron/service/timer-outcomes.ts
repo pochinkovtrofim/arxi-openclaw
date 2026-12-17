@@ -841,6 +841,16 @@ export function applyOutcomeToAuthoritativeJob(
       // edit owns a replacement override that must survive finalization.
       job.state.pacedNextRunAtMs = undefined;
     }
+    if (
+      job.deleteAfterRun === true &&
+      job.schedule.kind === "at" &&
+      job.trigger?.once === true &&
+      scheduleOwnership === "current"
+    ) {
+      job.enabled = false;
+      job.state.nextRunAtMs = undefined;
+      return true;
+    }
     return false;
   }
 

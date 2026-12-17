@@ -4,15 +4,21 @@ import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.
 export const PERSONAL_USER_CONTEXT_INSTRUCTIONS =
   "The personal users/<profile-id>/USER.md belongs to this session's selected person (assigned human owner, otherwise human creator). It supplements shared USER.md and overrides conflicting shared preferences, not higher-priority rules. Other participants do not change this personal context.";
 
+export const MUTABLE_PROJECT_CONTEXT_HEADING = "# User and Memory Context";
+
 const CONTEXT_FILE_ORDER = new Map<string, number>([
   ["agents.md", 10],
   ["soul.md", 20],
   ["identity.md", 30],
-  ["user.md", 40],
-  ["tools.md", 50],
-  ["bootstrap.md", 60],
+  ["tools.md", 40],
+  ["bootstrap.md", 50],
+  ["user.md", 60],
   ["memory.md", 70],
 ]);
+
+export function isMutableContextFile(basename: string): boolean {
+  return basename === "user.md" || basename === "memory.md";
+}
 
 const DEFAULT_HEARTBEAT_PROMPT_CONTEXT_BLOCK =
   /Default heartbeat prompt:\r?\n`(?:Read HEARTBEAT\.md if it exists|Follow the heartbeat monitor scratch context when provided\.)[^`\r\n]*HEARTBEAT_OK\.`/gu;
@@ -69,12 +75,16 @@ export function prepareContextFilesForPrompt<T extends EmbeddedContextFile>(
     });
 }
 
-export function buildProjectContextSection(files: ReturnType<typeof prepareContextFilesForPrompt>) {
+function renderContextFileSection(
+  files: ReturnType<typeof prepareContextFilesForPrompt>,
+  heading: string,
+  lead: string,
+) {
   if (files.length === 0) {
     return [];
   }
-  const lines = ["# Project Context", ""];
-  lines.push("Loaded project context:");
+  const lines = [heading, ""];
+  lines.push(lead);
   for (const [basename, guidance] of Object.entries({
     "soul.md": "SOUL.md: persona/tone. Follow it unless higher-priority instructions override.",
     "memory.md":
@@ -94,4 +104,24 @@ export function buildProjectContextSection(files: ReturnType<typeof prepareConte
     lines.push(`## ${file.path}`, "", sanitizeContextFileContentForPrompt(file.content), "");
   }
   return lines;
+}
+
+export function buildProjectContextSection(files: ReturnType<typeof prepareContextFilesForPrompt>) {
+  return renderContextFileSection(files, "# Project Context", "Loaded project context:");
+}
+
+export function buildMutableProjectContextSection(
+  files: ReturnType<typeof prepareContextFilesForPrompt>,
+  options: { hasStaticProjectContext?: boolean } = {},
+) {
+  if (files.length === 0) {
+    return [];
+  }
+  return options.hasStaticProjectContext
+    ? renderContextFileSection(
+        files,
+        MUTABLE_PROJECT_CONTEXT_HEADING,
+        "Loaded user and memory context:",
+      )
+    : buildProjectContextSection(files);
 }

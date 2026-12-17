@@ -169,7 +169,7 @@ export function assertScriptPayloadSupport(
 }
 
 export function assertTriggerSupport(
-  job: Pick<CronJob, "schedule" | "trigger">,
+  job: Pick<CronJob, "schedule" | "trigger" | "deleteAfterRun">,
   opts?: { cronConfig?: CronConfig; validateAuthoredTrigger?: boolean },
 ) {
   if (!job.trigger) {
@@ -180,10 +180,13 @@ export function assertTriggerSupport(
       "cron triggers are disabled because the operator set cron.triggers.enabled: false; remove it or set it to true",
     );
   }
+  const isOneShotAtTrigger =
+    job.schedule.kind === "at" && job.trigger.once === true && job.deleteAfterRun === true;
   if (
     job.schedule.kind !== "every" &&
     job.schedule.kind !== "cron" &&
-    job.schedule.kind !== "stream"
+    job.schedule.kind !== "stream" &&
+    !isOneShotAtTrigger
   ) {
     throw new Error(
       `cron triggers require an every, cron, or stream schedule; schedule.kind="${job.schedule.kind}" cannot include trigger. Remove trigger for a one-time reminder, or use a recurring every/cron schedule. No changes were saved. Retry with corrected arguments; do not report success unless the retry succeeds. If you cannot retry, tell the user the reminder was not saved.`,

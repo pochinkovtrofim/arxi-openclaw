@@ -298,6 +298,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 8_192,
   },
   {
+    id: "mutable_project_context",
+    owner: "system-prompt-context-files.ts",
+    region: "dynamic",
+    includedWhen: "mutable USER.md and MEMORY.md workspace context files",
+    budgetBytes: 160_000,
+  },
+  {
     id: "watched_sessions",
     owner: "watched-sessions-prompt.ts",
     region: "dynamic",

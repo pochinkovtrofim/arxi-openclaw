@@ -20,8 +20,6 @@ User-editable; OpenClaw loads below as Project Context.
 # Project Context
 Loaded project context:
 SOUL.md: persona/tone. Follow it unless higher-priority instructions override.
-MEMORY.md: durable non-profile facts and decisions; use when relevant unless higher-priority instructions override.
-USER.md: durable user preferences and profile directives; follow unless higher-priority instructions override.
 ## /workspace/AGENTS.md
 # AGENTS.md
 
@@ -30,14 +28,6 @@ Read SOUL.md first.
 # SOUL.md
 
 You are Pip.
-## /workspace/USER.md
-# USER.md
-
-Name: Sam.
-## /workspace/MEMORY.md
-# MEMORY.md
-
-- Sam ships on Fridays.
 ## Tooling
 Tools policy-filtered. Names case-sensitive; call exact.
 - read: Read files
@@ -151,6 +141,18 @@ Group chat: #ops. Keep replies short.
 Telegram reactions: MINIMAL.
 Only important request/confirmation or sparse genuine sentiment.
 Never routine messages/own replies. Max ~1 per 5-10 exchanges.
+# User and Memory Context
+Loaded user and memory context:
+MEMORY.md: durable non-profile facts and decisions; use when relevant unless higher-priority instructions override.
+USER.md: durable user preferences and profile directives; follow unless higher-priority instructions override.
+## /workspace/USER.md
+# USER.md
+
+Name: Sam.
+## /workspace/MEMORY.md
+# MEMORY.md
+
+- Sam ships on Fridays.
 ## Runtime
 Current model identity: fake/fake-model. If asked what model you are, answer with this value for the current run.
 Reasoning=off; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.

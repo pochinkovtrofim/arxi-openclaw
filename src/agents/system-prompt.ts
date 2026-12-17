@@ -43,8 +43,10 @@ import { filterProjectScopedCuratedContextFiles } from "./project-memory-bootstr
 import { buildPromisedWorkPromptSection } from "./promised-work-prompt.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
 import {
+  buildMutableProjectContextSection,
   buildProjectContextSection,
   isBootstrapContextFile,
+  isMutableContextFile,
   prepareContextFilesForPrompt,
 } from "./system-prompt-context-files.js";
 import type {
@@ -436,6 +438,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   );
   // Cache keys and bootstrap checks retain the original ordered file objects.
   const contextFiles = preparedContextFiles.map(({ file }) => file);
+  const staticContextFiles = preparedContextFiles.filter(
+    ({ basename }) => !isMutableContextFile(basename),
+  );
+  const mutableContextFiles = preparedContextFiles.filter(({ basename }) =>
+    isMutableContextFile(basename),
+  );
   const bootstrapSystemPromptSections = buildBootstrapSystemPromptSection({
     bootstrapMode: params.bootstrapMode,
     bootstrapCompleted: params.bootstrapCompleted,
@@ -479,7 +487,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       "User-editable; OpenClaw loads below as Project Context.",
     ],
     reasoning_format: () => reasoningHint && ["## Reasoning Format", reasoningHint],
-    project_context: () => buildProjectContextSection(preparedContextFiles),
+    project_context: () => buildProjectContextSection(staticContextFiles),
     // Admitted capabilities and refreshed catalogs belong to this run. Keep whole
     // instruction sections at system authority without rewriting cached project context.
     tooling: () =>
@@ -717,6 +725,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       return ["## Reactions", guidanceText];
     },
     provider_dynamic_suffix: () => providerDynamicSuffix,
+    // Mutable USER.md and MEMORY.md stay after static instructions/tooling/skills
+    // so memory updates preserve the cached prefix of the dynamic prompt sections.
+    mutable_project_context: () =>
+      buildMutableProjectContextSection(mutableContextFiles, {
+        hasStaticProjectContext: staticContextFiles.length > 0,
+      }),
     // Watched sessions change rarely but per-session; keep them below the cache
     // boundary so the shared stable prefix stays byte-identical across sessions.
     watched_sessions: () => buildWatchedSessionsPromptLines(params.preparedWatchedSessions),

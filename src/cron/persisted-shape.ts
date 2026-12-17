@@ -259,11 +259,14 @@ export function getInvalidPersistedCronJobReason(
     if (!trigger || typeof trigger !== "object" || Array.isArray(trigger)) {
       return "invalid-trigger";
     }
-    const script = (trigger as Record<string, unknown>).script;
+    const triggerRecord = trigger as Record<string, unknown>;
+    const script = triggerRecord.script;
+    const isOneShotAtTrigger =
+      scheduleKind === "at" && triggerRecord.once === true && candidate.deleteAfterRun === true;
     if (
       typeof script !== "string" ||
       script.trim().length === 0 ||
-      scheduleKind === "at" ||
+      (scheduleKind === "at" && !isOneShotAtTrigger) ||
       scheduleKind === "on-exit" ||
       scheduleKind === "event"
     ) {

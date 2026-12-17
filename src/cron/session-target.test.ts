@@ -18,6 +18,18 @@ describe("cron session target helpers", () => {
     );
   });
 
+  it("matches trailing * prefix wildcards for fresh-context session targets", () => {
+    const names = ["arxi-proactive-steward", "arxi-interest-watch-*", "*"];
+    expect(isFreshContextCronSessionTarget(names, "session:arxi-interest-watch-abc123")).toBe(true);
+    expect(isFreshContextCronSessionTarget(names, "session: arxi-interest-watch-9 ")).toBe(true);
+    expect(isFreshContextCronSessionTarget(names, "session:arxi-interest-watch")).toBe(false);
+    expect(isFreshContextCronSessionTarget(names, "session:other-arxi-interest-watch-1")).toBe(
+      false,
+    );
+    expect(isFreshContextCronSessionTarget(["*"], "session:anything")).toBe(false);
+    expect(isFreshContextCronSessionTarget(names, "isolated")).toBe(false);
+  });
+
   it("extracts and trims persistent session targets", () => {
     expect(resolveCronSessionTargetSessionKey("session: agent:main:telegram:direct:123 ")).toBe(
       "agent:main:telegram:direct:123",

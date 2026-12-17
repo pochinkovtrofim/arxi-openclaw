@@ -131,14 +131,27 @@ function buildToolsEntries(
 }
 
 const PROJECT_CONTEXT_START = "\n# Project Context\n";
+const MUTABLE_PROJECT_CONTEXT_START = "\n# User and Memory Context\n";
+const RUNTIME_SECTION_START = "\n## Runtime\n";
+const WATCHED_SESSIONS_START = "\n## Watched Sessions\n";
 
-// Arxi renders the workspace files at the head of the suffix below the cache
-// boundary (system-prompt.ts), so that boundary no longer ends them. The
-// builder's own Tooling section is the first thing after them, and it is
-// rendered whenever Skills is; a file's own headings come before it.
+// Arxi renders static workspace files at the head of the suffix below the cache
+// boundary (system-prompt.ts) before Tooling, and mutable USER.md/MEMORY.md
+// context after static policy/tooling/skills sections before Runtime.
 function renderedProjectContextEnd(prompt: string, start: number): number {
   const tooling = prompt.lastIndexOf(`\n${TOOLING_SECTION_OPENING.join("\n")}\n`);
   return tooling > start ? tooling : -1;
+}
+
+function renderedTrailingContextEnd(prompt: string, start: number): number {
+  const watched = prompt.lastIndexOf(WATCHED_SESSIONS_START);
+  const runtime = prompt.lastIndexOf(RUNTIME_SECTION_START);
+  const validWatched = watched >= start ? watched : -1;
+  const validRuntime = runtime >= start ? runtime : -1;
+  if (validWatched !== -1 && (validRuntime === -1 || validWatched < validRuntime)) {
+    return validWatched;
+  }
+  return validRuntime;
 }
 
 function buildDeferredToolsReport(
@@ -168,17 +181,32 @@ function buildDeferredToolsReport(
 }
 
 function measureRenderedProjectContextChars(systemPrompt: string): number {
-  // Project Context ends before the run-scoped capability and catalog instructions.
+  let total = 0;
+  // Project Context ends before the run-scoped capability and catalog instructions
+  // (or before Runtime/Watched Sessions when only mutable context files are present).
   const start = systemPrompt.indexOf(PROJECT_CONTEXT_START);
-  if (start === -1) {
-    return 0;
+  if (start !== -1) {
+    const boundary = systemPrompt.indexOf(
+      SYSTEM_PROMPT_CACHE_BOUNDARY,
+      start + PROJECT_CONTEXT_START.length,
+    );
+    const end =
+      boundary !== -1
+        ? boundary
+        : renderedProjectContextEnd(systemPrompt, start) !== -1
+          ? renderedProjectContextEnd(systemPrompt, start)
+          : renderedTrailingContextEnd(systemPrompt, start + PROJECT_CONTEXT_START.length);
+    total += (end === -1 ? systemPrompt.length : end) - start;
   }
-  const boundary = systemPrompt.indexOf(
-    SYSTEM_PROMPT_CACHE_BOUNDARY,
-    start + PROJECT_CONTEXT_START.length,
-  );
-  const end = boundary === -1 ? renderedProjectContextEnd(systemPrompt, start) : boundary;
-  return (end === -1 ? systemPrompt.length : end) - start;
+  const mutableStart = systemPrompt.lastIndexOf(MUTABLE_PROJECT_CONTEXT_START);
+  if (mutableStart !== -1) {
+    const mutableEnd = renderedTrailingContextEnd(
+      systemPrompt,
+      mutableStart + MUTABLE_PROJECT_CONTEXT_START.length,
+    );
+    total += (mutableEnd === -1 ? systemPrompt.length : mutableEnd) - mutableStart;
+  }
+  return total;
 }
 
 function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string): string {
@@ -189,10 +217,14 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
   // The renderer places the catalog after this boundary. Workspace examples and
   // provider headings in the stable prefix are not the rendered Skills section.
   const suffix = splitSystemPromptCacheBoundary(systemPrompt)?.dynamicSuffix ?? systemPrompt;
-  // Nor is a workspace file's own Skills heading in the suffix: with the files
-  // there, the rendered section stands after them.
+  // Skip static project context files that stand before Tooling/Skills, while keeping
+  // Skills searchable when only mutable context files exist after Skills.
   const files = suffix.indexOf(PROJECT_CONTEXT_START);
-  const filesEnd = files === -1 ? 0 : renderedProjectContextEnd(suffix, files);
+  const tooling = suffix.lastIndexOf(`\n${TOOLING_SECTION_OPENING.join("\n")}\n`);
+  const filesEnd =
+    files === -1 || (tooling !== -1 && files > tooling)
+      ? 0
+      : renderedProjectContextEnd(suffix, files);
   if (filesEnd === -1) {
     return "";
   }

@@ -43,4 +43,16 @@ describe("persisted cron trigger shape", () => {
       ),
     ).toBe("invalid-trigger");
   });
+
+  it("accepts one-shot at triggers when both once and deleteAfterRun are true", () => {
+    expect(
+      getInvalidPersistedCronJobReason(
+        candidate({
+          schedule: { kind: "at", at: "2026-08-01T00:00:00.000Z" },
+          deleteAfterRun: true,
+          trigger: { script: "json({ fire: false })", once: true },
+        }),
+      ),
+    ).toBeNull();
+  });
 });

@@ -433,6 +433,25 @@ describe("cron trigger evaluation", () => {
     expect(readHistory(h.storePath, job.id)).toHaveLength(1);
   });
 
+  it("deletes a one-shot deleteAfterRun at-schedule trigger job when its once trigger finishes without firing", async () => {
+    const script = "return { fire: false }";
+    const h = await createHarness({
+      evaluateCronTrigger: async () => evaluated(false),
+    });
+    const dueAt = Date.now() + 60_000;
+    const job = await h.cron.add(
+      watcher({
+        schedule: { kind: "at", at: new Date(dueAt).toISOString() },
+        deleteAfterRun: true,
+        trigger: { script, once: true },
+        delivery: { mode: "none" },
+      }),
+    );
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)).toBeUndefined();
+    expect(readHistory(h.storePath, job.id)).toHaveLength(0);
+  });
+
   it("appends the fired trigger message to the main payload and history", async () => {
     const h = await createHarness({
       evaluateCronTrigger: async () =>
