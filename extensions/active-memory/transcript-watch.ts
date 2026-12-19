@@ -39,57 +39,143 @@ export async function readMergedActiveMemoryTranscriptState(params: {
   return { searchDebug, hasUsableMemoryResult, hasUnavailableMemorySearchResult };
 }
 
-async function readTerminalMemorySearchResult(
-  source: ActiveMemoryTranscriptSource,
-  toolsAllow: readonly string[],
-): Promise<TerminalMemorySearchResult | undefined> {
-  // memory_get consumes a path discovered by another tool; it is not an
-  // independent fallback that should delay terminal unavailability.
-  const recallPathNames = new Set(
-    toolsAllow
-      .map((toolName) => normalizeLowercaseStringOrEmpty(toolName))
-      .filter((toolName) => toolName && toolName !== "memory_get"),
-  );
-  if (recallPathNames.size === 0) {
+type TerminalMemorySearchSourceState = {
+  cursor?: string;
+  unavailablePathNames: Set<string>;
+  hasUsableMemoryResult: boolean;
+  searchDebug?: ActiveMemorySearchDebug;
+};
+
+function buildTranscriptSourceKey(source: ActiveMemoryTranscriptSource): string {
+  return JSON.stringify([
+    source.agentId ?? "",
+    source.sessionId,
+    source.sessionKey,
+    source.storePath ?? "",
+    source.threadId ?? "",
+  ]);
+}
+
+function createTerminalMemorySearchSourceState(): TerminalMemorySearchSourceState {
+  return {
+    unavailablePathNames: new Set<string>(),
+    hasUsableMemoryResult: false,
+  };
+}
+
+function resetTerminalMemorySearchSourceState(
+  state: TerminalMemorySearchSourceState,
+  cursor?: string,
+): void {
+  state.cursor = cursor;
+  state.unavailablePathNames.clear();
+  state.hasUsableMemoryResult = false;
+  state.searchDebug = undefined;
+}
+
+async function advanceTerminalMemorySearchSourceState(params: {
+  source: ActiveMemoryTranscriptSource;
+  state: TerminalMemorySearchSourceState;
+  toolsAllow: readonly string[];
+  recallPathNames: ReadonlySet<string>;
+  signal: AbortSignal;
+}): Promise<TerminalMemorySearchResult | undefined> {
+  let retriedReset = false;
+  while (!params.signal.aborted) {
+    const previousCursor = params.state.cursor;
+    const outcome = await streamActiveMemoryTranscriptRecords({
+      source: params.source,
+      cursor: previousCursor,
+      onRecord: (record) => {
+        const result = readMemoryResultFromSessionRecord(record, params.toolsAllow);
+        params.state.hasUsableMemoryResult ||= result.hasUsableMemoryResult;
+        params.state.searchDebug = result.searchDebug ?? params.state.searchDebug;
+        const toolName = result.toolName;
+        if (!toolName || !params.recallPathNames.has(toolName)) {
+          return false;
+        }
+        if (result.terminalUnavailable) {
+          params.state.unavailablePathNames.add(toolName);
+        } else {
+          params.state.unavailablePathNames.delete(toolName);
+        }
+        return false;
+      },
+    });
+    if (params.signal.aborted) {
+      return undefined;
+    }
+    if (outcome.kind === "reset") {
+      resetTerminalMemorySearchSourceState(params.state, outcome.cursor);
+      if (retriedReset) {
+        return undefined;
+      }
+      retriedReset = true;
+      continue;
+    }
+    if (outcome.kind !== "page") {
+      return undefined;
+    }
+    if (!outcome.stoppedEarly && outcome.cursor !== undefined) {
+      params.state.cursor = outcome.cursor;
+    }
+    const shouldDrainNextPage =
+      outcome.hasMore &&
+      !outcome.stoppedEarly &&
+      outcome.requiredBytes === undefined &&
+      outcome.eventCount > 0 &&
+      outcome.cursor !== undefined &&
+      outcome.cursor !== previousCursor;
+    if (!shouldDrainNextPage) {
+      break;
+    }
+  }
+  if (params.signal.aborted) {
     return undefined;
   }
-  const unavailablePathNames = new Set<string>();
-  let hasUsableMemoryResult = false;
-  let searchDebug: ActiveMemorySearchDebug | undefined;
-  await streamActiveMemoryTranscriptRecords({
-    source,
-    onRecord: (record) => {
-      const result = readMemoryResultFromSessionRecord(record, toolsAllow);
-      hasUsableMemoryResult ||= result.hasUsableMemoryResult;
-      searchDebug = result.searchDebug ?? searchDebug;
-      const toolName = result.toolName;
-      if (!toolName || !recallPathNames.has(toolName)) {
-        return false;
-      }
-      if (result.terminalUnavailable) {
-        unavailablePathNames.add(toolName);
-      } else {
-        unavailablePathNames.delete(toolName);
-      }
-      return false;
-    },
-  });
-  if (unavailablePathNames.size !== recallPathNames.size) {
+  if (params.state.unavailablePathNames.size !== params.recallPathNames.size) {
     return undefined;
   }
   return {
     status: "unavailable",
-    hasUsableMemoryResult,
-    searchDebug,
+    hasUsableMemoryResult: params.state.hasUsableMemoryResult,
+    searchDebug: params.state.searchDebug,
   };
 }
 
-async function readTerminalMemorySearchResultFromSources(
-  sources: readonly ActiveMemoryTranscriptSource[],
-  toolsAllow: readonly string[],
-): Promise<TerminalMemorySearchResult | undefined> {
-  for (const source of sources) {
-    const result = await readTerminalMemorySearchResult(source, toolsAllow);
+async function pollTerminalMemorySearchResultFromSources(params: {
+  sources: readonly ActiveMemoryTranscriptSource[];
+  sourceStates: Map<string, TerminalMemorySearchSourceState>;
+  toolsAllow: readonly string[];
+  recallPathNames: ReadonlySet<string>;
+  signal: AbortSignal;
+}): Promise<TerminalMemorySearchResult | undefined> {
+  const activeSourceKeys = new Set<string>();
+  for (const source of params.sources) {
+    activeSourceKeys.add(buildTranscriptSourceKey(source));
+  }
+  for (const key of params.sourceStates.keys()) {
+    if (!activeSourceKeys.has(key)) {
+      params.sourceStates.delete(key);
+    }
+  }
+  for (const source of params.sources) {
+    if (params.signal.aborted) {
+      return undefined;
+    }
+    const key = buildTranscriptSourceKey(source);
+    let state = params.sourceStates.get(key);
+    if (!state) {
+      state = createTerminalMemorySearchSourceState();
+      params.sourceStates.set(key, state);
+    }
+    const result = await advanceTerminalMemorySearchSourceState({
+      source,
+      state,
+      toolsAllow: params.toolsAllow,
+      recallPathNames: params.recallPathNames,
+      signal: params.signal,
+    });
     if (result) {
       return result;
     }
@@ -110,13 +196,30 @@ export function watchTerminalMemorySearchResult(params: {
     reject: rejectWatch,
   } = createDeferred<TerminalMemorySearchResult>();
   const stop = () => controller.abort();
+  // memory_get consumes a path discovered by another tool; it is not an
+  // independent fallback that should delay terminal unavailability.
+  const recallPathNames = new Set(
+    params.toolsAllow
+      .map((toolName) => normalizeLowercaseStringOrEmpty(toolName))
+      .filter((toolName) => toolName && toolName !== "memory_get"),
+  );
+  if (recallPathNames.size === 0) {
+    return {
+      promise,
+      stop,
+    };
+  }
+  const sourceStates = new Map<string, TerminalMemorySearchSourceState>();
   const poll = async () => {
     while (!signal.aborted) {
       try {
-        const result = await readTerminalMemorySearchResultFromSources(
-          params.getTranscriptSources(),
-          params.toolsAllow,
-        );
+        const result = await pollTerminalMemorySearchResultFromSources({
+          sources: params.getTranscriptSources(),
+          sourceStates,
+          toolsAllow: params.toolsAllow,
+          recallPathNames,
+          signal,
+        });
         // Execution can settle while this transcript read is still in flight.
         if (signal.aborted) {
           return;

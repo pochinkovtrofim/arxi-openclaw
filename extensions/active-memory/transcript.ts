@@ -46,31 +46,66 @@ export function resolveTranscriptReadLimits(
   };
 }
 
+export type StreamActiveMemoryTranscriptRecordsResult =
+  | {
+      kind: "page";
+      cursor?: string;
+      hasMore: boolean;
+      eventCount: number;
+      requiredBytes?: number;
+      stoppedEarly: boolean;
+    }
+  | {
+      kind: "reset";
+      cursor: string;
+    }
+  | {
+      kind: "missing";
+    }
+  | {
+      kind: "error";
+    };
+
 export async function streamActiveMemoryTranscriptRecords(params: {
   source: ActiveMemoryTranscriptSource;
+  cursor?: string;
   limits?: TranscriptReadLimits;
   onRecord: (record: unknown) => boolean | void;
-}): Promise<void> {
+}): Promise<StreamActiveMemoryTranscriptRecordsResult> {
   const limits = resolveTranscriptReadLimits(params.limits);
   let page: Awaited<ReturnType<typeof readSessionTranscriptRawDelta>>;
   try {
     page = await readSessionTranscriptRawDelta({
       ...params.source,
+      ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
       maxBytes: limits.maxBytes,
       maxEvents: limits.maxLines,
     });
   } catch (error) {
     rethrowIncognitoSessionError(error);
-    return;
+    return { kind: "error" };
+  }
+  if (page.kind === "reset") {
+    return { kind: "reset", cursor: page.cursor };
   }
   if (page.kind !== "page") {
-    return;
+    return { kind: "missing" };
   }
+  let stoppedEarly = false;
   for (const { event } of page.events) {
     if (params.onRecord(event)) {
+      stoppedEarly = true;
       break;
     }
   }
+  return {
+    kind: "page",
+    cursor: page.cursor,
+    hasMore: Boolean(page.hasMore),
+    eventCount: page.events.length,
+    ...(page.requiredBytes !== undefined ? { requiredBytes: page.requiredBytes } : {}),
+    stoppedEarly,
+  };
 }
 
 function resolveToolResultMessage(value: unknown): Record<string, unknown> | undefined {
