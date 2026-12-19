@@ -559,8 +559,8 @@ it("stops observing opaque receipts when existing warm subscriptions expire", as
   const receipt = structuredClone(await submissionStore.read());
   const reads = () =>
     client.request.mock.calls.filter(([method]) => method === "thread/read").length;
-  // The existing client-runtime owner expires unprotected subscriptions after 30 minutes.
-  await vi.advanceTimersByTimeAsync(30 * 60_000);
+  // The existing client-runtime owner expires unprotected subscriptions after four hours.
+  await vi.advanceTimersByTimeAsync(4 * 60 * 60_000);
   expect(hasCodexAppServerLiveThread(client.client, "parent-thread")).toBe(false);
   expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(false);
   expect(unsubscribe.mock.calls.map(([id]) => id).toSorted()).toEqual([

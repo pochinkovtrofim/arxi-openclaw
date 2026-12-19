@@ -53,8 +53,8 @@ type ClientRuntime = ThreadOwnershipState &
     onThreadOwnershipChange?: () => void;
   };
 
-/** Match Codex's native grace window without retaining inactive conversations indefinitely. */
-const CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS = 30 * 60_000;
+/** Keep a conversation loaded across the hours between an Owner's messages; resuming costs 0.4-1.7 s per turn. */
+const CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS = 4 * 60 * 60_000;
 /** Native-child parents are active ownership, so only otherwise-idle threads count against this cap. */
 const CODEX_APP_SERVER_LIVE_THREAD_MAX_IDLE = 64;
 /** Return a deterministic error before Codex cancels its ten-second external-auth request. */
