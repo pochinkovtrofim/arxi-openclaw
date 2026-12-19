@@ -90,6 +90,13 @@ export function createCodexAttemptPreparationTiming(
         log(stage, outcome);
       }
     },
+    /**
+     * Times one step inside the stage being measured; it reports as its own stage
+     * and the enclosing stage keeps its whole duration.
+     */
+    measureStep<T>(stage: string, run: () => Promise<T>): Promise<T> {
+      return tracker.measure(stage, run);
+    },
     ready() {
       reportPreparationStages();
       log("native-turn-handoff", "ready");

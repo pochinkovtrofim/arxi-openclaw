@@ -255,4 +255,45 @@ describe("Codex attempt preparation timing", () => {
       }
     }
   });
+
+  it("reports context steps nested inside the whole context stage", async () => {
+    let nowMs = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    vi.spyOn(diagnostics, "areDiagnosticsEnabledForProcess").mockReturnValue(true);
+    const reported: Extract<diagnostics.DiagnosticEventPayload, { type: "context.stages" }>[] = [];
+    const unsubscribe = diagnostics.onInternalDiagnosticEvent((event) => {
+      if (event.type === "context.stages") {
+        reported.push(event);
+      }
+    });
+    const runTrace = diagnostics.createDiagnosticTraceContext();
+    const preparation = runWithDiagnosticTraceContext(runTrace, () =>
+      createCodexAttemptPreparationTiming({ runId: "run-1", sessionId: "session-1" }),
+    );
+    await preparation.measure("tools", () => {
+      nowMs += 10;
+    });
+    await preparation.measure("context", async () => {
+      nowMs += 1;
+      await preparation.measureStep("context-history", async () => {
+        nowMs += 200;
+      });
+      await preparation.measureStep("context-workspace", async () => {
+        nowMs += 300;
+      });
+      nowMs += 4;
+    });
+    preparation.ready();
+    await diagnostics.waitForDiagnosticEventsDrained();
+    unsubscribe();
+
+    const stages = reported[0]?.stages ?? [];
+    expect(stages.map((stage) => [stage.name, stage.startedAt, stage.endedAt])).toEqual([
+      ["tools", 1_000, 1_010],
+      ["context-history", 1_011, 1_211],
+      ["context-workspace", 1_211, 1_511],
+      ["context", 1_010, 1_515],
+      ["native-turn-handoff", 1_515, 1_515],
+    ]);
+  });
 });

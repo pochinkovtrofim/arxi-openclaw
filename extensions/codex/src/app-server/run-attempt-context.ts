@@ -32,9 +32,13 @@ import {
   resolveCodexOpenClawBaseInstructions,
 } from "./thread-prompt.js";
 
+/** Times one step of context preparation as a stage nested inside the caller's `context` stage. */
+type MeasureContextStep = <T>(stage: string, run: () => Promise<T>) => Promise<T>;
+
 export async function prepareCodexAttemptContext(
   runtime: CodexAttemptRuntime,
   attemptTools: CodexAttemptTools,
+  measureStep: MeasureContextStep = (_stage, run) => run(),
 ) {
   const {
     connection,
@@ -83,7 +87,7 @@ export async function prepareCodexAttemptContext(
     messages:
       !activeContextEngine && initialStartupBindingHadInactiveThreadBootstrap
         ? []
-        : ((await readFencedHistory()) ?? []),
+        : ((await measureStep("context-history", readFencedHistory)) ?? []),
   };
   const hadSessionTranscriptState = historyState.messages.length > 0;
   const hookContextWindowFields = {
@@ -160,47 +164,52 @@ export async function prepareCodexAttemptContext(
       tokenBudget: effectiveContextTokenBudget,
     });
   if (activeContextEngine) {
-    await bootstrapHarnessContextEngine({
-      hadSessionFile: hadSessionTranscriptState,
-      contextEngine: activeContextEngine,
-      ...(runtimeParams.authoredContextTokenCap && effectiveContextTokenBudget
-        ? { tokenBudget: effectiveContextTokenBudget }
-        : {}),
-      sessionId: runtimeParams.sessionId,
-      sessionKey: contextSessionKey,
-      sessionFile: runtimeParams.sessionFile,
-      sessionTarget: params.sessionTarget,
-      runtimeContext: buildActiveContextEngineRuntimeContext(),
-      transcriptReadFence: params.userTurnTranscriptRecorder?.getAdmissionReceipt(),
-      contextEngineHostSupport: CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
-      providerId: effectiveRuntimeProviderId,
-      requestedModelId: usesSupervisionConnection ? undefined : params.requestedModelId,
-      modelId: effectiveRuntimeModelId,
-      fallbackReason: usesSupervisionConnection ? undefined : params.fallbackReason,
-      degradedReason: usesSupervisionConnection ? undefined : params.degradedReason,
-      runMaintenance: runHarnessContextEngineMaintenance,
-      config: params.config,
-      warn: (message) => embeddedAgentLog.warn(message),
-    });
-    historyState.messages = (await readFencedHistory()) ?? historyState.messages;
+    await measureStep("context-engine", () =>
+      bootstrapHarnessContextEngine({
+        hadSessionFile: hadSessionTranscriptState,
+        contextEngine: activeContextEngine,
+        ...(runtimeParams.authoredContextTokenCap && effectiveContextTokenBudget
+          ? { tokenBudget: effectiveContextTokenBudget }
+          : {}),
+        sessionId: runtimeParams.sessionId,
+        sessionKey: contextSessionKey,
+        sessionFile: runtimeParams.sessionFile,
+        sessionTarget: params.sessionTarget,
+        runtimeContext: buildActiveContextEngineRuntimeContext(),
+        transcriptReadFence: params.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+        contextEngineHostSupport: CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
+        providerId: effectiveRuntimeProviderId,
+        requestedModelId: usesSupervisionConnection ? undefined : params.requestedModelId,
+        modelId: effectiveRuntimeModelId,
+        fallbackReason: usesSupervisionConnection ? undefined : params.fallbackReason,
+        degradedReason: usesSupervisionConnection ? undefined : params.degradedReason,
+        runMaintenance: runHarnessContextEngineMaintenance,
+        config: params.config,
+        warn: (message) => embeddedAgentLog.warn(message),
+      }),
+    );
+    historyState.messages =
+      (await measureStep("context-history-reread", readFencedHistory)) ?? historyState.messages;
   }
   // The admission fence intentionally excludes this logical turn's committed results.
   historyState.messages.push(...(params.pluginRuntimeRefreshMessages ?? []));
-  const workspaceBootstrapContext = await buildCodexWorkspaceBootstrapContext({
-    params: runtimeParams,
-    agentWorkspaceDeveloperInstructions:
-      connection.mutable.startupBinding?.agentWorkspaceDeveloperInstructions,
-    resolvedWorkspace: runtimeParams.bootstrapWorkspaceDir ?? resolvedWorkspace,
-    executionWorkspace: resolvedWorkspace,
-    effectiveWorkspace,
-    sessionKey: contextSessionKey,
-    sessionAgentId,
-    tools: toolBridge.availableSpecs,
-    ringZeroActive:
-      isHostScopedAgentToolActive("openclaw") &&
-      isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),
-    sandboxed: sandbox?.enabled === true,
-  });
+  const workspaceBootstrapContext = await measureStep("context-workspace", () =>
+    buildCodexWorkspaceBootstrapContext({
+      params: runtimeParams,
+      agentWorkspaceDeveloperInstructions:
+        connection.mutable.startupBinding?.agentWorkspaceDeveloperInstructions,
+      resolvedWorkspace: runtimeParams.bootstrapWorkspaceDir ?? resolvedWorkspace,
+      executionWorkspace: resolvedWorkspace,
+      effectiveWorkspace,
+      sessionKey: contextSessionKey,
+      sessionAgentId,
+      tools: toolBridge.availableSpecs,
+      ringZeroActive:
+        isHostScopedAgentToolActive("openclaw") &&
+        isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),
+      sandboxed: sandbox?.enabled === true,
+    }),
+  );
   const agentWorkspaceDeveloperInstructions = workspaceBootstrapContext.threadDeveloperInstructions;
   const skillsInstructions = renderCodexSkillsInstructions({
     attempt: runtimeParams,
@@ -237,16 +246,18 @@ export async function prepareCodexAttemptContext(
     nativeModelProvider:
       startupBinding?.connectionScope === "supervision" ? startupBinding.modelProvider : undefined,
   });
-  const watchedSessionsContext = await prepareCodexWatchedSessionsContext({
-    attempt: runtimeParams,
-    dynamicTools: toolBridge.availableSpecs,
-    sessionKey: contextSessionKey,
-    sandboxed: sandbox?.enabled === true,
-    assertCurrent: () => {
-      connection.runAbortController.signal.throwIfAborted();
-      connection.assertCurrent();
-    },
-  });
+  const watchedSessionsContext = await measureStep("context-watched", () =>
+    prepareCodexWatchedSessionsContext({
+      attempt: runtimeParams,
+      dynamicTools: toolBridge.availableSpecs,
+      sessionKey: contextSessionKey,
+      sandboxed: sandbox?.enabled === true,
+      assertCurrent: () => {
+        connection.runAbortController.signal.throwIfAborted();
+        connection.assertCurrent();
+      },
+    }),
+  );
   const buildOpenClawPromptContext = (includeWorkspaceReferences: boolean) =>
     buildCodexOpenClawPromptContext({
       params: runtimeParams,

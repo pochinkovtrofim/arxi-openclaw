@@ -83,7 +83,7 @@ export async function runCodexAppServerAttempt(
       // Tool preparation transfers these leases before context or native startup can fail.
       try {
         const attemptContext = await preparation.measure("context", () =>
-          prepareCodexAttemptContext(runtime, attemptTools),
+          prepareCodexAttemptContext(runtime, attemptTools, preparation.measureStep),
         );
         const attemptPrompt = await preparation.measure("prompt", () =>
           prepareCodexAttemptPrompt(attemptContext),
