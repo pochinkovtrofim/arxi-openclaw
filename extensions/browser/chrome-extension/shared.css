@@ -1,0 +1,10 @@
+:root {
+  --primary-bg: #c43516;
+  --primary-fg: #ffffff;
+}
+
+.primary {
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+  font-weight: 600;
+}

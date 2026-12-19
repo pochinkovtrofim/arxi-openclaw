@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>OpenClaw Browser Settings</title>
+    <link rel="stylesheet" href="shared.css" />
     <style>
       :root {
         color-scheme: light dark;
@@ -63,11 +64,6 @@
         border-radius: 8px;
         cursor: pointer;
       }
-      .primary {
-        background: #ff5a36;
-        color: white;
-        font-weight: 600;
-      }
       .danger {
         background: #633128;
         color: white;
@@ -84,64 +80,77 @@
     </style>
   </head>
   <body>
-    <h1>OpenClaw Browser Settings</h1>
-    <p class="muted">
-      The extension only relays browser automation. Pairing keys and URLs are never shown here.
-    </p>
-
-    <section id="retiredCustody" class="hidden">
-      <h2>Automation paused</h2>
-      <p>Automation is paused to protect a pre-upgrade copilot session.</p>
+    <header>
+      <h1>OpenClaw Browser Settings</h1>
       <p class="muted">
-        Confirm old runs are finished, then use
-        <strong>Disconnect and disable automatic setup</strong> to discard retired recovery state,
-        followed by <strong>Use local OpenClaw</strong> to reconnect.
+        The extension only relays browser automation. Pairing keys and URLs are never shown here.
       </p>
-    </section>
+    </header>
 
-    <section>
-      <h2>Connection</h2>
-      <p id="connectionStatus" class="status">Checking…</p>
-      <p id="bootstrapStatus" class="muted"></p>
-      <label><input id="automaticSetup" type="checkbox" /> Use automatic local setup</label>
-      <button id="useLocal" class="primary" type="button">Use local OpenClaw</button>
-    </section>
+    <main>
+      <section id="retiredCustody" class="hidden">
+        <h2>Automation paused</h2>
+        <p>Automation is paused to protect a pre-upgrade copilot session.</p>
+        <p class="muted">
+          Confirm old runs are finished, then use
+          <strong>Disconnect and disable automatic setup</strong> to discard retired recovery state,
+          followed by <strong>Use local OpenClaw</strong> to reconnect.
+        </p>
+      </section>
 
-    <section>
-      <h2>Access</h2>
-      <label for="accessMode">Browser access mode</label>
-      <select id="accessMode">
-        <option value="all">All tabs</option>
-        <option value="selected">Selected tabs</option>
-      </select>
-    </section>
+      <section>
+        <h2>Connection</h2>
+        <p id="connectionStatus" class="status" role="status" aria-live="polite" aria-atomic="true">
+          Checking…
+        </p>
+        <p
+          id="bootstrapStatus"
+          class="muted"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        ></p>
+        <label><input id="automaticSetup" type="checkbox" /> Use automatic local setup</label>
+        <button id="useLocal" class="primary" type="button">Use local OpenClaw</button>
+      </section>
 
-    <section>
-      <h2>Advanced manual pairing</h2>
-      <p class="muted">
-        Use this only for a direct remote Gateway or when automatic setup reports that manual action
-        is required.
-      </p>
-      <textarea
-        id="pairingString"
-        spellcheck="false"
-        placeholder="Paste the pairing string"
-      ></textarea>
-      <button id="pair" type="button">Pair manually</button>
-    </section>
+      <section>
+        <h2>Access</h2>
+        <label for="accessMode">Browser access mode</label>
+        <select id="accessMode">
+          <option value="all">All tabs</option>
+          <option value="selected">Selected tabs</option>
+        </select>
+      </section>
 
-    <section>
-      <h2>Diagnostics</h2>
-      <p class="muted">
-        <code>openclaw browser extension status --json</code><br /><code
-          >openclaw browser doctor --browser-profile chrome</code
-        >
-      </p>
-      <button id="disconnect" class="danger" type="button">
-        Disconnect and disable automatic setup
-      </button>
-    </section>
-    <p id="message" class="status"></p>
+      <section>
+        <h2>Advanced manual pairing</h2>
+        <p class="muted">
+          Use this only for a direct remote Gateway or when automatic setup reports that manual
+          action is required.
+        </p>
+        <label for="pairingString">Pairing string</label>
+        <textarea
+          id="pairingString"
+          spellcheck="false"
+          placeholder="Paste the pairing string"
+        ></textarea>
+        <button id="pair" type="button">Pair manually</button>
+      </section>
+
+      <section>
+        <h2>Diagnostics</h2>
+        <p class="muted">
+          <code>openclaw browser extension status --json</code><br /><code
+            >openclaw browser doctor --browser-profile chrome</code
+          >
+        </p>
+        <button id="disconnect" class="danger" type="button">
+          Disconnect and disable automatic setup
+        </button>
+      </section>
+      <p id="message" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </main>
     <script type="module" src="options.js"></script>
   </body>
 </html>
