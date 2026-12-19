@@ -13,6 +13,7 @@ import { add, remove, removeAgentJobsTransactional, update } from "./ops-mutatio
 import { list } from "./ops-read.js";
 import { run } from "./ops-run.js";
 import { createOkIsolatedCronStateFactory } from "./ops.test-support.js";
+import { recomputeUnownedCronSchedules } from "./schedule-maintenance.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({
   prefix: "cron-service-ops-rollback",
@@ -141,14 +142,16 @@ describe("cron service ops persist rollback", () => {
     expect(await readJobs()).toEqual(before);
   });
 
-  it("notifies about schedule auto-disable only after mutation persists", async () => {
+  it("notifies about schedule auto-disable only after maintenance persists", async () => {
     const malformed = await malformedJob("malformed sibling");
     const { callback, expectCalls } = notifications();
     const order: string[] = [];
     callback.mockImplementation(() => {
       order.push("notify");
     });
-    await withCronJobWriteFailure(() => expect(createJob()).rejects.toThrow("disk full"));
+    await withCronJobWriteFailure(() =>
+      expect(recomputeUnownedCronSchedules(state)).rejects.toThrow("disk full"),
+    );
 
     expect(state.store?.jobs.find((job) => job.id === malformed.id)?.enabled).toBe(true);
     expectCalls();
@@ -162,14 +165,14 @@ describe("cron service ops persist rollback", () => {
       order.push("persist");
     });
     onTestFinished(stopObserving);
-    await createJob();
+    await recomputeUnownedCronSchedules(state);
 
     expect(state.store?.jobs.find((job) => job.id === malformed.id)?.enabled).toBe(false);
     expect(order).toEqual(["persist", "notify"]);
   });
 
   it.each(["failed", "committed", "uncertain"] as const)(
-    "publishes agent-removal auto-disable notifications only after a %s roster outcome",
+    "commits agent-removal cleanup only after a %s roster outcome without mutating surviving siblings",
     async (outcome) => {
       const removed = await createJob({ name: "deleted agent job", agentId: "doomed" });
       expect(
@@ -221,12 +224,12 @@ describe("cron service ops persist rollback", () => {
       }
       await removeAgent();
       const rolledBack = outcome === "failed";
-      expectCalls(rolledBack ? 0 : 1);
+      expectCalls(0);
       for (const jobs of await readJobs()) {
         expect([
           jobs.some((job) => job.id === removed.id),
           jobs.find((job) => job.id === malformed.id)?.enabled,
-        ]).toEqual([rolledBack, rolledBack]);
+        ]).toEqual([rolledBack, true]);
       }
       expect(scratch()).toEqual(rolledBack ? scratchBefore : { currentRevision: 0 });
       if (!rolledBack) {

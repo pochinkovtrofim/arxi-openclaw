@@ -22,7 +22,6 @@ import type {
   CronResolvedDeliveryState,
   CronJob,
   CronRunDiagnostics,
-  CronStoreFile,
   CronStoredJob,
 } from "../types.js";
 import type { CronJobMutation, CronJobMutationSnapshot } from "./job-mutations.types.js";
@@ -223,10 +222,11 @@ export type CronRuntimeMutationContracts = {
     input: CronRuntimeMutationInputs["cron.mutateJobs"];
     snapshot: CronJobMutationSnapshot;
     outcome: {
-      store: CronStoreFile;
+      upsertedJobs: CronJob[];
+      removedJobIds: string[];
       configRevisions: Map<string, CronJobConfigRevisionResult>;
       consumedStreamApproval?: OperatorApprovalRecord;
-      names: Map<string, string | undefined>;
+      nameDeltas: Map<string, string | undefined>;
       changed: boolean;
       notifications: CronNotificationIntent[];
       logs: CronRunRecoveryOutcome["logs"];

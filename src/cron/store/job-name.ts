@@ -68,6 +68,49 @@ export function publishCronJobNames(
   }
 }
 
+/** Incrementally patches retained name resolvers with committed job name deltas. */
+export function publishCronJobNameDeltas(
+  storeKey: string,
+  context: OpenClawStateWorkerContext,
+  nameDeltas: ReadonlyMap<string, string | undefined>,
+): void {
+  if (nameDeltas.size === 0) {
+    return;
+  }
+  for (const prepared of retainedNames(storeKey)) {
+    if (prepared.storeKey === undefined) {
+      prepared.revision++;
+      continue;
+    }
+    if (prepared.storeKey !== storeKey) {
+      continue;
+    }
+    try {
+      context.admission.assertCurrent();
+      prepared.context.admission.assertCurrent();
+    } catch {
+      // Retired views remain unusable; a committed result never revives their admission.
+      continue;
+    }
+    const source = context.admission.identity;
+    const target = prepared.context.admission.identity;
+    if (source.key !== target.key || source.birthtime !== target.birthtime) {
+      continue;
+    }
+    prepared.revision++;
+    if (!prepared.names) {
+      continue;
+    }
+    const nextNames = new Map(prepared.names);
+    for (const [id, name] of nameDeltas) {
+      if (nextNames.has(id)) {
+        nextNames.set(id, name);
+      }
+    }
+    prepared.names = nextNames;
+  }
+}
+
 export async function prepareCronJobNameResolver(jobIds: string[], storePath?: string) {
   const ids = [...new Set(jobIds.map(toUSVString))];
   if (ids.length === 0) {

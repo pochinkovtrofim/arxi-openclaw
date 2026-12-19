@@ -234,6 +234,36 @@ export function loadCronRows(
   return jobIds ? rows.filter((row) => jobIds.has(row.job_id)) : rows;
 }
 
+/** Resolves job IDs matching a declaration key without decoding full job JSON rows. */
+export function readCronJobIdsByDeclarationKey(
+  db: EngineConnection,
+  storeKey: string,
+  declarationKey: string,
+): string[] {
+  const rows = executeSqliteQuerySync(
+    db,
+    getCronStoreKysely(db)
+      .selectFrom("cron_jobs")
+      .select("job_id")
+      .where("store_key", "=", storeKey)
+      .where("declaration_key", "=", declarationKey),
+  ).rows;
+  return rows.map((row) => row.job_id);
+}
+
+/** Computes the next sort_order using idx_cron_jobs_store_order without scanning all rows. */
+export function readNextCronJobSortOrder(db: EngineConnection, storeKey: string): number {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    getCronStoreKysely(db)
+      .selectFrom("cron_jobs")
+      .select((eb) => eb.fn.max<number>("sort_order").as("max_sort_order"))
+      .where("store_key", "=", storeKey),
+  );
+  const max = row?.max_sort_order;
+  return typeof max === "number" && Number.isSafeInteger(max) ? max + 1 : 0;
+}
+
 /** Fingerprints raw definition rows without mutating their config order. */
 export function fingerprintCronJobRows(
   rows: readonly Pick<CronJobRow, "job_id" | "job_json" | "sort_order">[],

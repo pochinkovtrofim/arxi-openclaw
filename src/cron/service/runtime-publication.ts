@@ -1,4 +1,7 @@
-import { captureCronJobConfigRevision } from "../config-revision.js";
+import {
+  captureCronJobConfigRevision,
+  type CronJobConfigRevisionResult,
+} from "../config-revision.js";
 import type { CronJob } from "../types.js";
 import { emit, emitCronDefinitionChanges, type CronServiceState } from "./state.js";
 
@@ -7,16 +10,30 @@ export function applyCronRuntimeRowsToState(
   state: CronServiceState,
   jobs: Iterable<CronJob>,
   deletedJobIds: Iterable<string> = [],
-  opts?: { publish?: boolean },
+  opts?: {
+    publish?: boolean;
+    suppressScheduledJobId?: string;
+    configRevisions?: ReadonlyMap<string, CronJobConfigRevisionResult>;
+    afterCommit?: () => void;
+  },
 ): void {
   if (!state.store) {
+    opts?.afterCommit?.();
     return;
   }
   const jobsById = new Map([...jobs].map((job) => [job.id, job] as const));
   const deleted = new Set(deletedJobIds);
   if (jobsById.size === 0 && deleted.size === 0) {
-    if (opts?.publish !== false) {
-      publishDurableNextRunChanges({ state, storeJobs: state.store.jobs });
+    try {
+      opts?.afterCommit?.();
+    } finally {
+      if (opts?.publish !== false) {
+        publishDurableNextRunChanges({
+          state,
+          storeJobs: state.store.jobs,
+          suppressScheduledJobId: opts?.suppressScheduledJobId,
+        });
+      }
     }
     return;
   }
@@ -46,17 +63,28 @@ export function applyCronRuntimeRowsToState(
   }
   if (state.deps.onDefinitionChange) {
     for (const job of nextJobs) {
-      configRevisions.set(job.id, captureCronJobConfigRevision(job));
+      configRevisions.set(
+        job.id,
+        opts?.configRevisions?.get(job.id) ?? captureCronJobConfigRevision(job),
+      );
     }
   }
   for (const jobId of deleted) {
     configRevisions.delete(jobId);
   }
   state.store.jobs = retainedJobs;
-  // Unchanged resident rows keep their identity and cannot change their definition.
-  emitCronDefinitionChanges(state, previousJobs, nextJobs, configRevisions);
-  if (opts?.publish !== false) {
-    publishDurableNextRunChanges({ state, storeJobs: state.store.jobs });
+  try {
+    opts?.afterCommit?.();
+  } finally {
+    // Unchanged resident rows keep their identity and cannot change their definition.
+    emitCronDefinitionChanges(state, previousJobs, nextJobs, configRevisions);
+    if (opts?.publish !== false) {
+      publishDurableNextRunChanges({
+        state,
+        storeJobs: state.store.jobs,
+        suppressScheduledJobId: opts?.suppressScheduledJobId,
+      });
+    }
   }
 }
 

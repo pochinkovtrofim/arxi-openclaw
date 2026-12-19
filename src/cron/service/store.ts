@@ -26,7 +26,7 @@ import type {
   CronJobMutationPlan,
   CronJobMutationSnapshot,
 } from "../store/job-mutations.types.js";
-import { publishCronJobNames } from "../store/job-name.js";
+import { publishCronJobNameDeltas } from "../store/job-name.js";
 import { CronRunReceiptRevisionError } from "../store/run-receipt-store.js";
 import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
@@ -37,7 +37,10 @@ import { assertTimeScheduleSatisfiable } from "./jobs-validation.js";
 import { dispatchCronNotification } from "./notification-dispatch.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
 import { runCronRuntimeMutation } from "./runtime-mutation.js";
-import { publishDurableNextRunChanges } from "./runtime-publication.js";
+import {
+  applyCronRuntimeRowsToState,
+  publishDurableNextRunChanges,
+} from "./runtime-publication.js";
 import {
   assertCronHostExecutionAllowed,
   describeCronHostExecutionRestriction,
@@ -145,11 +148,15 @@ function scheduleJobLoadDiagnostics(state: CronServiceState, inventory: CronStor
 const loadedCronStoreRevisions = new WeakMap<CronServiceState, { revision: number }>();
 
 /** Advance a complete resident store after its committed row postimages are installed. */
-export function noteLoadedCronStoreCommit(state: CronServiceState, observedRevision: number): void {
+export function noteLoadedCronStoreCommit(
+  state: CronServiceState,
+  observedRevision: number,
+  opts?: { invalidateNames?: boolean },
+): void {
   const storeKey = state.deps.storeKey;
   const current = getCronJobsStoreRevision(storeKey);
   const loaded = loadedCronStoreRevisions.get(state)?.revision;
-  noteCronJobsStoreCommit(storeKey);
+  noteCronJobsStoreCommit(storeKey, opts);
   // A sibling publication during the worker await still requires a full reload.
   if (loaded === observedRevision && current === observedRevision) {
     loadedCronStoreRevisions.set(state, { revision: getCronJobsStoreRevision(storeKey) });
@@ -590,9 +597,10 @@ export async function persistCronJobMutation(params: {
       // Config availability may change after dispatch; deletion is checked against worker rows.
       snapshot: params.jobMutationSnapshot,
       publish({
-        store,
+        upsertedJobs,
+        removedJobIds,
         configRevisions,
-        names,
+        nameDeltas,
         changed,
         notifications: committedNotifications,
         logs,
@@ -605,35 +613,28 @@ export async function persistCronJobMutation(params: {
         const unchanged = getCronJobsStoreRevision(source.storeKey) === observedRevision;
         if (changed) {
           markCommitted?.();
-          noteCronJobsStoreCommit(source.storeKey);
+          noteLoadedCronStoreCommit(state, observedRevision, { invalidateNames: !unchanged });
           // Mutations can cancel queued requests even when every execution slot is occupied.
           // Wake their transient owners only after this store operation releases its lock.
           void state.op.then(() => {
             wakeCronRunQueues(state);
           });
         }
-        if (unchanged) {
-          publishCronJobNames(source.storeKey, source.context, names);
+        if (unchanged && changed) {
+          publishCronJobNameDeltas(source.storeKey, source.context, nameDeltas);
         }
-        const previousJobs = state.store?.jobs ?? [];
-        state.store = store;
+        if (!unchanged || !state.store) {
+          loadedCronStoreRevisions.set(state, { revision: -1 });
+        }
         state.storeLoadedAtMs = state.deps.nowMs();
-        loadedCronStoreRevisions.set(state, {
-          revision: unchanged ? getCronJobsStoreRevision(source.storeKey) : -1,
-        });
         try {
-          params.afterCommit?.();
+          applyCronRuntimeRowsToState(state, upsertedJobs, removedJobIds, {
+            suppressScheduledJobId: params.suppressScheduledJobId,
+            configRevisions,
+            afterCommit: params.afterCommit,
+          });
         } finally {
-          try {
-            emitCronDefinitionChanges(state, previousJobs, store.jobs, configRevisions);
-            publishDurableNextRunChanges({
-              state,
-              storeJobs: store.jobs,
-              suppressScheduledJobId: params.suppressScheduledJobId,
-            });
-          } finally {
-            params.afterPublish?.();
-          }
+          params.afterPublish?.();
         }
       },
       onSettled(outcome) {
