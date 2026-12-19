@@ -10,6 +10,44 @@ afterEach(() => {
 });
 
 describe("Codex attempt preparation timing", () => {
+  it("records steps inside a checkpoint only when the checkpoint scopes them", async () => {
+    let nowMs = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    vi.spyOn(diagnostics, "areDiagnosticsEnabledForProcess").mockReturnValue(true);
+    const reported: Extract<diagnostics.DiagnosticEventPayload, { type: "context.stages" }>[] = [];
+    const unsubscribe = diagnostics.onInternalDiagnosticEvent((event) => {
+      if (event.type === "context.stages") {
+        reported.push(event);
+      }
+    });
+    const preparation = createCodexAttemptPreparationTiming({ runId: "run-1", sessionId: "s-1" });
+    await preparation.measure("runtime", () =>
+      diagnostics.measurePrepStage("unscoped-step", async () => {
+        nowMs += 10;
+      }),
+    );
+    await preparation.measure(
+      "prompt",
+      async () => {
+        nowMs += 5;
+        await diagnostics.measurePrepStage("hook-probe", async () => {
+          nowMs += 40;
+        });
+      },
+      { steps: true },
+    );
+    preparation.ready();
+    await diagnostics.waitForDiagnosticEventsDrained();
+    unsubscribe();
+    expect(reported).toHaveLength(1);
+    expect(reported[0]?.stages).toEqual([
+      { name: "runtime", startedAt: 1_000, endedAt: 1_010 },
+      { name: "hook-probe", startedAt: 1_015, endedAt: 1_055 },
+      { name: "prompt", startedAt: 1_010, endedAt: 1_055 },
+      { name: "native-turn-handoff", startedAt: 1_055, endedAt: 1_055 },
+    ]);
+  });
+
   it("reports the run's tail after the native turn, contiguous, on the run's span", async () => {
     let nowMs = 5_000;
     vi.spyOn(Date, "now").mockImplementation(() => nowMs);

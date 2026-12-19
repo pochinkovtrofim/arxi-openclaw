@@ -11,7 +11,7 @@ import { codexPrewriteRejectionCause } from "./rpc-error.js";
 import { activateCodexAttemptTurn } from "./run-attempt-active-turn.js";
 import { cleanupCodexAttempt } from "./run-attempt-cleanup.js";
 import { prepareCodexAttemptConnection } from "./run-attempt-connection.js";
-import { prepareCodexAttemptContext } from "./run-attempt-context.js";
+import { prepareCodexAttemptContext, startCodexAttemptHistoryRead } from "./run-attempt-context.js";
 import { finalizeCodexAttempt } from "./run-attempt-finalize.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { createCodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
@@ -49,6 +49,8 @@ export async function runCodexAppServerAttempt(
     }),
   );
   try {
+    // The transcript reader works while runtime and tools are prepared; context takes its result.
+    const historyRead = startCodexAttemptHistoryRead(connection);
     // The connection owns execution placement, so its preparer decides whether
     // the full request can become a file this runtime can read.
     const fittedPrompt =
@@ -77,16 +79,20 @@ export async function runCodexAppServerAttempt(
       prepareCodexAttemptRuntime(fittedConnection),
     );
     try {
-      const attemptTools = await preparation.measure("tools", () =>
-        prepareCodexAttemptTools(runtime),
+      const attemptTools = await preparation.measure(
+        "tools",
+        () => prepareCodexAttemptTools(runtime),
+        { steps: true },
       );
       // Tool preparation transfers these leases before context or native startup can fail.
       try {
         const attemptContext = await preparation.measure("context", () =>
-          prepareCodexAttemptContext(runtime, attemptTools, preparation.measureStep),
+          prepareCodexAttemptContext(runtime, attemptTools, preparation.measureStep, historyRead),
         );
-        const attemptPrompt = await preparation.measure("prompt", () =>
-          prepareCodexAttemptPrompt(attemptContext),
+        const attemptPrompt = await preparation.measure(
+          "prompt",
+          () => prepareCodexAttemptPrompt(attemptContext),
+          { steps: true },
         );
         const block = await runAgentHarnessBeforeAgentRunGate(
           attemptContext.hookRunner,

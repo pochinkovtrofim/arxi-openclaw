@@ -24,6 +24,7 @@ import {
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { isSystemAgentOnlyCodexDynamicToolAllowlist } from "./dynamic-tool-profile.js";
 import type { JsonValue } from "./protocol.js";
+import type { CodexAttemptConnection } from "./run-attempt-connection.js";
 import type { CodexAttemptRuntime } from "./run-attempt-runtime.js";
 import type { CodexAttemptTools } from "./run-attempt-tool-setup.js";
 import type { CodexContextEngineThreadBootstrapProjection } from "./thread-context-engine.js";
@@ -35,10 +36,70 @@ import {
 /** Times one step of context preparation as a stage nested inside the caller's `context` stage. */
 type MeasureContextStep = <T>(stage: string, run: () => Promise<T>) => Promise<T>;
 
+type CodexHistoryTarget = {
+  agentId: string;
+  sessionFile: string;
+  sessionId: string;
+  sessionKey: string | undefined;
+  sessionTarget: CodexAttemptConnection["params"]["sessionTarget"];
+};
+
+/** A history read started before context preparation, bound to the target and fence it read. */
+export type CodexAttemptHistoryRead = {
+  target: CodexHistoryTarget;
+  admission: NonNullable<
+    ReturnType<
+      NonNullable<
+        CodexAttemptConnection["params"]["userTurnTranscriptRecorder"]
+      >["getAdmissionReceipt"]
+    >
+  >;
+  messages: Promise<Awaited<ReturnType<typeof readMirroredSessionHistoryMessages>>>;
+};
+
+/**
+ * Starts the turn's history read as soon as the connection names the session. The
+ * transcript reader (a worker that may start cold, then a scan of every navigation row)
+ * then works while runtime and tools are prepared, instead of after them.
+ */
+export function startCodexAttemptHistoryRead(
+  connection: CodexAttemptConnection,
+): CodexAttemptHistoryRead | undefined {
+  if (
+    !connection.activeContextEngine &&
+    connection.initialStartupBindingHadInactiveThreadBootstrap
+  ) {
+    return undefined;
+  }
+  const { params } = connection;
+  const target: CodexHistoryTarget = {
+    agentId: connection.sessionAgentId,
+    sessionFile: params.sessionFile,
+    sessionId: params.sessionId,
+    sessionKey: connection.contextSessionKey,
+    sessionTarget: params.sessionTarget,
+  };
+  // Only a fenced read is fixed before context preparation: it ends before the admitted
+  // turn, so later appends cannot change it. Unfenced runs keep reading in context.
+  const admission = params.userTurnTranscriptRecorder?.getAdmissionReceipt();
+  if (!admission) {
+    return undefined;
+  }
+  const messages = readMirroredSessionHistoryMessages({
+    ...target,
+    signal: connection.runAbortController.signal,
+    admission,
+  });
+  // Context preparation awaits it; a run that fails before then leaves it unobserved.
+  messages.catch(() => {});
+  return { target, admission, messages };
+}
+
 export async function prepareCodexAttemptContext(
   runtime: CodexAttemptRuntime,
   attemptTools: CodexAttemptTools,
   measureStep: MeasureContextStep = (_stage, run) => run(),
+  startedHistoryRead?: CodexAttemptHistoryRead,
 ) {
   const {
     connection,
@@ -70,24 +131,81 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionTarget: params.sessionTarget,
   };
-  const readFencedHistory = async () => {
+  const readFencedHistory = async (started?: CodexAttemptHistoryRead) => {
     const transcriptReadFence = params.userTurnTranscriptRecorder?.getAdmissionReceipt();
-    const messages = await readMirroredSessionHistoryMessages({
-      ...activeTranscriptTarget,
-      signal: connection.runAbortController.signal,
-      ...(transcriptReadFence ? { admission: transcriptReadFence } : {}),
-    });
+    const read = () =>
+      readMirroredSessionHistoryMessages({
+        ...activeTranscriptTarget,
+        signal: connection.runAbortController.signal,
+        ...(transcriptReadFence ? { admission: transcriptReadFence } : {}),
+      });
+    // An early read counts only for the same session and fence; any failure reads again here.
+    const reusable =
+      started !== undefined &&
+      started.admission === transcriptReadFence &&
+      started.target.agentId === activeTranscriptTarget.agentId &&
+      started.target.sessionFile === activeTranscriptTarget.sessionFile &&
+      started.target.sessionId === activeTranscriptTarget.sessionId &&
+      started.target.sessionKey === activeTranscriptTarget.sessionKey &&
+      started.target.sessionTarget === activeTranscriptTarget.sessionTarget;
+    const messages = reusable
+      ? await started.messages.catch((error: unknown) => {
+          connection.runAbortController.signal.throwIfAborted();
+          embeddedAgentLog.warn("early codex history read failed; reading again", { error });
+          return read();
+        })
+      : await read();
     connection.runAbortController.signal.throwIfAborted();
     return await connection.withCurrent(() => {
       connection.assertCurrent();
       return messages;
     });
   };
+  connection.runAbortController.signal.throwIfAborted();
+  const skipsHistory = !activeContextEngine && initialStartupBindingHadInactiveThreadBootstrap;
+  const historyRead = skipsHistory
+    ? Promise.resolve(undefined)
+    : measureStep("context-history", () => readFencedHistory(startedHistoryRead));
+  // Workspace files and watched sessions do not depend on history, so they load alongside
+  // it. An active context engine bootstraps first: its maintenance may change workspace files.
+  const loadWorkspaceBootstrapContext = () =>
+    measureStep("context-workspace", () =>
+      buildCodexWorkspaceBootstrapContext({
+        params: runtimeParams,
+        agentWorkspaceDeveloperInstructions:
+          connection.mutable.startupBinding?.agentWorkspaceDeveloperInstructions,
+        resolvedWorkspace: runtimeParams.bootstrapWorkspaceDir ?? resolvedWorkspace,
+        executionWorkspace: resolvedWorkspace,
+        effectiveWorkspace,
+        sessionKey: contextSessionKey,
+        sessionAgentId,
+        tools: toolBridge.availableSpecs,
+        ringZeroActive:
+          isHostScopedAgentToolActive("openclaw") &&
+          isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),
+        sandboxed: sandbox?.enabled === true,
+      }),
+    );
+  const earlyWorkspaceBootstrapContext = activeContextEngine
+    ? undefined
+    : loadWorkspaceBootstrapContext();
+  const watchedSessionsRead = measureStep("context-watched", () =>
+    prepareCodexWatchedSessionsContext({
+      attempt: runtimeParams,
+      dynamicTools: toolBridge.availableSpecs,
+      sessionKey: contextSessionKey,
+      sandboxed: sandbox?.enabled === true,
+      assertCurrent: () => {
+        connection.runAbortController.signal.throwIfAborted();
+        connection.assertCurrent();
+      },
+    }),
+  );
+  // A failed history read ends preparation; the parallel reads it leaves are not observed.
+  earlyWorkspaceBootstrapContext?.catch(() => {});
+  watchedSessionsRead.catch(() => {});
   const historyState = {
-    messages:
-      !activeContextEngine && initialStartupBindingHadInactiveThreadBootstrap
-        ? []
-        : ((await measureStep("context-history", readFencedHistory)) ?? []),
+    messages: (await historyRead) ?? [],
   };
   const hadSessionTranscriptState = historyState.messages.length > 0;
   const hookContextWindowFields = {
@@ -189,27 +307,13 @@ export async function prepareCodexAttemptContext(
       }),
     );
     historyState.messages =
-      (await measureStep("context-history-reread", readFencedHistory)) ?? historyState.messages;
+      (await measureStep("context-history-reread", () => readFencedHistory())) ??
+      historyState.messages;
   }
   // The admission fence intentionally excludes this logical turn's committed results.
   historyState.messages.push(...(params.pluginRuntimeRefreshMessages ?? []));
-  const workspaceBootstrapContext = await measureStep("context-workspace", () =>
-    buildCodexWorkspaceBootstrapContext({
-      params: runtimeParams,
-      agentWorkspaceDeveloperInstructions:
-        connection.mutable.startupBinding?.agentWorkspaceDeveloperInstructions,
-      resolvedWorkspace: runtimeParams.bootstrapWorkspaceDir ?? resolvedWorkspace,
-      executionWorkspace: resolvedWorkspace,
-      effectiveWorkspace,
-      sessionKey: contextSessionKey,
-      sessionAgentId,
-      tools: toolBridge.availableSpecs,
-      ringZeroActive:
-        isHostScopedAgentToolActive("openclaw") &&
-        isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),
-      sandboxed: sandbox?.enabled === true,
-    }),
-  );
+  const workspaceBootstrapContext = await (earlyWorkspaceBootstrapContext ??
+    loadWorkspaceBootstrapContext());
   const agentWorkspaceDeveloperInstructions = workspaceBootstrapContext.threadDeveloperInstructions;
   const skillsInstructions = renderCodexSkillsInstructions({
     attempt: runtimeParams,
@@ -246,18 +350,7 @@ export async function prepareCodexAttemptContext(
     nativeModelProvider:
       startupBinding?.connectionScope === "supervision" ? startupBinding.modelProvider : undefined,
   });
-  const watchedSessionsContext = await measureStep("context-watched", () =>
-    prepareCodexWatchedSessionsContext({
-      attempt: runtimeParams,
-      dynamicTools: toolBridge.availableSpecs,
-      sessionKey: contextSessionKey,
-      sandboxed: sandbox?.enabled === true,
-      assertCurrent: () => {
-        connection.runAbortController.signal.throwIfAborted();
-        connection.assertCurrent();
-      },
-    }),
-  );
+  const watchedSessionsContext = await watchedSessionsRead;
   const buildOpenClawPromptContext = (includeWorkspaceReferences: boolean) =>
     buildCodexOpenClawPromptContext({
       params: runtimeParams,

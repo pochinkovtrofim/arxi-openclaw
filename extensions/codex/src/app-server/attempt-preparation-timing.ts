@@ -2,7 +2,7 @@ import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createRunPrepStageReporter } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { createRunPrepStageReporter, withPrepStages } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createStageTimingTracker, formatStageTimings } from "openclaw/plugin-sdk/time-runtime";
 import { isCodexAppServerProfilerEnabled } from "./profiler-flag.js";
 
@@ -66,10 +66,21 @@ export function createCodexAttemptPreparationTiming(
     );
   };
   return {
-    async measure<T>(stage: string, run: () => Promise<T> | T): Promise<T> {
+    /**
+     * Times one checkpoint. With `steps`, work inside it (prompt hooks, MCP catalogs)
+     * also reports its own measured stages, so a trace names the step the first model
+     * request waited for. As in the CLI runner,
+     * work that outlives preparation (an MCP re-resolution) leaves the scope with
+     * `outsidePrepStages`; a step recorded after the hand-off is never reported.
+     */
+    async measure<T>(
+      stage: string,
+      run: () => Promise<T> | T,
+      options: { steps?: boolean } = {},
+    ): Promise<T> {
       let outcome: "completed" | "error" = "error";
       try {
-        const result = await run();
+        const result = await (options.steps ? withPrepStages(tracker, run) : run());
         outcome = "completed";
         return result;
       } catch (error) {
