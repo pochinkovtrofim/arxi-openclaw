@@ -34,7 +34,13 @@ vi.mock("node:child_process", async (importOriginal) => {
   return {
     ...actual,
     spawn: fixture.spawn,
-    execFileSync: (...args: Parameters<typeof actual.execFileSync>) => {
+  };
+});
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>();
+  return {
+    ...actual,
+    runExec: (...args: Parameters<typeof actual.runExec>) => {
       if (
         fixture.processListingBytes !== undefined &&
         args[0] === "ps" &&
@@ -42,7 +48,7 @@ vi.mock("node:child_process", async (importOriginal) => {
         args[1].includes("pid=,command=")
       ) {
         // Keep the real subprocess capture limit; only the process listing is synthetic.
-        return actual.execFileSync(
+        return actual.runExec(
           process.execPath,
           [
             "-e",
@@ -52,7 +58,7 @@ vi.mock("node:child_process", async (importOriginal) => {
           args[2],
         );
       }
-      return actual.execFileSync(...args);
+      return actual.runExec(...args);
     },
   };
 });

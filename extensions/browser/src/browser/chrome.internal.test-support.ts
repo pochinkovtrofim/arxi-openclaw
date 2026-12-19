@@ -4,22 +4,30 @@ import { vi, type Mock } from "vitest";
 /** Full-Chrome fixtures have no lockless headless-shell profile writers. */
 export function createChromeInternalProcessMock(
   actual: typeof import("node:child_process"),
-  execFileSyncMock: Mock,
   spawnMock: Mock,
 ) {
-  const execFileSync = (...args: Parameters<typeof actual.execFileSync>) => {
+  return {
+    ...actual,
+    default: { ...actual },
+    spawn: (...args: unknown[]) => spawnMock(...args),
+  };
+}
+
+export function createChromeInternalRunExecMock(
+  actual: typeof import("openclaw/plugin-sdk/process-runtime"),
+  runExecMock: Mock,
+) {
+  const runExec: typeof actual.runExec = async (...args) => {
     if (args[0] === "ps" && Array.isArray(args[1]) && args[1].includes("pid=,command=")) {
       // This fixture models full Chrome processes, not lockless shell writers.
-      return "";
+      return { stdout: "", stderr: "" };
     }
-    const mock = execFileSyncMock.getMockImplementation();
-    return mock ? mock(...args) : actual.execFileSync(...args);
+    const mock = runExecMock.getMockImplementation();
+    return mock ? await mock(...args) : await actual.runExec(...args);
   };
   return {
     ...actual,
-    default: { ...actual, execFileSync },
-    execFileSync,
-    spawn: (...args: unknown[]) => spawnMock(...args),
+    runExec,
   };
 }
 
