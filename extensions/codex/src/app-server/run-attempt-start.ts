@@ -73,6 +73,7 @@ export async function startCodexAttemptRuntime(
     resolveRuntimeOptionsForCurrentBinding,
     startupAuthProfileId,
   } = connection;
+  const measure = measureStep ?? ((_stage, run) => run());
   let pluginAppServer = withCodexAppServerFastModeServiceTier(appServer, runtimeParams);
   try {
     void emitCodexAppServerEvent(params, {
@@ -188,7 +189,7 @@ export async function startCodexAttemptRuntime(
     prompt.adoptThreadBaseInstructions(state.thread);
     // Capture native authority only after this exact client's managed-policy
     // preflight succeeds; startup retries may have replaced the initial client.
-    await attemptTools.captureCronCreatorToolAllowlist();
+    await measure("runtime-tool-authority", () => attemptTools.captureCronCreatorToolAllowlist());
     pluginAppServer = startupResult.pluginAppServer;
     toolBridge.setRemoteWorkspaceFileReader?.(
       createCodexRemoteWorkspaceFileReader(startupResult.client, connection.authority),
@@ -203,7 +204,9 @@ export async function startCodexAttemptRuntime(
     }
     if (state.thread.lifecycle.action === "started" || state.thread.lifecycle.action === "forked") {
       const activePolicy = resolveReviewerPolicyContext(state.thread);
-      const activeConfig = await resolveRuntimeOptionsForCurrentBinding(activePolicy);
+      const activeConfig = await measure("runtime-policy", () =>
+        resolveRuntimeOptionsForCurrentBinding(activePolicy),
+      );
       connection.assertCurrent();
       const activeAppServer = resolveCodexAppServerForModelProvider({
         appServer: activeConfig,
@@ -241,11 +244,13 @@ export async function startCodexAttemptRuntime(
         clientId: state.client.getInstanceId(),
       },
     });
-    if (
-      await applyNoContextEngineContinuityProjection(state.thread.lifecycle.action, state.thread)
-    ) {
-      await rebuildCodexTurnPromptTextFromCurrentProjection();
-    }
+    await measure("runtime-continuity", async () => {
+      if (
+        await applyNoContextEngineContinuityProjection(state.thread.lifecycle.action, state.thread)
+      ) {
+        await rebuildCodexTurnPromptTextFromCurrentProjection();
+      }
+    });
     trajectoryRecorder?.recordEvent("session.started", {
       sessionFile: params.sessionFile,
       threadId: state.thread.threadId,
@@ -255,7 +260,7 @@ export async function startCodexAttemptRuntime(
     });
     connection.mutable.pluginAppServer = pluginAppServer;
     // Monitor setup still belongs to startup's resource cleanup boundary.
-    await resources.registerNativeSubagentMonitor(state);
+    await measure("runtime-subagents", () => resources.registerNativeSubagentMonitor(state));
     return { ...resources, state };
   } catch (error) {
     throw error instanceof CodexThreadPolicyHandoffError
