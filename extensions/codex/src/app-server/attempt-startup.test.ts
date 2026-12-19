@@ -249,6 +249,28 @@ describe("startCodexAttemptThread", () => {
     },
   );
 
+  it("reports each startup step as a nested preparation stage", async () => {
+    const steps: string[] = [];
+    const harness = createAttemptClientHarness();
+    const { run } = startThreadWithHarness(5_000, new AbortController().signal, {
+      harness,
+      measureStep: async (stage, step) => {
+        steps.push(stage);
+        return await step();
+      },
+    });
+    await answerInitialize(harness);
+    const threadStart = await waitForThreadStart(harness);
+    harness.send({ id: threadStart.id, result: threadStartResult() });
+    const result = await run;
+
+    expect(steps[0]).toBe("runtime-client");
+    expect(steps.at(-1)).toBe("runtime-thread");
+    expect(steps).toContain("runtime-artifact");
+    result.turnRoute.release();
+    result.releaseSharedClientLease();
+  });
+
   it("retires a failed startup client after another active lease releases", async () => {
     const retained = createAttemptClientHarness();
     const replacement = createAttemptClientHarness();

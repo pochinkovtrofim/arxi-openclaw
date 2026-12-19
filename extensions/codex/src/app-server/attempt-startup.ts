@@ -126,6 +126,8 @@ export async function startCodexAttemptThread(params: {
   historyDeltaItems?: Parameters<typeof startOrResumeThread>[0]["historyDeltaItems"];
   startupTimeoutMs: number;
   signal: AbortSignal;
+  /** Times a startup step as a stage nested inside the caller's `runtime-start` stage. */
+  measureStep?: <T>(stage: string, run: () => Promise<T>) => Promise<T>;
   onStartupTimeout: () => void | Promise<void>;
   onExecutionDisconnect?: (error: Error) => void;
   spawnedBy: EmbeddedRunAttemptParams["spawnedBy"];
@@ -148,6 +150,7 @@ export async function startCodexAttemptThread(params: {
   let stageStartedAt = startupStartedAt;
   let startupIdentity: Pick<EmbeddedRunAttemptParams, "runId" | "sessionId"> | undefined;
   let startupAttemptNumber = 0;
+  const measureStep = params.measureStep ?? ((_stage, run) => run());
   const enterStartupStage = (nextStage: string) => {
     stage = nextStage;
     stageStartedAt = performance.now();
@@ -234,33 +237,35 @@ export async function startCodexAttemptThread(params: {
               throw new CodexAppServerStartupError("aborted");
             }
             enterStartupStage("client-acquire");
-            startupClient = await params.attemptClientFactory({
-              ...params.clientOptions,
-              // Process startup retains its synchronous admission contract. Ordinary
-              // native requests use the retained worker authority at wire admission.
-              assertCurrent: () => {
-                params.assertCurrent?.();
-                params.authority?.assertLegacyCurrent();
-              },
-              startOptions: params.appServer.start,
-              pluginConfig: params.pluginConfig,
-              authProfileStore: attemptParams.authProfileStore,
-              agentId: params.sessionAgentId,
-              agentDir: params.agentDir,
-              config: params.config,
-              onStartedClient: (client) => {
-                observedStartupClient = client;
-                // Shared startup belongs to the service until this attempt acquires a lease.
-                if (params.attemptClientFactory !== getLeasedSharedCodexAppServerClient) {
-                  startupClientForAbandonedRequestCleanup = client;
-                  if (startupAbandonController.signal.aborted) {
-                    void closeCodexStartupClientBestEffort(client);
+            startupClient = await measureStep("runtime-client", () =>
+              params.attemptClientFactory({
+                ...params.clientOptions,
+                // Process startup retains its synchronous admission contract. Ordinary
+                // native requests use the retained worker authority at wire admission.
+                assertCurrent: () => {
+                  params.assertCurrent?.();
+                  params.authority?.assertLegacyCurrent();
+                },
+                startOptions: params.appServer.start,
+                pluginConfig: params.pluginConfig,
+                authProfileStore: attemptParams.authProfileStore,
+                agentId: params.sessionAgentId,
+                agentDir: params.agentDir,
+                config: params.config,
+                onStartedClient: (client) => {
+                  observedStartupClient = client;
+                  // Shared startup belongs to the service until this attempt acquires a lease.
+                  if (params.attemptClientFactory !== getLeasedSharedCodexAppServerClient) {
+                    startupClientForAbandonedRequestCleanup = client;
+                    if (startupAbandonController.signal.aborted) {
+                      void closeCodexStartupClientBestEffort(client);
+                    }
                   }
-                }
-              },
-              abandonSignal: startupAbandonController.signal,
-              timeoutMs: params.appServer.requestTimeoutMs,
-            });
+                },
+                abandonSignal: startupAbandonController.signal,
+                timeoutMs: params.appServer.requestTimeoutMs,
+              }),
+            );
             const activeStartupClient = startupClient;
             let startupClientLeaseReleased = false;
             startupClientLease = () => {
@@ -283,12 +288,14 @@ export async function startCodexAttemptThread(params: {
               throw new CodexAppServerStartupError("aborted");
             }
             enterStartupStage("runtime-artifact");
-            const runtimeArtifact = await verifyStartupArtifact({
-              client: activeStartupClient,
-              startOptions: params.appServer.start,
-              request: params.runtimeArtifactRequest,
-              signal: startupAbandonController.signal,
-            });
+            const runtimeArtifact = await measureStep("runtime-artifact", () =>
+              verifyStartupArtifact({
+                client: activeStartupClient,
+                startOptions: params.appServer.start,
+                request: params.runtimeArtifactRequest,
+                signal: startupAbandonController.signal,
+              }),
+            );
             params.assertCurrent?.();
             ensureCodexAppServerClientRuntime(activeStartupClient, {
               agentDir: params.agentDir,
@@ -306,14 +313,16 @@ export async function startCodexAttemptThread(params: {
             let computerUseConfig = params.computerUseConfig;
             try {
               enterStartupStage("computer-use");
-              const computerUseStatus = await ensureCodexComputerUse({
-                client: activeStartupClient,
-                pluginConfig: params.pluginConfig,
-                config: params.config,
-                agentDir: params.agentDir,
-                timeoutMs: params.appServer.requestTimeoutMs,
-                signal: startupAbandonController.signal,
-              });
+              const computerUseStatus = await measureStep("runtime-computer-use", () =>
+                ensureCodexComputerUse({
+                  client: activeStartupClient,
+                  pluginConfig: params.pluginConfig,
+                  config: params.config,
+                  agentDir: params.agentDir,
+                  timeoutMs: params.appServer.requestTimeoutMs,
+                  signal: startupAbandonController.signal,
+                }),
+              );
               computerUseTools = computerUseStatus.tools;
               computerUseConfig = {
                 ...computerUseConfig,
@@ -373,25 +382,27 @@ export async function startCodexAttemptThread(params: {
               });
               enterStartupStage("sandbox-environment");
               startupSandboxEnvironment = sandboxEnvironmentRequired
-                ? await ensureCodexSandboxExecServerEnvironment({
-                    client: activeStartupClient,
-                    sandbox: params.sandbox ?? null,
-                    runtime: params.runtime,
-                    appServerStartOptions: params.appServer.start,
-                    timeoutMs: params.appServer.requestTimeoutMs,
-                    // Internal permission restarts must retain the exec-server until
-                    // native terminal cleanup finishes. Startup abandonment and the
-                    // enclosing run's Stop still cancel it; resource release closes it.
-                    signal: AbortSignal.any(
-                      [attemptParams.abortSignal, startupAbandonController.signal].filter(
-                        (signal): signal is AbortSignal => signal !== undefined,
+                ? await measureStep("runtime-sandbox", () =>
+                    ensureCodexSandboxExecServerEnvironment({
+                      client: activeStartupClient,
+                      sandbox: params.sandbox ?? null,
+                      runtime: params.runtime,
+                      appServerStartOptions: params.appServer.start,
+                      timeoutMs: params.appServer.requestTimeoutMs,
+                      // Internal permission restarts must retain the exec-server until
+                      // native terminal cleanup finishes. Startup abandonment and the
+                      // enclosing run's Stop still cancel it; resource release closes it.
+                      signal: AbortSignal.any(
+                        [attemptParams.abortSignal, startupAbandonController.signal].filter(
+                          (signal): signal is AbortSignal => signal !== undefined,
+                        ),
                       ),
-                    ),
-                    onExecutionDisconnect: params.onExecutionDisconnect,
-                    requireProcessAuthority: Boolean(
-                      attemptParams.hostCapabilities.retainSourceAuthority,
-                    ),
-                  })
+                      onExecutionDisconnect: params.onExecutionDisconnect,
+                      requireProcessAuthority: Boolean(
+                        attemptParams.hostCapabilities.retainSourceAuthority,
+                      ),
+                    }),
+                  )
                 : undefined;
               startupSandboxEnvironmentAcquired = Boolean(startupSandboxEnvironment);
               if (startupAbandonController.signal.aborted) {
@@ -508,15 +519,17 @@ export async function startCodexAttemptThread(params: {
               }) satisfies Parameters<typeof startOrResumeThread>[0];
             try {
               enterStartupStage("thread-lifecycle");
-              const startupThread = await startOrResumeThread({
-                ...buildThreadLifecycleParams(
-                  startupAbandonController.signal,
-                  reserveStartupThread,
-                ),
-                onPrewriteHandoffCancelled: () => {
-                  startupAbandonedBeforeThreadWrite = true;
-                },
-              });
+              const startupThread = await measureStep("runtime-thread", () =>
+                startOrResumeThread({
+                  ...buildThreadLifecycleParams(
+                    startupAbandonController.signal,
+                    reserveStartupThread,
+                  ),
+                  onPrewriteHandoffCancelled: () => {
+                    startupAbandonedBeforeThreadWrite = true;
+                  },
+                }),
+              );
               try {
                 // Fresh starts reach here unreserved; resumes reserved before
                 // thread/resume so their early notifications are already buffered.

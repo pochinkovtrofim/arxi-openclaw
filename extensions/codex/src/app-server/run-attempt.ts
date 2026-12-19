@@ -126,7 +126,7 @@ export async function runCodexAppServerAttempt(
         let activeTurnOwnsCleanup = false;
         try {
           const startedResources = await preparation.measure("runtime-start", () =>
-            startCodexAttemptRuntime(resources),
+            startCodexAttemptRuntime(resources, preparation.measureStep),
           );
 
           const turnRuntime = createCodexAttemptTurnState(startedResources);

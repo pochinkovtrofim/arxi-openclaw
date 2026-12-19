@@ -64,6 +64,7 @@ export function createAttemptThreadStarter(
       harness?: AttemptClientHarness;
       paths?: AttemptPaths;
       skipStartSpy?: boolean;
+      measureStep?: StartupParams["measureStep"];
     } = {},
   ) {
     const { runtimeArtifactRequest, startupPreparedAuth } = overrides;
@@ -108,6 +109,7 @@ export function createAttemptThreadStarter(
       signal,
       onStartupTimeout: vi.fn(),
       spawnedBy: undefined,
+      measureStep: overrides.measureStep,
     });
 
     return { harness, run, startSpy };

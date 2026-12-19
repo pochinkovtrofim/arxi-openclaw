@@ -16,7 +16,10 @@ import {
 import type { CodexAttemptResources } from "./run-attempt-resources.js";
 import { CodexThreadPolicyHandoffError } from "./thread-policy.js";
 
-export async function startCodexAttemptRuntime(resources: CodexAttemptResources) {
+export async function startCodexAttemptRuntime(
+  resources: CodexAttemptResources,
+  measureStep?: <T>(stage: string, run: () => Promise<T>) => Promise<T>,
+) {
   const {
     prompt,
     state: preparingState,
@@ -77,6 +80,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       data: { phase: "startup" },
     });
     const startupResult = await startCodexAttemptThread({
+      measureStep,
       assertCurrent: () => {
         connection.assertCurrent();
         runtime.nativeExecutionPolicy.source?.();
