@@ -316,6 +316,19 @@ describe("OpenAI rich forms", () => {
     expect(richCompile({ part: string({ pattern: "(a+)+$" }) }).kind).toBe("unsupported");
   });
 
+  it.each(["(a|a)+$", "(\\w|\\d)+$", "(a|.)+$", "(a|aa){1,30}$"])(
+    "rejects unsafe overlapping alternation pattern %s before testing defaults",
+    (pattern) => {
+      const result = richCompile({
+        token: string({ pattern, default: `${"a".repeat(24)}!` }),
+      });
+      expect(result.kind).toBe("unsupported");
+      if (result.kind === "unsupported") {
+        expect(result.message).toContain("unsupported or unsafe pattern constraint");
+      }
+    },
+  );
+
   it("decodes multiple custom array entries with item, cardinality, and uniqueness validation", () => {
     const result = richCompile(
       {

@@ -42,10 +42,40 @@ describe("safe regex", () => {
   it.each([
     ["   ", "empty"],
     ["(a+)+$", "unsafe-nested-repetition"],
+    ["(a|a)+$", "unsafe-nested-repetition"],
+    ["(ab|ac)+$", "unsafe-nested-repetition"],
+    ["(\\w|\\d)+$", "unsafe-nested-repetition"],
+    ["(a|.)+$", "unsafe-nested-repetition"],
+    ["([a-z]|[a-f])+$", "unsafe-nested-repetition"],
+    ["(a|aa){1,30}$", "unsafe-nested-repetition"],
+    ["(a|a){5}$", "unsafe-nested-repetition"],
+    ["(a?b|b)+$", "unsafe-nested-repetition"],
+    ["\\w+\\w+$", "unsafe-nested-repetition"],
+    [".*.*$", "unsafe-nested-repetition"],
+    ["\\w+\\d+$", "unsafe-nested-repetition"],
+    ["\\w+\\w+\\b", "unsafe-nested-repetition"],
     ["(invalid", "invalid-regex"],
     ["^agent:main$", null],
+    ["(foo|bar)+$", null],
+    ["(?:foo|bar)+$", null],
+    ["([a-z]|[0-9])+$", null],
+    ["(a|aa){4}$", null],
+    ["^a+b+$", null],
+    ["^\\s+\\S+$", null],
   ] as const)("returns structured reject reason for %s", (pattern, expected) => {
     expect(compileSafeRegexDetailed(pattern).reason).toBe(expected);
+  });
+
+  it("treats case-folding alternation overlap as unsafe when ignoreCase flag is set", () => {
+    expect(compileSafeRegexDetailed("(a|A)+$", "").reason).toBeNull();
+    expect(compileSafeRegexDetailed("(a|A)+$", "i").reason).toBe("unsafe-nested-repetition");
+  });
+
+  it("treats dot-and-newline alternation as disjoint without dotAll and unsafe with dotAll", () => {
+    expect(compileSafeRegexDetailed("(?:.|\\n|\\r){0,40}?", "").reason).toBeNull();
+    expect(compileSafeRegexDetailed("(?:.|\\n|\\r){0,40}?", "s").reason).toBe(
+      "unsafe-nested-repetition",
+    );
   });
 
   it.each([
