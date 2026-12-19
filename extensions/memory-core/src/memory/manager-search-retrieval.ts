@@ -319,8 +319,9 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     limit: number,
     options: KeywordSearchOptions,
     sourceFilterList: MemorySource[],
+    preloadedIndexState?: MemoryRetrievalIndexState,
   ) {
-    const publishedState = await this.publishedRetrievalState();
+    const publishedState = preloadedIndexState ?? (await this.publishedRetrievalState());
     const result = await runMemoryKeywordSearch(
       { agentId: this.agentId, databasePath: resolveUserPath(this.settings.store.databasePath) },
       this.buildKeywordSearchQuery(query, limit, options, sourceFilterList),
