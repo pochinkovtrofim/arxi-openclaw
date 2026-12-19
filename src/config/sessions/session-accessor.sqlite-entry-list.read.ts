@@ -26,7 +26,6 @@ import {
   toDatabaseOptions,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope-helpers.js";
-import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import {
   canonicalSessionKeyMigrationRequiredError,
@@ -34,6 +33,8 @@ import {
   type CanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
+import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
+import { sessionEntrySnapshotColumns } from "./session-entry-snapshots.js";
 import { resolveDeliveryProvenCanonicalSessionKey } from "./store-entry.js";
 
 function captureListingSource(
@@ -118,17 +119,25 @@ export function listSqliteSessionEntriesFromDatabase(
     const requestedOwner = expired ? normalizeAgentId(expired.agentId) : undefined;
     const captured = withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
       runSqliteReadSnapshotSync(database.db, () => {
+        const db = getNodeSqliteKysely<DB>(database.db);
         const keys: string[] = [];
+        const unexpiredRows: Array<{ sessionKey: string; updatedAt: number }> = [];
         if (scope.cronRetention) {
           const page = scope.cronRetention;
-          for (const row of iterateSqliteQuerySync(
-            database.db,
-            getNodeSqliteKysely<DB>(database.db)
-              .selectFrom("session_nodes")
-              .select("session_key")
-              .where("session_key", ">", page.afterSessionKey ?? "")
-              .orderBy("session_key"),
-          )) {
+          const afterSessionKey = page.afterSessionKey;
+          const query = db
+            .selectFrom("session_nodes")
+            .select("session_key")
+            .$if(afterSessionKey !== undefined && afterSessionKey >= "agent:", (q) =>
+              q.where("session_key", ">", afterSessionKey!),
+            )
+            .$if(afterSessionKey === undefined || afterSessionKey < "agent:", (q) =>
+              q.where("session_key", ">=", "agent:"),
+            )
+            .where("session_key", "<", "agent;")
+            .where("session_key", "like", "agent:%:cron:%:run:%")
+            .orderBy("session_key");
+          for (const row of iterateSqliteQuerySync(database.db, query)) {
             if (isCronRunSessionKey(row.session_key)) {
               keys.push(row.session_key);
               if (keys.length >= page.limit) {
@@ -138,13 +147,17 @@ export function listSqliteSessionEntriesFromDatabase(
           }
           options.captureCronRunSessionKey?.(keys.length === page.limit ? keys.at(-1)! : null);
         } else {
-          // Even unexpired cron rows need JSON identity validation before scheduling their
-          // next expiry. Discover only this logical owner's keys without hydrating the store.
+          // Bound key discovery to this logical owner's cron primary-key range and
+          // split expired vs unexpired candidates using the promoted updated_at column.
+          const ownerCronPrefix = `agent:${requestedOwner}:cron:`;
+          const ownerCronEnd = `agent:${requestedOwner}:cron;`;
           for (const row of iterateSqliteQuerySync(
             database.db,
-            getNodeSqliteKysely<DB>(database.db)
+            db
               .selectFrom("session_nodes")
-              .select("session_key")
+              .select(["session_key", "updated_at"])
+              .where("session_key", ">=", ownerCronPrefix)
+              .where("session_key", "<", ownerCronEnd)
               .orderBy("session_key"),
           )) {
             if (
@@ -153,11 +166,17 @@ export function listSqliteSessionEntriesFromDatabase(
             ) {
               continue;
             }
-            keys.push(row.session_key);
+            if (row.updated_at < expired!.updatedBefore) {
+              keys.push(row.session_key);
+            } else {
+              unexpiredRows.push({ sessionKey: row.session_key, updatedAt: row.updated_at });
+            }
           }
         }
         // Even an empty selection must validate unrelated pending delivery aliases.
-        const entries = readSelectedSessionEntriesInDatabase(database, keys);
+        const entries = readSelectedSessionEntriesInDatabase(database, keys, {
+          preserveInlineSnapshots: true,
+        });
         let oldestUpdatedAt: number | null = null;
         let selected = entries.filter(({ sessionKey, entry }) => {
           if (
@@ -171,6 +190,23 @@ export function listSqliteSessionEntriesFromDatabase(
           oldestUpdatedAt = Math.min(oldestUpdatedAt ?? updatedAt, updatedAt);
           return !expired || updatedAt < expired.updatedBefore;
         });
+        if (expired && oldestUpdatedAt === null && unexpiredRows.length > 0) {
+          // Valid unexpired rows have updated_at >= updatedBefore; validate in ascending
+          // updated_at order until the first valid identity yields oldestUpdatedAt.
+          unexpiredRows.sort((a, b) => a.updatedAt - b.updatedAt);
+          for (const candidate of unexpiredRows) {
+            const fallback = readSelectedSessionEntriesInDatabase(database, [candidate.sessionKey]);
+            const valid = fallback.find(
+              ({ sessionKey }) =>
+                isCronRunSessionKey(sessionKey) &&
+                normalizeAgentId(parseAgentSessionKey(sessionKey)!.agentId) === requestedOwner,
+            );
+            if (valid) {
+              oldestUpdatedAt = valid.entry.updatedAt ?? 0;
+              break;
+            }
+          }
+        }
         options.captureCronRunUpdatedAt?.(oldestUpdatedAt);
         if (!deferParticipants) {
           selected = [
@@ -180,12 +216,14 @@ export function listSqliteSessionEntriesFromDatabase(
             ),
           ].map(([sessionKey, entry]) => ({ sessionKey, entry }));
         }
-        // Capture only deletion candidates' payloads, in the same snapshot as their metadata.
+        // Capture only cold snapshot columns for selected candidates, without re-reading entry_json.
         const rows = selected.length
           ? executeSqliteQuerySync(
               database.db,
-              selectSessionEntryRows(database, "full")
-                .select("updated_at")
+              db
+                .selectFrom("session_nodes")
+                .select("session_key")
+                .select(sessionEntrySnapshotColumns)
                 .where(
                   "session_key",
                   "in",
@@ -197,11 +235,11 @@ export function listSqliteSessionEntriesFromDatabase(
       }),
     );
     // Cold JSON decoding must not extend the worker's deferred read transaction.
-    const fullRows = new Map(captured.rows.map((row) => [row.session_key, row]));
+    const snapshotRows = new Map(captured.rows.map((row) => [row.session_key, row]));
     for (const summary of captured.entries) {
-      const row = fullRows.get(summary.sessionKey);
+      const row = snapshotRows.get(summary.sessionKey);
       if (row) {
-        summary.entry = { ...parseSessionEntryJson(row), ...summary.entry };
+        attachSessionEntrySnapshots(summary.entry, row, "full");
       }
     }
     return captured.entries;
