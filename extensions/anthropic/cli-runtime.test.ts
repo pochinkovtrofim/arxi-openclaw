@@ -765,9 +765,9 @@ describe("Claude native stdio boundary", () => {
 
   it("keeps private context above Claude Code's hook limit readable", async () => {
     const framing = "completion framing";
-    // The encoded framing takes 22 units; the first segment has 9,845 payload units.
-    // This pair straddles that boundary; later cuts cross encoded \u003c escapes.
-    const appendContext = `${"r".repeat(9_822)}🦞${"<".repeat(4_000)}CHILD-RESULT-TAIL`;
+    // The first JSON segment has 9,845 payload units. This surrogate pair straddles
+    // that boundary; later cuts cross encoded \u003c escapes.
+    const appendContext = `${"r".repeat(9_844)}🦞${"<".repeat(4_000)}CHILD-RESULT-TAIL`;
     const detail = await runDetail(
       await createContext("hook-context-limit", {
         promptContext: { prependContext: framing, appendContext },
@@ -781,10 +781,59 @@ describe("Claude native stdio boundary", () => {
         /<system-reminder>\nUserPromptSubmit hook additional context: OpenClaw private context segment \d+[^\n]*\n(".*")\n<\/system-reminder>/g,
       ),
     ].map((match) => JSON.parse(expectDefined(match[1], "encoded context segment")) as string);
-    expect(segments.join("")).toBe(`${framing}\n\n${appendContext}`);
+    expect(segments.join("")).toBe(appendContext);
+    expect(hookContexts.at(-1)).toBe(framing);
     expect(hookContexts.map((value) => value.length <= 10_000)).not.toContain(false);
     expect(segments[1]?.startsWith("🦞")).toBe(true);
     expect(segments.every((segment) => segment.isWellFormed())).toBe(true);
+  });
+
+  it("packs multi-section private context above 10,000 chars as plain text", async () => {
+    const recentChat =
+      "[Messages already in this chat since your last turn here, oldest first.]\n" +
+      'Ro (8 min ago): Черновик ответа готов: "ок, встречаемся у входа через полчаса"';
+    const sectionA = `Section A:\n${'alpha line with "quotes" and кириллица\n'.repeat(200)}`;
+    const sectionB = `Section B:\n${"beta context line\n".repeat(250)}`;
+    const sectionC = `Section C:\n${"gamma context line\n".repeat(250)}`;
+    const appendContext = [sectionA, sectionB, sectionC].join("\n\n");
+    expect(appendContext.length).toBeGreaterThan(15_000);
+
+    const detail = await runDetail(
+      await createContext("hook-context-limit", {
+        promptContext: { prependContext: recentChat, appendContext },
+      }),
+    );
+    const hookContexts = detail.hookContexts as string[];
+
+    expect(hookContexts.length).toBeGreaterThan(2);
+    expect(hookContexts.every((value) => value.length <= 10_000)).toBe(true);
+    expect(String(detail.modelContext)).not.toContain("OpenClaw private context segment");
+    expect(hookContexts.at(-1)).toBe(recentChat);
+    expect(String(detail.modelContext)).toContain(
+      'Черновик ответа готов: "ок, встречаемся у входа через полчаса"',
+    );
+    expect(hookContexts.slice(0, -1).join("\n\n")).toContain("Section A:");
+    expect(hookContexts.slice(0, -1).join("\n\n")).toContain("Section C:");
+  });
+
+  it("falls back to JSON segments when a chunk boundary ends with a tag-open hazard", async () => {
+    const recentChat = "Ro (2 min ago): recent plain reply";
+    const appendContext = `${"x".repeat(6_000)} <\n\n${"y".repeat(6_000)}`;
+    const detail = await runDetail(
+      await createContext("hook-context-limit", {
+        promptContext: { prependContext: recentChat, appendContext },
+      }),
+    );
+    const hookContexts = detail.hookContexts as string[];
+
+    const segments = [
+      ...String(detail.modelContext).matchAll(
+        /<system-reminder>\nUserPromptSubmit hook additional context: OpenClaw private context segment \d+[^\n]*\n(".*")\n<\/system-reminder>/g,
+      ),
+    ].map((match) => JSON.parse(expectDefined(match[1], "encoded context segment")) as string);
+    expect(segments.join("")).toBe(appendContext);
+    expect(hookContexts.at(-1)).toBe(recentChat);
+    expect(hookContexts.every((value) => value.length <= 10_000)).toBe(true);
   });
 
   it.each([
