@@ -1,4 +1,7 @@
-import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  embeddedAgentLog,
+  type AgentHarnessModelCatalogParams,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
@@ -84,6 +87,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
   const scopes = new WeakMap<AgentHarnessModelCatalogParams["config"], Map<string, Observation>>();
   const scopeKey = (params: AgentHarnessModelCatalogParams) =>
     JSON.stringify([params.agentId, params.agentDir, params.workspaceDir]);
+  const refreshes = new WeakMap<Map<string, Observation>, Set<string>>();
   let disposed = false;
   return {
     dispose() {
@@ -163,80 +167,127 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       }
       const { start } = options;
       const timeoutMs = discovery?.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS;
-      const result = await withCodexAppServerJsonClient(
-        {
-          startOptions: start,
-          pluginConfig: configured,
-          config: params.config,
-          agentDir: params.agentDir,
-          timeoutMs,
-          ...(authProfileStore ? { authProfileStore, authProfileId } : {}),
-          ...(ownsLocalProcess && start.homeScope === "agent" && !authProfileId
-            ? { authRequirement: "environment-api-key" as const }
-            : {}),
-        },
-        async (request, client): Promise<Discovery> => {
-          const readSnapshot = async (): Promise<Discovery> => {
-            // Codex serializes this read after login's delayed account/updated.
-            // Drain startup before pinning the account revision for discovery.
-            const current = await request<CodexGetAccountResponse>({
-              method: "account/read",
-              requestParams: { refreshToken: false },
-            });
-            // Codex refetches an uncached /models on every model/list and remembers no failure,
-            // so an unreachable endpoint costs its full timeout per call. Reuse an earlier
-            // discovery only on the same client and account revision, for the account Codex
-            // reports now: an app-server not owned here can switch accounts without notifying.
-            const account = JSON.stringify(current);
+      let staleServed = false;
+      const discover = (allowStale: boolean): Promise<Discovery> =>
+        withCodexAppServerJsonClient(
+          {
+            startOptions: start,
+            pluginConfig: configured,
+            config: params.config,
+            agentDir: params.agentDir,
+            timeoutMs,
+            ...(authProfileStore ? { authProfileStore, authProfileId } : {}),
+            ...(ownsLocalProcess && start.homeScope === "agent" && !authProfileId
+              ? { authRequirement: "environment-api-key" as const }
+              : {}),
+          },
+          async (request, client): Promise<Discovery> => {
+            const readSnapshot = async (): Promise<Discovery> => {
+              // Codex serializes this read after login's delayed account/updated.
+              // Drain startup before pinning the account revision for discovery.
+              const current = await request<CodexGetAccountResponse>({
+                method: "account/read",
+                requestParams: { refreshToken: false },
+              });
+              // Codex refetches an uncached /models on every model/list and remembers no failure,
+              // so an unreachable endpoint costs its full timeout per call. Reuse an earlier
+              // discovery only on the same client and account revision, for the account Codex
+              // reports now: an app-server not owned here can switch accounts without notifying.
+              const account = JSON.stringify(current);
+              if (
+                reusable?.client === client &&
+                reusable.account === account &&
+                reusable.isCurrent()
+              ) {
+                if (performance.now() - reusable.listedAt < CODEX_MODEL_CACHE_TTL_MS) {
+                  return reusable;
+                }
+                // A turn waited 0.7-2.4 s on the expired catalog's network refetch. Serve the
+                // same client's and account's last list now and refetch it off the turn.
+                if (allowStale) {
+                  staleServed = true;
+                  return reusable;
+                }
+              }
+              const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
+              const listedAt = performance.now();
+              const listed = await listAllCodexAppServerModels({
+                request,
+                limit: 100,
+                includeHidden: true,
+              });
+              const settled = await request<CodexGetAccountResponse>({
+                method: "account/read",
+                requestParams: { refreshToken: false },
+              });
+              const observedType = settled.account?.type;
+              const accountType = settled.requiresOpenaiAuth
+                ? observedType === "apiKey" || observedType === "chatgpt"
+                  ? observedType
+                  : undefined
+                : undefined;
+              return { models: listed.models, client, account, isCurrent, listedAt, accountType };
+            };
+            try {
+              let snapshot = await readSnapshot();
+              // Login can publish its generation while model/list is in flight.
+              // Retry once on that same observation; replaced catalogs still fail closed.
+              if (!snapshot.isCurrent() && !disposed && observations.get(key) === observation) {
+                snapshot = await readSnapshot();
+              }
+              return snapshot;
+            } catch (error) {
+              // Discovery owns its deadline; retire unanswered work without aborting sibling leases.
+              if (isCodexAppServerIndeterminateRequestCancellationError(error)) {
+                retireSharedCodexAppServerClientIfCurrent(client);
+              }
+              throw error;
+            }
+          },
+        );
+      const scope = observations;
+      const refreshInBackground = () => {
+        let inFlight = refreshes.get(scope);
+        if (!inFlight) {
+          inFlight = new Set();
+          refreshes.set(scope, inFlight);
+        }
+        if (inFlight.has(key)) {
+          return;
+        }
+        inFlight.add(key);
+        void discover(false)
+          .then((fresh) => {
+            const latest = scope.get(key);
             if (
-              reusable?.client === client &&
-              reusable.account === account &&
-              reusable.isCurrent() &&
-              performance.now() - reusable.listedAt < CODEX_MODEL_CACHE_TTL_MS
+              latest !== undefined &&
+              !disposed &&
+              fresh.isCurrent() &&
+              latest.pluginConfig === pluginConfig &&
+              latest.authProfileId === authProfileId &&
+              (latest.discovery?.listedAt ?? -1) < fresh.listedAt
             ) {
-              return reusable;
+              latest.discovery = fresh;
             }
-            const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
-            const listedAt = performance.now();
-            const listed = await listAllCodexAppServerModels({
-              request,
-              limit: 100,
-              includeHidden: true,
+          })
+          .catch((error: unknown) => {
+            embeddedAgentLog.warn("codex model catalog background refresh failed", {
+              error: error instanceof Error ? error.message : String(error),
             });
-            const settled = await request<CodexGetAccountResponse>({
-              method: "account/read",
-              requestParams: { refreshToken: false },
-            });
-            const observedType = settled.account?.type;
-            const accountType = settled.requiresOpenaiAuth
-              ? observedType === "apiKey" || observedType === "chatgpt"
-                ? observedType
-                : undefined
-              : undefined;
-            return { models: listed.models, client, account, isCurrent, listedAt, accountType };
-          };
-          try {
-            let snapshot = await readSnapshot();
-            // Login can publish its generation while model/list is in flight.
-            // Retry once on that same observation; replaced catalogs still fail closed.
-            if (!snapshot.isCurrent() && !disposed && observations.get(key) === observation) {
-              snapshot = await readSnapshot();
-            }
-            return snapshot;
-          } catch (error) {
-            // Discovery owns its deadline; retire unanswered work without aborting sibling leases.
-            if (isCodexAppServerIndeterminateRequestCancellationError(error)) {
-              retireSharedCodexAppServerClientIfCurrent(client);
-            }
-            throw error;
-          }
-        },
-      );
+          })
+          .finally(() => inFlight.delete(key));
+      };
+      const result = await discover(true);
+      if (staleServed) {
+        refreshInBackground();
+      }
       // Publish only after the bounded operation settles; a late timed-out callback cannot publish.
       if (disposed || observations.get(key) !== observation || !result.isCurrent()) {
         return { entries: [] };
       }
-      observation.discovery = result;
+      if ((observation.discovery?.listedAt ?? -1) < result.listedAt) {
+        observation.discovery = result;
+      }
       const models = result.models.filter(
         (model) =>
           !model.hidden ||

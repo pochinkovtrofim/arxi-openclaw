@@ -201,6 +201,70 @@ process.stdin.on("end", () => process.exit(0));
     }
   });
 
+  it("serves an expired catalog at once and refreshes it off the turn", async () => {
+    const root = dirs.make();
+    const agentDir = path.join(root, "agent");
+    const executable = path.join(root, "catalog.mjs");
+    const lists = path.join(root, "lists.txt");
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("CODEX_HOME", path.join(root, "native-home"));
+    vi.stubEnv("OPENAI_API_KEY", "synthetic-environment-key");
+    await fs.mkdir(path.join(agentDir, "codex-home"), { recursive: true });
+    await fs.writeFile(
+      executable,
+      `
+import fs from "node:fs";
+import { createInterface } from "node:readline";
+let listed = 0;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (!message.id) return;
+  const reply = (result) => process.stdout.write(JSON.stringify({ id: message.id, result }) + "\\n");
+  if (message.method === "initialize") {
+    reply({ userAgent: "codex-cli/${CODEX_APP_SERVER_VERSION}", codexHome: process.env.CODEX_HOME });
+  } else if (message.method === "account/read") {
+    reply({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
+  } else if (message.method === "model/list") {
+    listed++;
+    const id = "synthetic-model-" + listed;
+    const send = () => {
+      fs.writeFileSync(${JSON.stringify(lists)}, String(listed));
+      reply({ data: [{ id, model: id, displayName: id, description: "Fixture", hidden: false, isDefault: true, defaultReasoningEffort: "medium", inputModalities: ["text"], supportedReasoningEfforts: [] }], nextCursor: null });
+    };
+    if (listed > 1) setTimeout(send, 300); else send();
+  } else {
+    reply({});
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+    );
+    const pluginConfig = {
+      appServer: { command: process.execPath, args: [executable, "app-server"] },
+    };
+    const params = { config: {}, agentId: "main", agentDir, workspaceDir: root };
+    const catalog = createCodexAppServerModelCatalog("codex");
+    const ids = (result: { entries: { id: string }[] }) => result.entries.map((entry) => entry.id);
+    try {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      expect(ids(await catalog.load(params, pluginConfig))).toEqual(["synthetic-model-1"]);
+      vi.advanceTimersByTime(6 * 60_000);
+      expect(ids(await catalog.load(params, pluginConfig))).toEqual(["synthetic-model-1"]);
+      expect(await fs.readFile(lists, "utf8")).toBe("1");
+      await vi.waitFor(async () => expect(await fs.readFile(lists, "utf8")).toBe("2"), {
+        timeout: 5_000,
+      });
+      await vi.waitFor(async () =>
+        expect(ids(await catalog.load(params, pluginConfig))).toEqual(["synthetic-model-2"]),
+      );
+      expect(await fs.readFile(lists, "utf8")).toBe("2");
+    } finally {
+      vi.useRealTimers();
+      catalog.dispose();
+      await clearSharedCodexAppServerClientAndWait();
+    }
+  });
+
   it("retires timed-out discovery without interrupting a sibling lease, then reaps the pair", async ({
     signal,
   }) => {
