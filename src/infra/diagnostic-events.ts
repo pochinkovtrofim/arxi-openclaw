@@ -235,7 +235,10 @@ export type PrepareStep =
   | "delivery_prepare"
   | "session_persist"
   | "diff_baseline"
-  | "session_state"
+  | "session_skills"
+  | "session_metadata"
+  | "session_signal"
+  | "session_context"
   | "model_selection";
 export type PreflightStep =
   | CommandPrepareStep

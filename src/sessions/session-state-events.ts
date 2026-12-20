@@ -521,6 +521,20 @@ export async function registerMainSessionGroupWatch(
   );
 }
 
+export async function warmSessionState(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return;
+  }
+  await runOpenClawStateWorkerOperation(
+    captureOpenClawStateWorkerContext(),
+    async () => undefined,
+    {
+      existingOnly: true,
+      signal,
+    },
+  );
+}
+
 export async function recordSessionHumanDirectMessage(
   params: {
     sessionKey: string;

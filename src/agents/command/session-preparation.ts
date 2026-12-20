@@ -75,6 +75,7 @@ export async function prepareEmbeddedSessionState(params: {
   runId: string;
   executionWorkspaceDir: string;
   watchSkills: boolean;
+  onStep?: (step: "session_skills" | "session_metadata" | "session_signal") => void;
   isNewSession: boolean;
   isSubagentLaneTurn: boolean;
   suppressVisibleSessionEffects: boolean;
@@ -156,6 +157,7 @@ export async function prepareEmbeddedSessionState(params: {
     needsSkillsSnapshot =
       params.isNewSession || !currentSkillsSnapshot || skillSnapshotState.shouldRefresh;
     skillsSnapshot = skillSnapshotState.snapshot;
+    params.onStep?.("session_skills");
   }
 
   const { sessionStore, sessionKey } = params;
@@ -207,6 +209,7 @@ export async function prepareEmbeddedSessionState(params: {
     } else if (!published) {
       sessionStore[sessionKey] = sessionEntry;
     }
+    params.onStep?.("session_metadata");
   }
   if (params.sessionKey && !params.isSubagentLaneTurn) {
     const assertSignalCurrent = () => {
@@ -228,6 +231,7 @@ export async function prepareEmbeddedSessionState(params: {
       },
     );
     assertSignalCurrent();
+    params.onStep?.("session_signal");
   }
 
   const { cfg, opts, sessionAgentId } = params;

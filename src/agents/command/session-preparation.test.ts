@@ -82,6 +82,17 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
+it("reports skills and the human signal without attributing a skipped metadata write", async () => {
+  const steps: string[] = [];
+  await prepare({
+    opts: { message: "hello", skipInitialSessionTouch: true },
+    sessionKey: "agent:main:main",
+    sessionStateActor: { actorType: "human" },
+    onStep: (step) => steps.push(step),
+  });
+  expect(steps).toEqual(["session_skills", "session_signal"]);
+});
+
 it.each([
   { refresh: true, skipTouch: false, current: "original" },
   { refresh: true, skipTouch: true, current: "original" },
@@ -138,8 +149,10 @@ it.each([
         snapshot: testCase.refresh ? snapshot : undefined,
         shouldRefresh: testCase.refresh,
       });
+      const steps: string[] = [];
       const prepared = await prepare({
         opts: { message: "hello", skipInitialSessionTouch: testCase.skipTouch },
+        onStep: (step) => steps.push(step),
         sessionEntry: initial,
         sessionStore: store,
         sessionKey,
@@ -150,6 +163,11 @@ it.each([
         suppressVisibleSessionEffects: false,
         sessionStateActor: { actorType: "human" },
       });
+      expect(steps).toEqual(
+        testCase.refresh || !testCase.skipTouch
+          ? ["session_skills", "session_metadata"]
+          : ["session_skills"],
+      );
       const persisted = loadSessionEntry({ ...scope, readConsistency: "latest" });
       expect(persisted).toEqual(prepared.sessionEntry);
       expect(store[sessionKey]).toEqual(prepared.sessionEntry);

@@ -13,6 +13,13 @@ const agentDatabases = vi.hoisted(() => ({
   closeIdleExecutions: vi.fn(),
   suspendMemory: vi.fn(),
 }));
+const warmSessionState = vi.hoisted(() => vi.fn(async () => {}));
+
+vi.mock("../../sessions/session-state-events.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../sessions/session-state-events.js")>()),
+  warmSessionState,
+}));
+
 const runtimeConfig = vi.hoisted(() => ({ agents: {} }));
 const connections = vi.hoisted(() => ({ retireProvider: vi.fn(), renewGlobal: vi.fn() }));
 
@@ -335,13 +342,14 @@ describe("gateway suspend handlers", () => {
     coordinator.status.mockReset();
   });
 
-  it("warms closed idle agent database executions asynchronously when the process resumes", async () => {
+  it("warms session state and closed agent databases once on ready resume", async () => {
     coordinator.prepare.mockReturnValueOnce({ status: "busy", reason: "active-work" });
     await invoke("gateway.suspend.prepare", { requestId: "request-warm-init" });
     const initOptions = coordinator.prepare.mock.calls[0]?.[0];
     initOptions.resumeScheduling();
     await Promise.resolve();
 
+    warmSessionState.mockClear();
     const warm = vi.fn().mockResolvedValue(undefined);
     coordinator.status.mockReturnValue({ status: "ready", suspensionId: "s-warm", expiresAtMs: 1 });
     agentDatabases.suspendMemory.mockResolvedValue({ resume: vi.fn(), errors: [] });
@@ -349,12 +357,14 @@ describe("gateway suspend handlers", () => {
     agentDatabases.closeIdle.mockReturnValue({ closed: 0, borrowed: 0, transaction: 0, failed: 0 });
     await invoke("gateway.suspend.status", { suspensionId: "s-warm" });
     expect(warm).not.toHaveBeenCalled();
+    expect(warmSessionState).not.toHaveBeenCalled();
 
     initOptions.resumeScheduling();
     await vi.waitFor(() => expect(warm).toHaveBeenCalledOnce());
     initOptions.resumeScheduling();
     await Promise.resolve();
     expect(warm).toHaveBeenCalledOnce();
+    expect(warmSessionState).toHaveBeenCalledOnce();
     coordinator.status.mockReset();
   });
 

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
@@ -10,6 +11,7 @@ import {
 import { captureSessionEntryCurrentRead } from "../config/sessions/session-entry-current-runtime.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as sqliteWorkers from "../infra/sqlite-worker-store.js";
 import {
   enqueueSystemEvent,
   peekSystemEventEntries,
@@ -37,6 +39,7 @@ import {
   registerMainSessionGroupWatch,
   registerSessionStateWatch,
   sweepSessionStateWatchNotices,
+  warmSessionState,
 } from "./session-state-events.js";
 import {
   recordSessionStateEventsInDatabase,
@@ -351,6 +354,30 @@ describe("session state events", () => {
       .db.prepare("SELECT COUNT(*) AS count FROM session_watch_cursors")
       .get() as { count: number };
     expect(cursors.count).toBe(1);
+  });
+
+  it("warms only an existing database and reuses it on the first human turn", async () => {
+    const database = createDatabaseOptions();
+    const signal = new AbortController().signal;
+    const pathname = captureOpenClawStateWorkerContext(database).admission.databasePath;
+    await warmSessionState(signal);
+    expect(existsSync(pathname)).toBe(false);
+
+    openOpenClawStateDatabase(database);
+    const open = vi.spyOn(sqliteWorkers, "openSharedStateSqliteWorkerStore");
+    try {
+      await warmSessionState(signal);
+      expect(open).toHaveBeenCalledOnce();
+      const recorded = await recordSessionHumanDirectMessage({
+        sessionKey: child,
+        entry: { sessionId: "session-child", updatedAt: Date.now(), spawnedBy: watcher },
+        actor: { actorType: "human" },
+      });
+      expect(recorded).toMatchObject({ sessionKey: child, kind: "human_direct_message" });
+      expect(open).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it("gates unparented human turns on registered watchers", async () => {

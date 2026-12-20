@@ -26,6 +26,8 @@ import { getNextDeferredOutboundDeliveryAtMs } from "../../infra/outbound/delive
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../../infra/outbound/delivery-queue-namespaces.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { suspendMemorySearchManagersCore } from "../../plugins/memory-runtime.js";
+import { getGatewayShutdownCleanupSignal } from "../../process/gateway-work-admission.js";
+import { warmSessionState } from "../../sessions/session-state-events.js";
 import { closeIdleOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { closeIdleOpenClawAgentDatabaseExecutions } from "../../state/openclaw-agent-execution.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
@@ -294,6 +296,11 @@ export const suspendHandlers: GatewayRequestHandlers = {
       resumeScheduling: () => {
         // Before scheduling resumes, so due runs connect afresh and agent DBs warm in parallel.
         const wasReady = renewConnectionsAfterSuspension(context);
+        if (wasReady) {
+          void warmSessionState(getGatewayShutdownCleanupSignal()).catch((error: unknown) => {
+            context.logGateway.warn(`session state warm after suspension failed: ${String(error)}`);
+          });
+        }
         warmAgentDatabasesAfterSuspension(context);
         resumeBackgroundAfterSuspension(context, wasReady);
       },

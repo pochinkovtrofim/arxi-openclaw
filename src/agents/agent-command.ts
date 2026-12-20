@@ -504,6 +504,7 @@ async function agentCommandInternalOwned(
               lifecycleGeneration,
               executionWorkspaceDir: cwd ?? workspaceDir,
               watchSkills,
+              onStep: prepareSteps.record,
               isSubagentLaneTurn: isSubagentLane,
               suppressVisibleSessionEffects,
               verboseDefault: (resolveAgentConfig(cfg, sessionAgentId)?.verboseDefault ??
@@ -516,7 +517,7 @@ async function agentCommandInternalOwned(
           { config: cfg },
         );
         ({ sessionEntry, opts } = embeddedSessionState);
-        prepareSteps.record("session_state");
+        prepareSteps.record("session_context");
         const { requestedThinkLevel, runContext } = embeddedSessionState;
 
         const modelSelection = await measureAgentStartup(
