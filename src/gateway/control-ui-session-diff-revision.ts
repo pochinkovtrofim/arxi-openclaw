@@ -4,6 +4,7 @@ import os from "node:os";
 import nodePath from "node:path";
 import { unavailableDiffRevision, type DiffReadTiming } from "../infra/diff-read-timing.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import { GIT_USAGE_EXIT_CODE, resolveLegacyGitSystemFiles } from "../infra/git-attribute-files.js";
 import type { GitReadOperations } from "../infra/git-read-operations.js";
 import {
   findGitRoot,
@@ -45,12 +46,20 @@ async function readGitInstallationFiles(
   ]);
   if (gitInstallationFiles?.key !== key) {
     const promise = Promise.allSettled(
-      ["GIT_CONFIG_SYSTEM", "GIT_ATTR_SYSTEM"].map(async (variable) => {
+      (["GIT_CONFIG_SYSTEM", "GIT_ATTR_SYSTEM"] as const).map(async (variable) => {
         const result = await runPullRequestGit(root, ["var", variable], {
           maxOutputBytes: 64 * 1024,
           terminateOnOutputLimit: true,
         });
-        // Known disabled paths have no diagnostics; older Git reports unknown variables.
+        if (result.termination === "exit" && result.code === GIT_USAGE_EXIT_CODE) {
+          return resolveLegacyGitSystemFiles(variable, async ([, ...args]) => {
+            const probe = await runPullRequestGit(root, args);
+            return probe.termination === "exit" && !probe.stdoutTruncatedBytes
+              ? probe
+              : { code: null, stdout: "" };
+          });
+        }
+        // Known disabled paths have no diagnostics.
         if (
           result.termination === "exit" &&
           result.code === 1 &&

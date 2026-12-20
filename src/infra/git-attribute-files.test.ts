@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { resolveGitGlobalAndSystemAttributeFiles } from "./git-attribute-files.js";
+import {
+  resolveGitGlobalAndSystemAttributeFiles,
+  resolveLegacyGitSystemFiles,
+} from "./git-attribute-files.js";
 
 type Reply = { code: number; stdout?: string };
 
@@ -16,6 +19,41 @@ function gitWith(replies: Record<string, Reply>) {
   };
   return { run, calls };
 }
+
+describe("resolveLegacyGitSystemFiles", () => {
+  it("tracks the system config on older packaged Git", async () => {
+    const { run } = gitWith({ "--exec-path": { code: 0, stdout: "/usr/lib/git-core\n" } });
+    await expect(resolveLegacyGitSystemFiles("GIT_CONFIG_SYSTEM", run, {})).resolves.toEqual([
+      "/etc/gitconfig",
+    ]);
+  });
+
+  it("respects disabled and redirected system files before inferring the prefix", async () => {
+    const { run, calls } = gitWith({});
+    await expect(
+      resolveLegacyGitSystemFiles("GIT_CONFIG_SYSTEM", run, {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_SYSTEM: "/ignore",
+      }),
+    ).resolves.toEqual([]);
+    await expect(
+      resolveLegacyGitSystemFiles("GIT_CONFIG_SYSTEM", run, {
+        GIT_CONFIG_NOSYSTEM: "0",
+        GIT_CONFIG_SYSTEM: "/settings/gitconfig",
+      }),
+    ).resolves.toEqual(["/settings/gitconfig"]);
+    await expect(
+      resolveLegacyGitSystemFiles("GIT_CONFIG_SYSTEM", run, { GIT_CONFIG_SYSTEM: "relative" }),
+    ).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses to infer either file on a custom installation", async () => {
+    const { run } = gitWith({ "--exec-path": { code: 0, stdout: "/opt/git/bin\n" } });
+    await expect(resolveLegacyGitSystemFiles("GIT_CONFIG_SYSTEM", run, {})).resolves.toBeNull();
+    await expect(resolveLegacyGitSystemFiles("GIT_ATTR_SYSTEM", run, {})).resolves.toBeNull();
+  });
+});
 
 // Git 2.39 (Debian 12) answers both attribute variables with usage().
 const legacyVar = {

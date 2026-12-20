@@ -4,7 +4,7 @@ type GitAttributeProbeResult = { code: number | null; stdout: Buffer | string };
 type GitAttributeProbe = (argv: string[]) => Promise<GitAttributeProbeResult>;
 
 // Git's usage() exit: `git var` before 2.42 does not know GIT_ATTR_GLOBAL or GIT_ATTR_SYSTEM.
-const GIT_USAGE_EXIT_CODE = 129;
+export const GIT_USAGE_EXIT_CODE = 129;
 
 /** Git applies attribute files here that this process cannot name. */
 export class GitAttributeFilesUnverifiedError extends Error {
@@ -56,20 +56,35 @@ async function legacySystemAttributeFiles(
   run: GitAttributeProbe,
   env: NodeJS.ProcessEnv,
 ): Promise<string[]> {
-  if (gitEnvironmentFlag(env.GIT_ATTR_NOSYSTEM)) {
+  const files = await resolveLegacyGitSystemFiles("GIT_ATTR_SYSTEM", run, env);
+  if (!files) {
+    throw new GitAttributeFilesUnverifiedError();
+  }
+  return files;
+}
+
+export async function resolveLegacyGitSystemFiles(
+  variable: "GIT_ATTR_SYSTEM" | "GIT_CONFIG_SYSTEM",
+  run: GitAttributeProbe,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string[] | null> {
+  const config = variable === "GIT_CONFIG_SYSTEM";
+  if (gitEnvironmentFlag(config ? env.GIT_CONFIG_NOSYSTEM : env.GIT_ATTR_NOSYSTEM)) {
     return [];
   }
-  // A /usr Git reads $(sysconfdir)/gitattributes = /etc/gitattributes. Other builds may set
-  // their own sysconfdir or ETC_GITATTRIBUTES, which old Git cannot report: refuse them.
+  if (config && env.GIT_CONFIG_SYSTEM !== undefined) {
+    return path.isAbsolute(env.GIT_CONFIG_SYSTEM) ? [env.GIT_CONFIG_SYSTEM] : null;
+  }
+  // Old Git cannot report a custom sysconfdir. Only infer /etc for packaged /usr Git.
   const execPath = await run(["git", "--exec-path"]);
   if (
     execPath.code !== 0 ||
     env.GIT_EXEC_PATH !== undefined ||
     !/^\/usr\/(?:libexec|lib)\/git-core\/?$/u.test(probedPath(execPath) ?? "")
   ) {
-    throw new GitAttributeFilesUnverifiedError();
+    return null;
   }
-  return ["/etc/gitattributes"];
+  return [config ? "/etc/gitconfig" : "/etc/gitattributes"];
 }
 
 /**
