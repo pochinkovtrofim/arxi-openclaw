@@ -55,6 +55,7 @@ import {
   settleDurableDelivery,
 } from "./delivery-completion.js";
 import { prepareOutboundDeliveryGeneration } from "./delivery-generation.js";
+import { RecoveryDeliveryDeferral } from "./delivery-queue-deferred-result.js";
 import { settleFailedQueuedDeliveryCompletion } from "./delivery-queue-failure-completion.js";
 import { collectEntrySpoolPaths, releaseSpoolArtifacts } from "./delivery-queue-media-spool.js";
 import {
@@ -887,7 +888,15 @@ async function drainQueuedEntry(
       );
       return "stopped";
     }
-    if (err instanceof OutboundDeliveryDeferredError && !dispatchAdmitted) {
+    // Admission also fences entry to the adapter, before it can check quiet
+    // hours. Only a deferral checked by the executor can cross that fence.
+    if (
+      ((err instanceof OutboundDeliveryDeferredError && !dispatchAdmitted) ||
+        err instanceof RecoveryDeliveryDeferral) &&
+      deliveredResults.length === 0 &&
+      postSendState === undefined &&
+      owner.custody === "held"
+    ) {
       await owner.defer(err.retryAtMs, entry.attemptCount);
       opts.log.info(`Delivery entry ${entry.id} deferred until ${err.retryAtMs}`);
       return "deferred";

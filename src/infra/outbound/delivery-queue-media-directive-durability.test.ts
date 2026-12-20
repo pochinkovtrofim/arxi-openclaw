@@ -20,7 +20,13 @@ import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
 
 let deliverOutboundPayloads: typeof import("./deliver.js").deliverOutboundPayloads;
 
-function installMediaAdapter(sendMedia: NonNullable<ChannelOutboundAdapter["sendMedia"]>): void {
+function installMediaAdapter(
+  sendMedia: NonNullable<ChannelOutboundAdapter["sendMedia"]>,
+  sendText: NonNullable<ChannelOutboundAdapter["sendText"]> = async () => ({
+    channel: "matrix",
+    messageId: "t",
+  }),
+): void {
   setActivePluginRegistry(
     createTestRegistry([
       {
@@ -30,7 +36,7 @@ function installMediaAdapter(sendMedia: NonNullable<ChannelOutboundAdapter["send
           id: "matrix",
           outbound: {
             deliveryMode: "direct",
-            sendText: async () => ({ channel: "matrix", messageId: "t" }),
+            sendText,
             sendMedia,
           },
         }),
@@ -215,6 +221,137 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
     expect(recovered[1]).toMatchObject({ fromSpool: true, bytes: bytes.toString("hex") });
     expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
     await expect(fs.readFile(spoolPath ?? "")).rejects.toThrow();
+  });
+
+  it("keeps the same reminder through repeated recovery deferrals without consuming attempts", async () => {
+    const { deliverOutboundPayloadsInternal } = await import("./deliver.js");
+    const delivered: Buffer[] = [];
+    let quiet = true;
+    let retryAtMs = Date.now() + 60_000;
+    let visits = 0;
+    installMediaAdapter(async (ctx) => {
+      visits++;
+      expect(ctx.nativeDeliveryPurpose).toBe("exact_reminder");
+      if (quiet) {
+        return { outcome: "deferred", channel: "matrix", messageId: "", retryAtMs };
+      }
+      await ctx.onPlatformSendDispatch?.();
+      delivered.push(await fs.readFile(ctx.mediaUrl ?? ""));
+      return { channel: "matrix", messageId: "once" };
+    });
+    await deliverOutboundPayloadsInternal({
+      cfg: {},
+      channel: "matrix",
+      to,
+      payloads: [{ text: `reminder\nMEDIA:${source}` }],
+      nativeDeliveryPurpose: "exact_reminder",
+      queuePolicy: "required",
+      mediaAccess: { localRoots: [sourceDir] },
+    });
+    await fs.rm(source);
+    const [first] = await loadPendingDeliveries(tmpDir);
+    const id = expectDefined(first, "queued reminder").id;
+    const drain = () =>
+      drainPendingDeliveriesCore({
+        drainKey: "repeated-deferral",
+        logLabel: "repeat deferral",
+        cfg: {},
+        log: createRecoveryLog(),
+        stateDir: tmpDir,
+        deliver: deliverOutboundPayloadsInternal,
+        selectEntry: () => ({ match: true, bypassBackoff: false }),
+      });
+    const makeDue = () =>
+      setQueuedEntryState(tmpDir, id, {
+        retryCount: 0,
+        availableAt: Date.now() - 1,
+        deferredUntilMs: Date.now() - 1,
+      });
+    // More extensions than the normal failure budget. Only move persisted
+    // deadlines, since the SQLite worker has its own clock.
+    for (let i = 0; i < 7; i++) {
+      makeDue();
+      retryAtMs += 60_000;
+      await drain();
+      expect(await loadPendingDeliveries(tmpDir)).toMatchObject([
+        {
+          id,
+          retryCount: 0,
+          attemptCount: 0,
+          availableAt: retryAtMs,
+          deferredUntilMs: retryAtMs,
+          preparedBatch: first?.preparedBatch,
+        },
+      ]);
+      await drain();
+      expect(visits).toBe(i + 2);
+      expect(delivered).toEqual([]);
+    }
+    quiet = false;
+    makeDue();
+    await drain();
+    await drain();
+    expect(delivered).toEqual([bytes]);
+    expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
+  });
+
+  it("rechecks quiet hours on text recovery and rejects a deferral after dispatch", async () => {
+    const { deliverOutboundPayloadsInternal } = await import("./deliver.js");
+    let retryAtMs = Date.now() + 60_000;
+    let dispatches = 0;
+    let dispatch = false;
+    installMediaAdapter(
+      async () => {
+        throw new Error("unexpected media");
+      },
+      async (ctx) => {
+        expect(ctx.nativeDeliveryPurpose).toBe("cron_failure_alert");
+        if (dispatch) {
+          await ctx.onPlatformSendDispatch?.();
+          dispatches++;
+        }
+        return { outcome: "deferred", channel: "matrix", messageId: "", retryAtMs };
+      },
+    );
+    await deliverOutboundPayloadsInternal({
+      cfg: {},
+      channel: "matrix",
+      to,
+      payloads: [{ text: "task failed" }],
+      nativeDeliveryPurpose: "cron_failure_alert",
+      queuePolicy: "required",
+    });
+    const [first] = await loadPendingDeliveries(tmpDir);
+    const id = expectDefined(first, "queued alert").id;
+    const log = createRecoveryLog();
+    const retry = async () => {
+      setQueuedEntryState(tmpDir, id, {
+        retryCount: 0,
+        availableAt: Date.now() - 1,
+        deferredUntilMs: Date.now() - 1,
+      });
+      retryAtMs += 60_000;
+      await drainPendingDeliveriesCore({
+        drainKey: "text-deferral",
+        logLabel: "text deferral",
+        cfg: {},
+        log,
+        stateDir: tmpDir,
+        deliver: deliverOutboundPayloadsInternal,
+        selectEntry: () => ({ match: true, bypassBackoff: false }),
+      });
+    };
+    await retry();
+    expect(await loadPendingDeliveries(tmpDir)).toMatchObject([
+      { id, attemptCount: 0, retryCount: 0, deferredUntilMs: retryAtMs },
+    ]);
+    expect(log.warn).not.toHaveBeenCalled();
+    dispatch = true;
+    await retry();
+    expect(dispatches).toBe(1);
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("after platform dispatch began"));
+    const [after] = await loadPendingDeliveries(tmpDir);
+    expect(after).not.toHaveProperty("deferredUntilMs");
   });
 
   it("fails a required send closed for sensitive directive media (no row, no spool)", async () => {

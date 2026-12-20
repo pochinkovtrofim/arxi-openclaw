@@ -38,7 +38,10 @@ import {
 import { runOutboundDeliveryCommitHooks } from "./delivery-commit-hooks.js";
 import { settleDurableDelivery } from "./delivery-completion.js";
 import { prepareOutboundDeliveryGeneration } from "./delivery-generation.js";
-import { settlePreDispatchDeliveryError } from "./delivery-queue-deferred-result.js";
+import {
+  RecoveryDeliveryDeferral,
+  settlePreDispatchDeliveryError,
+} from "./delivery-queue-deferred-result.js";
 import type { DeliveryProducerLease } from "./delivery-queue-lease.js";
 import {
   failDelivery,
@@ -528,6 +531,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         return [];
       }
       if (deferred.propagate) {
+        if (params.deliveryQueueOwner) {
+          throw new RecoveryDeliveryDeferral(deferred.error);
+        }
         throw deferred.error;
       }
       err = deferred.error;

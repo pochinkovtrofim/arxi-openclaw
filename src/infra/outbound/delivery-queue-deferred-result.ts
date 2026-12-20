@@ -3,6 +3,17 @@ import { OutboundDeliveryDeferredError, OutboundDeliveryError } from "./deliver-
 
 type DeferredDeliveryOwner = { defer(retryAtMs: number): Promise<void> };
 
+// Owner projection preserves OutboundDeliveryError instances. Only the executor
+// can certify that an admitted adapter deferred before any part was dispatched.
+export class RecoveryDeliveryDeferral extends OutboundDeliveryError {
+  readonly retryAtMs: number;
+
+  constructor(deferral: OutboundDeliveryDeferredError) {
+    super(deferral.message, { cause: deferral, stage: "queue" });
+    this.retryAtMs = deferral.retryAtMs;
+  }
+}
+
 export async function settlePreDispatchDeliveryError(params: {
   error: unknown;
   platformQueueId?: string;
@@ -14,7 +25,7 @@ export async function settlePreDispatchDeliveryError(params: {
   assertDirectAdapterHandoff?: () => void;
 }): Promise<
   | { accepted: true }
-  | { accepted: false; propagate: true; error: unknown }
+  | { accepted: false; propagate: true; error: OutboundDeliveryDeferredError }
   | { accepted: false; propagate: false; error: unknown }
 > {
   let error = params.error;
