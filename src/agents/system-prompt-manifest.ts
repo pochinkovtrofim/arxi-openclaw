@@ -338,4 +338,9 @@ export const PROMPT_BUDGET_BYTES = {
   /** attempt-prompt-budget.test.ts: configured Telegram agent with workspace files. */
   configuredAgentSystemPrompt: 14_592,
   configuredAgentTools: 22_272,
+  /** system-prompt.ro-snapshot.test.ts: the fork's text around Ro's own files. */
+  roOwnerSystemPrompt: 8_100,
+  roOwnerHarnessBase: 4_670,
+  roGroupSystemPrompt: 8_025,
+  roGroupHarnessBase: 4_610,
 } as const;

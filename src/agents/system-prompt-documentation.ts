@@ -1,3 +1,5 @@
+import { isRoRuntime } from "./system-prompt-policy-sections.js";
+
 export function buildDocumentationSection(params: {
   docsPath?: string;
   sourcePath?: string;
@@ -28,7 +30,10 @@ export function buildDocumentationSection(params: {
       ? `Docs: ${docsPath} (mirror: https://docs.openclaw.ai)`
       : "Docs: https://docs.openclaw.ai",
     sourcePath ? `Source: ${sourcePath}` : "Source: https://github.com/openclaw/openclaw",
-    "Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).",
+    // Ro's own product rules name where her owners get help.
+    isRoRuntime()
+      ? undefined
+      : "Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).",
     docsPath
       ? `OpenClaw behavior: docs first${params.readToolName ? ` (\`${params.readToolName}\`/local search)` : ""}; AGENTS/workspace/memory != product truth.${sourcePath ? " Inspect source if silent/stale." : ""}`
       : docsUnavailable

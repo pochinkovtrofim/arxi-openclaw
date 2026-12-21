@@ -7,12 +7,16 @@
 import { normalizeStructuredPromptSection } from "@openclaw/ai/internal/shared";
 import { buildCredentialSafetyPrompt } from "./credential-safety-prompt.js";
 
+export function isRoRuntime(): boolean {
+  const target = process.env.ARXI_CHANNEL_TARGET;
+  return target === "owner" || target === "group";
+}
+
 // Arxi runs the agent as Ro; her persona files say who she is, so the opening
 // line names her and gives her no role: "assistant" is the register her
 // character is written against.
 export function assistantIdentityLine(): string {
-  const target = process.env.ARXI_CHANNEL_TARGET;
-  return target === "owner" || target === "group"
+  return isRoRuntime()
     ? "You are Ro, running inside OpenClaw."
     : "You are a personal assistant running inside OpenClaw.";
 }
