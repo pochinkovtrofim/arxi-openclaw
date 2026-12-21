@@ -595,6 +595,35 @@ function renderCliPreservedTurns(
   };
 }
 
+export type PrefetchedCliSessionEntries = {
+  keepFromEntryId: string | undefined;
+  fromLatestBoundary: boolean;
+  promise: Promise<SessionEntry[]>;
+};
+
+/**
+ * Starts the bounded active-branch read ahead of `loadCliSessionPromptContext`
+ * so it overlaps with prompt-build hooks. Safe to discard if auth policy later
+ * blocks content or widens the look-back window.
+ */
+export function prefetchCliSessionEntries(
+  params: CliSessionHistoryParams & {
+    sessionId?: string;
+    cliSessionBinding?: CliSessionBinding;
+  },
+): PrefetchedCliSessionEntries | undefined {
+  if (params.sessionManager || !params.sessionTarget) {
+    return undefined;
+  }
+  const cursor = params.cliSessionBinding?.transcriptCursor;
+  const keepFromEntryId =
+    cursor?.entryId && cursor.localSessionId === params.sessionId ? cursor.entryId : undefined;
+  const promise = loadCliSessionEntries(params, keepFromEntryId, true);
+  // Avoid unhandled rejections if an earlier preparation stage aborts before this read is awaited.
+  void promise.catch(() => {});
+  return { keepFromEntryId, fromLatestBoundary: true, promise };
+}
+
 /** Reads one active branch for bounded reference notes and eligible fresh-session history. */
 export async function loadCliSessionPromptContext(
   params: CliSessionHistoryParams & {
@@ -610,6 +639,8 @@ export async function loadCliSessionPromptContext(
     runId?: string;
     cliSessionBinding?: CliSessionBinding;
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
+    /** Optional in-flight active-branch read started during prompt-build hooks. */
+    prefetchedEntries?: PrefetchedCliSessionEntries;
     /** Names reading the stored branch apart from rendering it in the trace. */
     markStage?: (stage: string) => void;
     sessionKey?: string;
@@ -657,11 +688,14 @@ export async function loadCliSessionPromptContext(
       ? cursor.entryId
       : undefined;
   // A resumed session's gap note counts from its last reply, which can sit before the reset.
-  const entries = await loadCliSessionEntries(
-    params,
-    keepFromEntryId,
-    !(contentBlocked && params.nativeSessionId),
-  );
+  const fromLatestBoundary = !(contentBlocked && params.nativeSessionId);
+  const canReusePrefetched =
+    params.prefetchedEntries !== undefined &&
+    params.prefetchedEntries.keepFromEntryId === keepFromEntryId &&
+    params.prefetchedEntries.fromLatestBoundary === fromLatestBoundary;
+  const entries = canReusePrefetched
+    ? await params.prefetchedEntries!.promise
+    : await loadCliSessionEntries(params, keepFromEntryId, fromLatestBoundary);
   params.markStage?.("session-entries-load");
   assertActive?.();
   const replies = classifyCliReplies(entries, params.provider);

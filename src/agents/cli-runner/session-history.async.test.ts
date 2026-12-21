@@ -36,6 +36,7 @@ import {
   hasCliSessionTranscript,
   loadCliSessionContextEngineMessages,
   loadCliSessionPromptContext,
+  prefetchCliSessionEntries,
 } from "./session-history.js";
 
 function targetIn(stateDir: string) {
@@ -432,3 +433,58 @@ it.each(["full", "bounded", "cli"] as const)(
     });
   },
 );
+
+it("reuses prefetched bounded entries when cursor and boundary match and falls back on mismatch", async () => {
+  await withOpenClawTestState({ label: "cli-history-prefetch" }, async ({ stateDir }) => {
+    const target = targetIn(stateDir);
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    appendTranscriptMessageSync(target, {
+      eventId: "u1",
+      parentId: null,
+      message: { role: "user", content: "hello" },
+    });
+    const openSpy = vi.spyOn(SessionManager, "openBoundedAsync");
+    try {
+      const prefetched = prefetchCliSessionEntries({
+        sessionTarget: target,
+        sessionId: target.sessionId,
+      });
+      expect(prefetched).toBeDefined();
+      await prefetched!.promise;
+      expect(openSpy).toHaveBeenCalledTimes(1);
+
+      // Matching cursor and boundary reuses the prefetched promise without re-reading SQLite.
+      const context = await loadCliSessionPromptContext({
+        sessionTarget: target,
+        sessionId: target.sessionId,
+        sessionKey: target.sessionKey,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "session-expired",
+        prefetchedEntries: prefetched,
+      });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(context.reseedMessages.length).toBeGreaterThanOrEqual(1);
+
+      // A differing resume cursor misses the prefetched cut and falls back to a fresh read.
+      await loadCliSessionPromptContext({
+        sessionTarget: target,
+        sessionId: target.sessionId,
+        sessionKey: target.sessionKey,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "session-expired",
+        cliSessionBinding: {
+          sessionId: "native-1",
+          transcriptCursor: {
+            localSessionId: target.sessionId,
+            entryId: "u1",
+            runId: "r1",
+          },
+        },
+        prefetchedEntries: prefetched,
+      });
+      expect(openSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+});

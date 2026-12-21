@@ -22,6 +22,7 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import { measurePrepStage } from "../../infra/run-prep-stages.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
@@ -163,6 +164,8 @@ import {
   hasCliSessionTranscript,
   loadCliSessionHistoryMessages,
   loadCliSessionPromptContext,
+  prefetchCliSessionEntries,
+  type PrefetchedCliSessionEntries,
   resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
@@ -621,12 +624,66 @@ async function prepareCliRunContextWithinReadFence(
   if (isDaySummary && !daySummaryReplay) {
     throw new Error("A day summary needs a prior person turn in this process to replay.");
   }
+  const sessionLabel = params.sessionKey ?? params.sessionId;
+  const canonicalWorkspace = resolveUserPath(
+    resolveAgentWorkspaceDir(params.config ?? {}, workspaceResolution.agentId),
+  );
+  // Bootstrap workspace files do not depend on prompt-build hooks or history;
+  // load them concurrently so disk reads overlap with hook execution.
+  const bootstrapPromise = skipsTurnPrefix
+    ? undefined
+    : measurePrepStage("bootstrap-files-load", async () => {
+        const bootstrapWorkspaceDir = await resolveRunBootstrapWorkspaceDir(
+          { ...params, ...workspaceResolution, sessionRoot: params.sessionEntry?.sessionRoot },
+          params.bootstrapWorkspaceDir ?? canonicalWorkspace,
+        );
+        return await resolveBootstrapContextForRunImpl({
+          workspaceDir: bootstrapWorkspaceDir,
+          executionWorkspaceDir: params.sessionEntry?.sessionRoot ?? workspaceDir,
+          config: params.config,
+          sessionKey: params.sessionKey,
+          sessionId: params.sessionId,
+          bootstrapUserProfileId: params.bootstrapUserProfileId,
+          chatType: runtimeChatType,
+          agentId: sessionAgentId,
+          contextMode: params.bootstrapContextMode,
+          runKind: params.bootstrapContextRunKind,
+          warn: makeBootstrapWarnImpl({
+            sessionLabel,
+            workspaceDir: bootstrapWorkspaceDir,
+            warn: (message) => cliBackendLog.warn(message),
+          }),
+        });
+      });
+  // Avoid unhandled rejections if an earlier stage throws before bootstrap is awaited.
+  void bootstrapPromise?.catch(() => {});
+
+  // Ring-zero OpenClaw runs replace the bundle MCP surface entirely: no
+  // loopback server, no plugin/user servers. A selectable backend also removes
+  // its native tools, leaving only this openclaw stdio server.
+  const systemAgentMcpConfig = internalParams.systemAgentTool
+    ? buildSystemAgentToolsMcpServerConfig(internalParams.systemAgentTool)
+    : undefined;
+  const canUseGatewayTools = !nodeClaudePlacement && !skipsTurnPrefix && !systemAgentMcpConfig;
+  const bundleMcpEnabled =
+    canUseGatewayTools && backendResolved.bundleMcp && params.disableTools !== true;
+  const activeMcpLoopbackRuntime = bundleMcpEnabled ? getActiveMcpLoopbackRuntime() : undefined;
+  const mcpLoopbackRuntimePromise =
+    bundleMcpEnabled && !activeMcpLoopbackRuntime ? mcp.startCliMcpLoopbackRuntime() : undefined;
+  void mcpLoopbackRuntimePromise?.catch(() => {});
+
+  let prefetchedEntries: PrefetchedCliSessionEntries | undefined;
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined =
     daySummaryReplay?.hookResult;
   if (!skipsTurnPreparation && !isDaySummary) {
     try {
       const historyMessages = await loadOpenClawHistoryMessages();
       markStage("session-history-load");
+      // Cold restore and projection finished in loadOpenClawHistoryMessages above;
+      // start the bounded branch read now so it overlaps with prompt-build hooks.
+      if (!params.isolatedCompletion) {
+        prefetchedEntries = prefetchCliSessionEntries(params);
+      }
       promptBuildHookResult = await resolvePromptBuildHookResult({
         config: runConfig,
         prompt: params.prompt,
@@ -658,45 +715,12 @@ async function prepareCliRunContextWithinReadFence(
     ? resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens)
     : undefined;
 
-  const sessionLabel = params.sessionKey ?? params.sessionId;
-  const canonicalWorkspace = resolveUserPath(
-    resolveAgentWorkspaceDir(params.config ?? {}, workspaceResolution.agentId),
-  );
-  const bootstrapWorkspaceDir = await resolveRunBootstrapWorkspaceDir(
-    { ...params, ...workspaceResolution, sessionRoot: params.sessionEntry?.sessionRoot },
-    params.bootstrapWorkspaceDir ?? canonicalWorkspace,
-  );
-  const { bootstrapFiles, contextFiles: resolvedContextFiles } = skipsTurnPrefix
-    ? { bootstrapFiles: [], contextFiles: [] }
-    : await resolveBootstrapContextForRunImpl({
-        workspaceDir: bootstrapWorkspaceDir,
-        executionWorkspaceDir: params.sessionEntry?.sessionRoot ?? workspaceDir,
-        config: params.config,
-        sessionKey: params.sessionKey,
-        sessionId: params.sessionId,
-        bootstrapUserProfileId: params.bootstrapUserProfileId,
-        chatType: runtimeChatType,
-        agentId: sessionAgentId,
-        contextMode: params.bootstrapContextMode,
-        runKind: params.bootstrapContextRunKind,
-        warn: makeBootstrapWarnImpl({
-          sessionLabel,
-          workspaceDir: bootstrapWorkspaceDir,
-          warn: (message) => cliBackendLog.warn(message),
-        }),
-      });
+  const { bootstrapFiles, contextFiles: resolvedContextFiles } = bootstrapPromise
+    ? await bootstrapPromise
+    : { bootstrapFiles: [], contextFiles: [] };
   markStage("bootstrap-files");
-  // Ring-zero OpenClaw runs replace the bundle MCP surface entirely: no
-  // loopback server, no plugin/user servers. A selectable backend also removes
-  // its native tools, leaving only this openclaw stdio server.
-  const systemAgentMcpConfig = internalParams.systemAgentTool
-    ? buildSystemAgentToolsMcpServerConfig(internalParams.systemAgentTool)
-    : undefined;
-  const canUseGatewayTools = !nodeClaudePlacement && !skipsTurnPrefix && !systemAgentMcpConfig;
-  const bundleMcpEnabled =
-    canUseGatewayTools && backendResolved.bundleMcp && params.disableTools !== true;
   const mcpLoopbackRuntime = bundleMcpEnabled
-    ? (getActiveMcpLoopbackRuntime() ?? (await mcp.startCliMcpLoopbackRuntime()))
+    ? (activeMcpLoopbackRuntime ?? (await mcpLoopbackRuntimePromise))
     : undefined;
   markStage("mcp-loopback-server");
   const { nodeWorkshopEnabled, hostOwnedTools, bridgeConfiguredMcp } =
@@ -942,8 +966,8 @@ async function prepareCliRunContextWithinReadFence(
   const toolSearchToolName = backendResolved.nativeToolSearch ?? "ToolSearch";
   const hasCliToolSearch = Boolean(
     params.cliToolAvailability?.discovery?.length ||
-      (params.cliToolAvailability?.native.includes(toolSearchToolName) &&
-        resolveToolSearchConfig(runConfig).enabled),
+    (params.cliToolAvailability?.native.includes(toolSearchToolName) &&
+      resolveToolSearchConfig(runConfig).enabled),
   );
   const deferredTools = hasCliToolSearch
     ? backendResolved.resolveDeferredMcpTools?.({
@@ -1542,6 +1566,7 @@ async function prepareCliRunContextWithinReadFence(
             nativeSessionId: reusableCliSessionId,
             forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
             liveForkRequester: cliHistoryAdmission?.liveForkRequester,
+            prefetchedEntries,
             tools: promptTools,
             markStage,
           });
