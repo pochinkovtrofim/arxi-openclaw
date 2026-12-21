@@ -29,11 +29,12 @@ import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const MAX_LIVE_SESSIONS = 16;
-// A person's conversation keeps its process an hour between turns: a respawn
-// costs every first reply after a pause more than a second, and one idle
-// process fits. Background, cron and completion sessions keep the backend's own
-// shorter default, since there can be many of them.
-export const PERSON_TURN_LIVE_SESSION_IDLE_MS = 60 * 60 * 1_000;
+// A person's conversation keeps its process four hours between turns (matching
+// Codex's live-thread retention): a respawn costs every first reply after a
+// pause ~0.5-1.5 s, and one idle process fits under the free-memory eviction guard.
+// Background, cron and completion sessions keep the backend's own shorter
+// default, since there can be many of them.
+export const PERSON_TURN_LIVE_SESSION_IDLE_MS = 4 * 60 * 60 * 1_000;
 
 // A person's own turn, or a background turn that continues their conversation.
 // Delegated runs keep user provenance (Gateway `agent` calls carry

@@ -21,7 +21,6 @@ const FINGERPRINT_PART_LABELS = {
   cwdHash: "cwd",
   provider: "provider",
   model: "model",
-  systemPromptHash: "system-prompt",
   agentAccountId: "account",
   authProfileIdHash: "auth-profile",
   authEpochHash: "auth-epoch",
@@ -30,6 +29,10 @@ const FINGERPRINT_PART_LABELS = {
   mcpResumeHash: "mcp",
   credentialFingerprint: "credential",
   nativeLoginOwnerHash: "native-login",
+  // Checked after tools, extra prompt, and MCP so their changes report their
+  // specific cause instead of being masked by the composed systemPrompt digest,
+  // while staying ahead of skills so skills+systemPrompt reports system-prompt.
+  systemPromptHash: "system-prompt",
   skillsFingerprint: "skills",
   env: "env",
 } as const satisfies Record<keyof ReturnType<typeof buildCliLiveSessionFingerprintInputs>, string>;

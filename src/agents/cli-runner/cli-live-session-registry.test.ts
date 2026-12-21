@@ -205,7 +205,8 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
-  it("keeps a person's conversation process an hour between turns and leaves background runs to the backend", async () => {
+  it("keeps a person's conversation process four hours between turns and leaves background runs to the backend", async () => {
+    expect(PERSON_TURN_LIVE_SESSION_IDLE_MS).toBe(4 * 60 * 60 * 1_000);
     const person = await createOwner({ trigger: "user" });
     const continued = await createOwner({ trigger: "event", continuesConversation: true });
     const event = await createOwner({ trigger: "event" });

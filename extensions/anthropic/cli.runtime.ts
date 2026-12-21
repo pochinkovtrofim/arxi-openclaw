@@ -23,7 +23,9 @@ import * as tasks from "./cli-runtime-tasks.js";
 import { createClaudeCliTransport } from "./cli-transport.js";
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
-const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
+// 15 minutes covers periodic 10-minute background stewards without thrashing
+// right before their next tick; host memory eviction reclaims idle children first.
+const IDLE_TIMEOUT_MS = 15 * 60 * 1_000;
 
 /** Host-internal, like the forwarded auth credential and not part of the plugin SDK. */
 export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
