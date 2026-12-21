@@ -515,6 +515,54 @@ describe("Claude CLI model-call diagnostics", () => {
       ]);
     });
 
+    it("reports backend startup sub-stages inside cli-process-start and input-accepted once after send", async () => {
+      const { diagnostics, events, at } = createStepHarness();
+      diagnostics.emitStarted();
+      diagnostics.observeStartupStage({
+        name: "cli-live-restart-wait",
+        startedAt: 1_000,
+        endedAt: 1_120,
+      });
+      diagnostics.observeStartupStage({
+        name: "cli-process-spawn",
+        startedAt: 1_120,
+        endedAt: 1_240,
+      });
+      diagnostics.observeStartupStage({
+        name: "cli-process-init",
+        startedAt: 1_240,
+        endedAt: 1_390,
+      });
+      at(1_400);
+      diagnostics.observeRequestSent();
+      diagnostics.observeStartupStage({
+        name: "cli-input-accepted",
+        startedAt: 1_400,
+        endedAt: 1_460,
+      });
+      // Duplicate post-send stage is ignored.
+      diagnostics.observeStartupStage({
+        name: "cli-input-accepted",
+        startedAt: 1_400,
+        endedAt: 1_500,
+      });
+      diagnostics.emitCompleted({ text: "x" } as CliOutput);
+      await waitForDiagnosticEventsDrained();
+      const stages = events.filter((event) => event.type === "context.stages");
+      expect(stages).toHaveLength(2);
+      expect(stages[0]).toMatchObject({
+        stages: [
+          { name: CLI_PROCESS_START_STAGE, startedAt: 1_000, endedAt: 1_400 },
+          { name: "cli-live-restart-wait", startedAt: 1_000, endedAt: 1_120 },
+          { name: "cli-process-spawn", startedAt: 1_120, endedAt: 1_240 },
+          { name: "cli-process-init", startedAt: 1_240, endedAt: 1_390 },
+        ],
+      });
+      expect(stages[1]).toMatchObject({
+        stages: [{ name: "cli-input-accepted", startedAt: 1_400, endedAt: 1_460 }],
+      });
+    });
+
     it("parents a tool call on the open step, else the run", () => {
       const { diagnostics, runTrace } = createStepHarness();
       diagnostics.emitStarted();

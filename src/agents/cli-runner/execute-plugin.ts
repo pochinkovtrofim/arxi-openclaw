@@ -10,6 +10,7 @@ import {
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecute,
+  CliBackendExecuteContext,
   CliBackendMessageInjection,
   CliBackendToolPermissionRequest,
   CliBackendToolPermissionResult,
@@ -312,6 +313,7 @@ export async function executePluginOwnedProcess(params: {
   /** `record` is given when the chunk is exactly the line it was parsed from. */
   consumeStdout: (chunk: string, record?: Record<string, unknown>) => void;
   onRequestSent?: () => void;
+  onStartupStage?: CliBackendExecuteContext["onStartupStage"];
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
@@ -521,6 +523,7 @@ export async function executePluginOwnedProcess(params: {
       ...(run.cliToolAvailability ? { toolAvailability: run.cliToolAvailability } : {}),
       ...(liveSession ? { liveSession } : {}),
       ...(params.onRequestSent ? { onRequestSent: params.onRequestSent } : {}),
+      ...(params.onStartupStage ? { onStartupStage: params.onStartupStage } : {}),
       noteRecordLine,
       registerTurnStatus: AsyncLocalStorage.bind((status: CliBackendTurnStatus) => {
         const registration: ReplyBackendTurnStatus = bindCliTurnStatus(

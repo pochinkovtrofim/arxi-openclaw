@@ -41,6 +41,8 @@ type ClaudeCliTurn = {
   submittedInputUuids: Set<string>;
   inputStarted: boolean;
   promptSubmitted: boolean;
+  requestSentAt?: number;
+  inputAcceptedReported: boolean;
   /** Hook reruns carry no input UUID and may rewrite text; retain their native input owner. */
   promptInputUuid: string;
   sawTerminalResult: boolean;
@@ -155,6 +157,19 @@ async function authorizeTool(
   }
 }
 
+function noteInputAccepted(turn: ClaudeCliTurn) {
+  if (turn.inputAcceptedReported || turn.requestSentAt === undefined) {
+    return;
+  }
+  turn.inputAcceptedReported = true;
+  const endedAt = Date.now();
+  turn.context.onStartupStage?.({
+    name: "cli-input-accepted",
+    startedAt: turn.requestSentAt,
+    endedAt: Math.max(turn.requestSentAt, endedAt),
+  });
+}
+
 function resolvePromptContext(turn: ClaudeCliTurn, prompt: unknown) {
   if (turn.promptInputUuid !== turn.inputUuid) {
     return turn.injectedInputs.get(turn.promptInputUuid)?.promptContext;
@@ -186,6 +201,9 @@ async function handleRequest(
   if (slot >= 0 && input.hook_event_name === "UserPromptSubmit") {
     if (!turn || signal.aborted) {
       return {};
+    }
+    if (!turn.promptSubmitted) {
+      noteInputAccepted(turn);
     }
     turn.promptSubmitted = true;
     const promptContext = resolvePromptContext(turn, input.prompt);
@@ -443,6 +461,7 @@ async function acceptMessage(
   if (message.type === "command_lifecycle") {
     if (message.state === "started" && message.command_uuid === turn.inputUuid) {
       turn.inputStarted = true;
+      noteInputAccepted(turn);
     }
     const injectedUuid =
       typeof message.command_uuid === "string" ? message.command_uuid : undefined;
@@ -648,7 +667,16 @@ export async function* executeClaudeCli(
       ? warm
       : undefined;
   if (!reusable && capability) {
+    const restartStartedAt = Date.now();
     await capability.restart();
+    const restartEndedAt = Date.now();
+    if (existing || restartEndedAt > restartStartedAt) {
+      context.onStartupStage?.({
+        name: "cli-live-restart-wait",
+        startedAt: restartStartedAt,
+        endedAt: Math.max(restartStartedAt, restartEndedAt),
+      });
+    }
   }
   context.assertCurrent?.();
   const session = reusable ?? createSession(capability);
@@ -667,6 +695,7 @@ export async function* executeClaudeCli(
     submittedInputUuids: new Set([inputUuid]),
     inputStarted: false,
     promptSubmitted: false,
+    inputAcceptedReported: false,
     promptInputUuid: inputUuid,
     sawTerminalResult: false,
     interrupted: false,
@@ -688,6 +717,7 @@ export async function* executeClaudeCli(
       capability?.activate(session.handle);
       let transport = session.transport;
       if (!transport) {
+        const spawnStartedAt = Date.now();
         const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
         session.transportStartup = createClaudeCliTransport({
           context,
@@ -746,12 +776,34 @@ export async function* executeClaudeCli(
           return created;
         });
         transport = await session.transportStartup;
+        const spawnEndedAt = Date.now();
+        context.onStartupStage?.({
+          name: "cli-process-spawn",
+          startedAt: spawnStartedAt,
+          endedAt: Math.max(spawnStartedAt, spawnEndedAt),
+        });
         if (session.closed) {
           throw turn.error ?? new Error("Claude CLI closed during startup.");
         }
+        const initStartedAt = Date.now();
         await transport.initialize();
+        const initEndedAt = Date.now();
+        context.onStartupStage?.({
+          name: "cli-process-init",
+          startedAt: initStartedAt,
+          endedAt: Math.max(initStartedAt, initEndedAt),
+        });
       }
-      await context.prepareCredentialUse?.();
+      if (context.prepareCredentialUse) {
+        const credStartedAt = Date.now();
+        await context.prepareCredentialUse();
+        const credEndedAt = Date.now();
+        context.onStartupStage?.({
+          name: "cli-credential-prepare",
+          startedAt: credStartedAt,
+          endedAt: Math.max(credStartedAt, credEndedAt),
+        });
+      }
       context.assertCurrent?.();
       if (session.closed || session.currentTurn !== turn) {
         throw turn.error ?? new Error("Claude CLI closed before its prompt was accepted.");
@@ -787,6 +839,7 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
+      turn.requestSentAt = Date.now();
       await transport.send(createUserInput(context, context.prompt, turn.inputUuid, hostGenerated));
       context.onRequestSent?.();
       context.registerMessageInjection?.({

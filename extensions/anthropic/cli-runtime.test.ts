@@ -1115,6 +1115,43 @@ describe("Claude native stdio boundary", () => {
     });
   });
 
+  it("reports startup sub-stages on cold start, warm reuse, and fingerprint restart", async () => {
+    const stages: Array<{ name: string; startedAt: number; endedAt: number }> = [];
+    const context = await createContext("normal", {
+      sessionId: SESSION_ID,
+      onStartupStage: (stage) => stages.push(stage),
+    });
+    await collect(context);
+    expect(stages.map((s) => s.name)).toContain("cli-process-spawn");
+    expect(stages.map((s) => s.name)).toContain("cli-process-init");
+    expect(stages.map((s) => s.name)).toContain("cli-input-accepted");
+    expect(stages.map((s) => s.name)).not.toContain("cli-live-restart-wait");
+    for (const s of stages) {
+      expect(s.endedAt).toBeGreaterThanOrEqual(s.startedAt);
+    }
+
+    // Warm reuse skips spawn/init and restart wait.
+    stages.length = 0;
+    await collect(context, { useResume: true });
+    expect(stages.map((s) => s.name)).not.toContain("cli-process-spawn");
+    expect(stages.map((s) => s.name)).not.toContain("cli-process-init");
+    expect(stages.map((s) => s.name)).not.toContain("cli-live-restart-wait");
+    expect(stages.map((s) => s.name)).toContain("cli-input-accepted");
+
+    // Fingerprint change reports restart wait, spawn, init, and input acceptance.
+    stages.length = 0;
+    context.liveSession.fingerprint = "changed-for-startup-stage-test";
+    await collect(context, { useResume: true });
+    expect(stages.map((s) => s.name)).toEqual(
+      expect.arrayContaining([
+        "cli-live-restart-wait",
+        "cli-process-spawn",
+        "cli-process-init",
+        "cli-input-accepted",
+      ]),
+    );
+  });
+
   it("frames large records across UTF-8 byte boundaries", async () => {
     const records = await collect(await createContext("large-split-record"));
     expect(records).toContainEqual({

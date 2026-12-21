@@ -483,6 +483,7 @@ async function executeCliProcessOnce(params: {
         sessionId: params.resolvedSessionId,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
         onRequestSent: params.diagnostics?.observeRequestSent,
+        onStartupStage: params.diagnostics?.observeStartupStage,
         consumeStdout: (chunk, record) => {
           consumeStdout(chunk, record);
           const errorText = streamingParser?.getErrorText();

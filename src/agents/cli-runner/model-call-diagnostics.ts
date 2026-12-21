@@ -396,6 +396,8 @@ export function createClaudeCliModelCallDiagnostics(params: {
   let observedUsage: CliUsage | undefined;
   let observedTerminalUsage: CliUsage | undefined;
   let requestSentAt: number | undefined;
+  const startupStages: Array<{ name: string; startedAt: number; endedAt: number }> = [];
+  const reportedPostSendStages = new Set<string>();
   let step: CliStepState | undefined;
   let stepsSeen = false;
   // When the next step's request went out: the turn request for step 1, then the
@@ -528,6 +530,38 @@ export function createClaudeCliModelCallDiagnostics(params: {
     /** Parent of a tool call that starts now: the open API step, else the run. */
     currentParentTrace: (): DiagnosticTraceContext | undefined => step?.trace ?? runTrace,
     /**
+     * Records one closed backend startup or input-acceptance phase. Phases reported
+     * before `observeRequestSent` attach to the process-start stage event; later phases
+     * (such as input acceptance before step 1) emit once on their own.
+     */
+    observeStartupStage: (stage: { name: string; startedAt: number; endedAt: number }): void => {
+      if (!started || terminalEmitted || stage.endedAt < stage.startedAt) {
+        return;
+      }
+      if (requestSentAt === undefined) {
+        startupStages.push({
+          name: stage.name,
+          startedAt: Math.max(startedAt, stage.startedAt),
+          endedAt: stage.endedAt,
+        });
+        return;
+      }
+      if (reportedPostSendStages.has(stage.name)) {
+        return;
+      }
+      reportedPostSendStages.add(stage.name);
+      emitTrustedDiagnosticEvent({
+        type: "context.stages",
+        runId: params.context.params.runId,
+        ...(params.context.params.sessionKey
+          ? { sessionKey: params.context.params.sessionKey }
+          : {}),
+        sessionId: params.context.params.sessionId,
+        stages: [{ name: stage.name, startedAt: stage.startedAt, endedAt: stage.endedAt }],
+        trace: freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(runTrace ?? trace)),
+      });
+    },
+    /**
      * The CLI accepted the turn's request (the process is up, or the warm one
      * was reused). Spawn time is reported as its own stage, not as step time.
      */
@@ -538,6 +572,12 @@ export function createClaudeCliModelCallDiagnostics(params: {
       requestSentAt = now();
       nextStepStartAt = requestSentAt;
       const liveStartReason = getCliLiveSessionStartReason(params.context);
+      const boundedStartupStages = startupStages.map((stage) => ({
+        name: stage.name,
+        startedAt: Math.min(stage.startedAt, requestSentAt!),
+        endedAt: Math.min(Math.max(stage.startedAt, stage.endedAt), requestSentAt!),
+      }));
+      startupStages.length = 0;
       emitTrustedDiagnosticEvent({
         type: "context.stages",
         runId: params.context.params.runId,
@@ -550,6 +590,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
             ? [{ name: CLI_LANE_QUEUE_STAGE, startedAt: preparedAt, endedAt: startedAt }]
             : []),
           { name: CLI_PROCESS_START_STAGE, startedAt, endedAt: requestSentAt },
+          ...boundedStartupStages,
           // Why the process was reused or started: a zero-length mark.
           ...(liveStartReason
             ? [

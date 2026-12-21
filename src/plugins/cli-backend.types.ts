@@ -308,6 +308,20 @@ export type CliBackendExecuteContext = {
   /** Called once the backend process has accepted this turn's request, for timing only. */
   onRequestSent?: () => void;
   /**
+   * Called with one closed backend startup or input-acceptance phase, for timing only.
+   * Closed stage labels only; never content.
+   */
+  onStartupStage?: (stage: {
+    name:
+      | "cli-live-restart-wait"
+      | "cli-process-spawn"
+      | "cli-process-init"
+      | "cli-credential-prepare"
+      | "cli-input-accepted";
+    startedAt: number;
+    endedAt: number;
+  }) => void;
+  /**
    * Tell the host the exact stdout line a yielded record was parsed from, so it
    * can skip serializing and parsing that record again. Call with the exact
    * object yielded unchanged; records without a noted line still work.
