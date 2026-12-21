@@ -16,6 +16,7 @@ import type { DiagnosticRunScopeFields } from "./diagnostic-run-types.js";
 import { getActiveDiagnosticTraceContext } from "./diagnostic-trace-context.js";
 import { isTruthyEnvValue } from "./env.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
+import { standMark, standNow } from "./stand-marks.js";
 
 const OPENCLAW_DIAGNOSTICS_TIMELINE_SCHEMA_VERSION = "openclaw.diagnostics.v1";
 const MAX_PENDING_TIMELINE_BYTES = 64 * 1024;
@@ -197,11 +198,11 @@ function observeSpan(name: string, options: DiagnosticsTimelineSpanOptions) {
   } catch {
     // Best-effort observers cannot change the operation they measure.
   }
-  if (!finish) {
-    return undefined;
-  }
+  const startedAt = standNow();
   return {
     [Symbol.dispose]() {
+      const stage = options.attributes?.stage;
+      standMark(name, startedAt, typeof stage === "string" ? { stage } : undefined);
       try {
         finish?.();
       } catch {

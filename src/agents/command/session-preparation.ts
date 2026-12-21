@@ -20,6 +20,7 @@ import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/t
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-prompt.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -88,6 +89,7 @@ export async function prepareEmbeddedSessionState(params: {
   sessionStateActor: Parameters<typeof recordSessionHumanDirectMessage>[0]["actor"];
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 }) {
+  using phases = observeDiagnosticsTimelinePhases("session-state.register-context");
   const requestedThinkLevel = params.thinkOnce ?? params.thinkOverride ?? params.persistedThinking;
   // A one-shot level shapes only this run; the session keeps its saved preference.
   const resolvedVerboseLevel =
@@ -120,18 +122,21 @@ export async function prepareEmbeddedSessionState(params: {
   let needsSkillsSnapshot = false;
   let skillsSnapshot: SessionEntry["skillsSnapshot"];
   if (!skipWorkspaceSkills) {
+    phases.mark("session-state.skills.modules");
     const skillFilter = resolveEffectiveAgentSkillFilter(params.cfg, params.sessionAgentId);
     const currentSkillsSnapshot = sessionEntry?.skillsSnapshot;
     const [
       { getRemoteSkillEligibility, resolveReusableWorkspaceSkillSnapshot },
       { resolveNodeExecEligibilityAsync },
     ] = await Promise.all([loadSkillsRuntime(), loadExecDefaultsRuntime()]);
+    phases.mark("session-state.skills.node-eligibility");
     const nodeSkillsEligibility = await resolveNodeExecEligibilityAsync({
       cfg: params.cfg,
       sessionEntry: sessionEntry ?? null,
       sessionKey: params.sessionKey,
       agentId: params.sessionAgentId,
     });
+    phases.mark("session-state.skills.snapshot");
     const skillSnapshotState = await resolveReusableWorkspaceSkillSnapshot({
       workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.sessionAgentId),
       ...resolveSessionSkillExecutionWorkspace(sessionEntry, params.executionWorkspaceDir),
@@ -159,6 +164,7 @@ export async function prepareEmbeddedSessionState(params: {
     skillsSnapshot = skillSnapshotState.snapshot;
     params.onStep?.("session_skills");
   }
+  phases.mark("session-state.metadata");
 
   const { sessionStore, sessionKey } = params;
   const updateSkills = skillsSnapshot !== undefined && needsSkillsSnapshot;
@@ -211,6 +217,7 @@ export async function prepareEmbeddedSessionState(params: {
     }
     params.onStep?.("session_metadata");
   }
+  phases.mark("session-state.signal");
   if (params.sessionKey && !params.isSubagentLaneTurn) {
     const assertSignalCurrent = () => {
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
@@ -234,6 +241,7 @@ export async function prepareEmbeddedSessionState(params: {
     params.onStep?.("session_signal");
   }
 
+  phases.mark("session-state.run-context");
   const { cfg, opts, sessionAgentId } = params;
   const runContext: AgentRunContext = opts.runContext ? { ...opts.runContext } : {};
   const normalizedChannel = resolveMessageChannel(

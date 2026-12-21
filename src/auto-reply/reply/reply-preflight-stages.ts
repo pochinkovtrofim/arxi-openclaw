@@ -10,6 +10,7 @@ import {
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { standMark } from "../../infra/stand-marks.js";
 
 // guest_dispatch is reported by the guest service, never marked here.
 type ReplyPreflightStage = Exclude<(typeof REPLY_PREFLIGHT_STAGES)[number], "guest_dispatch">;
@@ -32,6 +33,7 @@ export function createReplyPreflightStages(params: { startedAt?: number; session
     startedAt: number,
     endedAt: number,
   ) => {
+    standMark(`preflight.${stage}`, startedAt, { closedAt: endedAt });
     if (!trace) {
       return;
     }

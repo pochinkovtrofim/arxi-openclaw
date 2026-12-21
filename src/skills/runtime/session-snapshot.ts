@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { standMark, standNow } from "../../infra/stand-marks.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { matchesSkillFilter } from "../discovery/filter.js";
 import type { Skill } from "../loading/skill-contract.js";
@@ -58,6 +60,8 @@ export async function resolveReusableWorkspaceSkillSnapshot(
   params: ReusableSkillSnapshotParams,
 ): Promise<ReusableSkillSnapshotResult> {
   params.assertCurrent?.();
+  const standStartedAt = standNow();
+  using phases = observeDiagnosticsTimelinePhases("skills.snapshot.roots");
   const normalizedRoots = normalizeWorkspaceSkillRoots({
     agentWorkspaceDir: params.workspaceDir,
     executionWorkspaceDir: params.executionWorkspaceDir,
@@ -74,7 +78,9 @@ export async function resolveReusableWorkspaceSkillSnapshot(
     : undefined;
   const watcherWorkspaceDir = skillRoots?.agentWorkspaceDir ?? params.workspaceDir;
   const versionBeforePreparation = getSkillsSnapshotVersion(watcherWorkspaceDir);
+  phases.mark("skills.snapshot.remote-connections");
   await prepareRemoteSkillConnections();
+  phases.mark("skills.snapshot.eligibility");
   params.assertCurrent?.();
   // A caller's explicit version predates any source changes while authority was preparing.
   const requestedSnapshotVersion =
@@ -83,6 +89,7 @@ export async function resolveReusableWorkspaceSkillSnapshot(
       : undefined;
   const eligibility = params.resolveEligibility?.() ?? params.eligibility;
   if (params.watch !== false) {
+    phases.mark("skills.snapshot.watcher");
     await ensureSkillsWatcher({
       workspaceDir: watcherWorkspaceDir,
       ...(skillRoots
@@ -98,6 +105,7 @@ export async function resolveReusableWorkspaceSkillSnapshot(
         : {}),
     });
   }
+  phases.mark("skills.snapshot.compare");
   const snapshotVersion = requestedSnapshotVersion ?? getSkillsSnapshotVersion(watcherWorkspaceDir);
   const promptFormatChanged =
     params.existingSnapshot?.promptFormatVersion !== WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION;
@@ -127,11 +135,25 @@ export async function resolveReusableWorkspaceSkillSnapshot(
     skillRootsChanged ||
     !matchesSkillFilter(params.existingSnapshot?.skillFilter, params.skillFilter) ||
     skillOverridesChanged;
+  const reasons = [
+    params.existingSnapshot ? "" : "no-saved-list",
+    libraryChanged ? "library" : "",
+    promptFormatChanged ? "prompt-format" : "",
+    skillVersionChanged ? "version" : "",
+    nodeSkillsEligibilityChanged ? "node-eligibility" : "",
+    skillRootsChanged ? "roots" : "",
+    skillOverridesChanged ? "overrides" : "",
+    matchesSkillFilter(params.existingSnapshot?.skillFilter, params.skillFilter) ? "" : "filter",
+    params.existingSnapshot && !shouldRefresh ? "saved-list-unresolved" : "",
+  ]
+    .filter(Boolean)
+    .join(",");
   if (
     params.existingSnapshot &&
     !shouldRefresh &&
     (params.hydrateExisting === false || params.existingSnapshot.resolvedSkills !== undefined)
   ) {
+    standMark("skills.outcome", standStartedAt, { outcome: "reused" });
     return {
       snapshot: params.existingSnapshot,
       shouldRefresh,
@@ -195,7 +217,9 @@ export async function resolveReusableWorkspaceSkillSnapshot(
     });
   };
 
+  let outcome = retainedSnapshot ? "hydrated" : "rebuilt";
   const cachedRebuild = async () => {
+    phases.mark("skills.snapshot.cache-key");
     const snapshotCacheKey = JSON.stringify([
       params.workspaceDir,
       librarySelections,
@@ -211,10 +235,13 @@ export async function resolveReusableWorkspaceSkillSnapshot(
     ]);
     const cachedSnapshot = skillSnapshotCache.get(snapshotCacheKey);
     if (cachedSnapshot && retainedSnapshot) {
+      outcome = "hydrated-from-cache";
       return cachedSnapshot;
     }
     const assertCurrent = () => params.assertCurrent?.();
     let pending = pendingSkillSnapshots.get(snapshotCacheKey);
+    outcome += `${cachedSnapshot ? "+cached" : ""}${pending ? "+joined" : ""}`;
+    phases.mark("skills.snapshot.build");
     if (!pending) {
       const waiters = new Set([assertCurrent]);
       const assertLiveWaiter = () => {
@@ -265,6 +292,7 @@ export async function resolveReusableWorkspaceSkillSnapshot(
   };
 
   const snapshot = await cachedRebuild();
+  standMark("skills.outcome", standStartedAt, { outcome, reasons });
   if (!snapshot) {
     const currentVersion = getSkillsSnapshotVersion(watcherWorkspaceDir);
     return resolveReusableWorkspaceSkillSnapshot({
