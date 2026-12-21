@@ -13,6 +13,7 @@ import type { ProviderSystemPromptContribution } from "./system-prompt-contribut
 import { buildOpenClawControlSection } from "./system-prompt-control.js";
 import { buildDocumentationSection } from "./system-prompt-documentation.js";
 import {
+  assistantIdentityLine,
   buildCareSection,
   buildExecutionBiasSection,
   buildMediaGenerationToolLines,
@@ -22,8 +23,6 @@ import {
 } from "./system-prompt-policy-sections.js";
 import type { PromptMode } from "./system-prompt.types.js";
 import { listToolPromptGuidance } from "./tool-prompt-guidance.js";
-
-const HARNESS_IDENTITY = "You are a personal assistant running inside OpenClaw.";
 
 export function buildAgentHarnessBasePrompt(params: {
   config?: OpenClawConfig;
@@ -36,14 +35,14 @@ export function buildAgentHarnessBasePrompt(params: {
 }): string {
   const promptMode = params.promptMode ?? "full";
   if (promptMode === "none") {
-    return HARNESS_IDENTITY;
+    return assistantIdentityLine();
   }
   const isMinimal = promptMode === "minimal";
   const availableTools = new Set([...params.toolNames].map((name) => name.trim().toLowerCase()));
   const overrides = params.promptContribution?.sectionOverrides;
   const toolGuidance = listToolPromptGuidance(availableTools);
   const sections: (readonly (string | undefined | false)[])[] = [
-    [HARNESS_IDENTITY, ""],
+    [assistantIdentityLine(), ""],
     [normalizeProviderPromptBlock(overrides?.interaction_style)],
     normalizeProviderPromptBlock(overrides?.execution_bias)
       ? [normalizeProviderPromptBlock(overrides?.execution_bias)]

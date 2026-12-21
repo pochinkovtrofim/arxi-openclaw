@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { activateWorkshopPluginForTest } from "../skills/test-support/workshop-plugin.test-support.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
@@ -64,5 +64,22 @@ describe("buildAgentHarnessBasePrompt", () => {
     expect(buildAgentHarnessBasePrompt({ toolNames, promptMode: "none" })).toBe(
       "You are a personal assistant running inside OpenClaw.",
     );
+  });
+
+  it.each(["owner", "group"])("opens with Ro's own line in an %s runtime", (target) => {
+    const previous = process.env.ARXI_CHANNEL_TARGET;
+    vi.stubEnv("ARXI_CHANNEL_TARGET", target);
+    try {
+      const opening = "You are Ro, running inside OpenClaw.";
+      const regular = buildAgentSystemPrompt({ workspaceDir: "/work", toolNames });
+      expect(regular.split("\n")[0]).toBe(opening);
+      for (const promptMode of ["full", "minimal", "none"] as const) {
+        const base = buildAgentHarnessBasePrompt({ toolNames, promptMode });
+        expect(base.split("\n")[0]).toBe(opening);
+        expect(base).not.toContain("personal assistant");
+      }
+    } finally {
+      vi.stubEnv("ARXI_CHANNEL_TARGET", previous);
+    }
   });
 });

@@ -71,6 +71,7 @@ import {
 import { buildModelIdentityPromptLine } from "./system-prompt-model-identity.js";
 import { buildOwnerIdentityLine, type OwnerIdDisplay } from "./system-prompt-owner.js";
 import {
+  assistantIdentityLine,
   buildCareSection,
   buildExecutionBiasSection,
   buildMediaGenerationToolLines,
@@ -106,16 +107,6 @@ function joinPromptLines(lines: readonly PromptLine[]): string {
     .map((line) => (Array.isArray(line) ? joinPromptLines(line) : line))
     .filter(Boolean)
     .join("\n");
-}
-
-// Arxi runs the agent as Ro; her persona files say who she is, so the opening
-// line names her and gives her no role: "assistant" is the register her
-// character is written against.
-function assistantIdentityLine(): string {
-  const target = process.env.ARXI_CHANNEL_TARGET;
-  return target === "owner" || target === "group"
-    ? "You are Ro, running inside OpenClaw."
-    : "You are a personal assistant running inside OpenClaw.";
 }
 
 const SYSTEM_PROMPT_STABLE_PREFIX_CACHE_LIMIT = 64;
