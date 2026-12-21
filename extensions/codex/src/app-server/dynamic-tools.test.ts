@@ -1602,7 +1602,10 @@ describe("returned tool failures", () => {
     [{ error: "The Mac said: window Budget.xlsx is not open" }, undefined],
   ])("keep only the failure's own identifier %j", async (details, errorCode) => {
     const tool = createTool("ro_mac", {
-      execute: vi.fn(async () => ({ content: [{ type: "text", text: "Not done" }], details })),
+      execute: vi.fn(async () => ({
+        content: [{ type: "text" as const, text: "Not done" }],
+        details,
+      })),
     });
     const bridge = createSingleToolBridge(tool, { directToolNames: ["ro_mac"] });
     const response = await bridge.handleToolCall({
