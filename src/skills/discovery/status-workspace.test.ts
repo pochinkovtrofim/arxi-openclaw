@@ -89,10 +89,24 @@ describe("buildWorkspaceSkillStatus", () => {
 
   it("requires explicit enablement before exposing bundled coding-agent", async () => {
     const workspaceDir = createTempWorkspaceDir();
+    const bundledSkillsDir = tempDirs.make("openclaw-bundled-");
+    await writeSkill({
+      dir: path.join(bundledSkillsDir, "coding-agent"),
+      name: "coding-agent",
+      description: "Delegate coding work",
+      metadata: JSON.stringify({
+        openclaw: {
+          requires: {
+            anyBins: ["claude", "codex", "opencode"],
+            config: ["skills.entries.coding-agent.enabled"],
+          },
+        },
+      }),
+    });
     const config = { skills: { allowBundled: ["coding-agent"] } };
     const entries = loadWorkspaceSkills(workspaceDir, {
       managedSkillsDir: path.join(workspaceDir, ".managed"),
-      bundledSkillsDir: path.resolve("skills"),
+      bundledSkillsDir,
       config,
     });
     const codingAgent = entries.find((entry) => entry.skill.name === "coding-agent");
