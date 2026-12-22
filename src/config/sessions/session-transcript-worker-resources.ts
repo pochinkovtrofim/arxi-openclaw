@@ -91,35 +91,45 @@ const historyReadCandidates = new Map<string, HistoryDatabaseResource>();
 const historySetTimeout = setTimeout;
 const historyClearTimeout = clearTimeout;
 const databaseWorkerLanes: SessionDatabaseWorkerLane[] = [];
+/** A person's next message or search usually finds these readers still warm. */
+export const INTERACTIVE_READER_IDLE_MS = 5 * 60_000;
+/** Background lanes span minute-spaced bursts before retiring. */
+const BACKGROUND_READER_IDLE_MS = 90_000;
 
 export function registerSessionTranscriptReaderLane<Pool extends SessionDatabaseWorkerLane["pool"]>(
   name: string,
   createPool: (onRotationComplete: () => void) => Pool,
+  idleMs = BACKGROUND_READER_IDLE_MS,
 ): SessionDatabaseWorkerLane & { pool: Pool } {
   const lane: SessionDatabaseWorkerLane & { pool: Pool } = {
     name,
     pool: createPool(() => releaseRetiredDatabaseCustody(lane)),
     native: false,
     pending: 0,
+    idleMs,
   };
   databaseWorkerLanes.push(lane);
   return lane;
 }
 
-function createHistoryLane(name: string, maxWorkers?: number) {
-  return registerSessionTranscriptReaderLane(name, (closed) =>
-    createSessionTranscriptHistoryPool(maxWorkers, closed),
+function createHistoryLane(name: string, maxWorkers?: number, idleMs?: number) {
+  return registerSessionTranscriptReaderLane(
+    name,
+    (closed) => createSessionTranscriptHistoryPool(maxWorkers, closed),
+    idleMs,
   );
 }
 
 export const historyLane = registerSessionTranscriptReaderLane(
   "Session history",
   createSessionHistoryLanePool,
+  INTERACTIVE_READER_IDLE_MS,
 );
 // Search readiness can await a host writer; it cannot occupy committed-history workers.
 export const transcriptSearchLane = createHistoryLane(
   "Session transcript search",
   SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
+  INTERACTIVE_READER_IDLE_MS,
 );
 // Store discovery, projections, and maintenance share readers independently of history and search.
 export const sessionStoreLane = createHistoryLane(
@@ -226,7 +236,6 @@ export function clearDatabaseWorkerIdleRetirement(lane: SessionDatabaseWorkerLan
   lane.idleTimer = undefined;
 }
 
-// Keep interactive readers warm; background lanes span minute-spaced bursts before retiring.
 // Only new work cancels the idle deadline, never unrelated database cleanup.
 export function armDatabaseWorkerIdleRetirement(lane: SessionDatabaseWorkerLane): void {
   refreshDatabaseWorkerPressureSubscription();
@@ -245,14 +254,13 @@ export function armDatabaseWorkerIdleRetirement(lane: SessionDatabaseWorkerLane)
     return;
   }
   lane.idleCleanupListener = addAbortListener(cleanupSignal, () => retireIdleDatabaseWorkers());
-  const idleMs = lane === historyLane || lane === transcriptSearchLane ? 5 * 60_000 : 90_000;
   lane.idleTimer = runInDetachedAsyncContext(() =>
     historySetTimeout(() => {
       clearDatabaseWorkerIdleRetirement(lane);
       void rotateDatabaseWorkers(lane).catch((error: unknown) => {
         process.emitWarning(`${lane.name} worker retirement failed: ${String(error)}`);
       });
-    }, idleMs),
+    }, lane.idleMs),
   );
   lane.idleTimer.unref();
 }

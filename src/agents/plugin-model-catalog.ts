@@ -16,6 +16,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
+import { withSqliteDatabaseWriteScope } from "../infra/sqlite-database-admission.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -124,14 +125,16 @@ export function repairPersistedPluginModelCatalogs(params: {
       return repairs.flatMap((repair) => {
         // Compare-and-set protects a concurrent provider refresh from being
         // overwritten by repair work planned from an older catalog snapshot.
-        const result = executeSqliteQuerySync(
-          database.db,
-          kysely
-            .updateTable("cache_entries")
-            .set({ value_json: repair.repairedContents, updated_at: updatedAt })
-            .where("scope", "=", PLUGIN_MODEL_CATALOG_CACHE_SCOPE)
-            .where("key", "=", repair.pluginId)
-            .where("value_json", "=", repair.contents),
+        const result = withSqliteDatabaseWriteScope(database.db, [], () =>
+          executeSqliteQuerySync(
+            database.db,
+            kysely
+              .updateTable("cache_entries")
+              .set({ value_json: repair.repairedContents, updated_at: updatedAt })
+              .where("scope", "=", PLUGIN_MODEL_CATALOG_CACHE_SCOPE)
+              .where("key", "=", repair.pluginId)
+              .where("value_json", "=", repair.contents),
+          ),
         );
         return result.numAffectedRows === 1n ? [repair] : [];
       });
@@ -241,12 +244,14 @@ function retireCommittedPluginModelCatalogMigration(params: {
       ) {
         return false;
       }
-      executeSqliteQuerySync(
-        database.db,
-        kysely
-          .deleteFrom("cache_entries")
-          .where("scope", "=", PLUGIN_MODEL_CATALOG_MIGRATION_SCOPE)
-          .where("key", "=", params.pluginId),
+      withSqliteDatabaseWriteScope(database.db, [], () =>
+        executeSqliteQuerySync(
+          database.db,
+          kysely
+            .deleteFrom("cache_entries")
+            .where("scope", "=", PLUGIN_MODEL_CATALOG_MIGRATION_SCOPE)
+            .where("key", "=", params.pluginId),
+        ),
       );
       return true;
     },

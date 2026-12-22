@@ -10,6 +10,7 @@ import type { TranscriptEntryAnchor, TranscriptTurnAdmission } from "./transcrip
 export type CompactedContextWorkerInput = {
   scope: SessionTranscriptReadScope;
   requests: Array<{
+    scope?: SessionTranscriptReadScope;
     limits: SessionModelContextLimits;
     through?: TranscriptEntryAnchor;
     admission?: TranscriptTurnAdmission;
@@ -55,12 +56,31 @@ try {
       for (const request of input.requests) {
         navigationRows = 0;
         rows = 0;
-        const context = runWithSessionTranscriptReadFence(request.admission, () =>
-          readSessionTranscriptModelContext(input.scope, request.through, request.limits),
-        );
+        let json: string;
+        try {
+          json = JSON.stringify(
+            runWithSessionTranscriptReadFence(request.admission, () =>
+              readSessionTranscriptModelContext(
+                request.scope ?? input.scope,
+                request.through,
+                request.limits,
+              ),
+            ),
+          );
+        } catch (error) {
+          // A history that cannot fit its limits is an answer to compare, not a broken fixture.
+          if (!(error instanceof RangeError)) {
+            throw error;
+          }
+          json = String(error);
+        }
         const continued = once(parentPort!, "message");
-        parentPort!.postMessage({ json: JSON.stringify(context), navigationRows, rows }, []);
-        await continued;
+        parentPort!.postMessage({ json, navigationRows, rows }, []);
+        // A caller that decides each read from the last one hands over the next request here.
+        const [next] = await continued;
+        if (next) {
+          input.requests.push(next as CompactedContextWorkerInput["requests"][number]);
+        }
       }
     },
   );

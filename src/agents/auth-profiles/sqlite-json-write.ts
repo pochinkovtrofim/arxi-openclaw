@@ -1,5 +1,6 @@
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
 import { withAuthProfileCredentialWrite } from "../../state/user-model-account-authority.js";
 import { publishAuthProfileRowsChanged } from "./persisted-rows-receipt.js";
 import {
@@ -46,7 +47,10 @@ export function writeAuthProfileJsonCell(
             .onConflict((conflict) =>
               conflict.column("state_key").doUpdateSet({ state_json: value, updated_at: now }),
             );
-  const write = () => executeSqliteQuerySync(database, query);
+  const write = () =>
+    kind === "agent"
+      ? withSqliteDatabaseWriteScope(database, [], () => executeSqliteQuerySync(database, query))
+      : executeSqliteQuerySync(database, query);
   if (target === "store") {
     withAuthProfileCredentialWrite(database, payload, write);
   } else {
@@ -70,7 +74,10 @@ export function deleteAuthProfileJsonCell(
       : getNodeSqliteKysely<AgentAuthProfileDatabase>(database)
           .deleteFrom(cell.table)
           .where(cell.key, "=", AUTH_PROFILE_PRIMARY_ROW_KEY);
-  const write = () => executeSqliteQuerySync(database, query);
+  const write = () =>
+    kind === "agent"
+      ? withSqliteDatabaseWriteScope(database, [], () => executeSqliteQuerySync(database, query))
+      : executeSqliteQuerySync(database, query);
   if (target === "store") {
     withAuthProfileCredentialWrite(database, undefined, write);
   } else {

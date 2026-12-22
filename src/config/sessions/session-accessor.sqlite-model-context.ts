@@ -472,14 +472,40 @@ function withTranscriptContextSnapshot<T>(
                   through?.rawSeq ?? Infinity,
                 ),
                 readRows,
-                // Historical/fenced, full-fidelity and PostgreSQL reads keep canonical navigation.
+                // Historical-anchor, full-fidelity and PostgreSQL reads keep canonical navigation.
                 readCompacted:
-                  limits &&
-                  !through &&
-                  !fence &&
-                  !isMainThread &&
-                  !isPostgresSqlConnection(database.db)
-                    ? () => readCompactedModelContextNavigation(database, resolved, readRows)
+                  limits && !through && !isMainThread && !isPostgresSqlConnection(database.db)
+                    ? () =>
+                        readCompactedModelContextNavigation(
+                          database,
+                          resolved,
+                          readRows,
+                          fence
+                            ? {
+                                maxSeq: fence.beforeRawSeq - 1,
+                                *readNavigation(after, end) {
+                                  const tail = db
+                                    .selectFrom("transcript_events")
+                                    .select([
+                                      "seq",
+                                      transcriptEventModelNavigationSql(database.db).as(
+                                        "navigation_json",
+                                      ),
+                                    ])
+                                    .where("session_id", "=", resolved.sessionId)
+                                    .where("seq", ">", after)
+                                    .where("seq", "<=", end)
+                                    .orderBy("seq", "asc");
+                                  for (const row of iterateSqliteQuerySync(database.db, tail)) {
+                                    // SAFETY: SQL preserves entry discriminants; this fresh object has no other owner.
+                                    const entry = JSON.parse(row.navigation_json) as ContextEntry;
+                                    entry.seq = row.seq;
+                                    yield entry;
+                                  }
+                                },
+                              }
+                            : undefined,
+                        )
                     : undefined,
               });
           if (!anchorFound) {

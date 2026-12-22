@@ -120,6 +120,8 @@ export type SessionDatabaseWorkerLane = {
   pool: { rotate: () => Promise<void> };
   native: boolean;
   pending: number;
+  /** How long the warm readers of this lane outlive their last read. */
+  idleMs: number;
   idleTimer?: NodeJS.Timeout;
   idleSince?: number;
   idleCleanupListener?: Disposable;

@@ -5,6 +5,7 @@ import {
   sqliteStringSet,
 } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { withSqliteDatabaseWriteScope } from "../infra/sqlite-database-admission.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog-read.types.js";
@@ -86,19 +87,21 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
     if (pending.length === 0) {
       return;
     }
-    executeSqliteQuerySync(
-      params.database,
-      kysely
-        .insertInto("cache_entries")
-        .values(pending)
-        .onConflict((conflict) =>
-          conflict.columns(["scope", "key"]).doUpdateSet((eb) => ({
-            value_json: eb.ref("excluded.value_json"),
-            blob: eb.ref("excluded.blob"),
-            expires_at: eb.ref("excluded.expires_at"),
-            updated_at: eb.ref("excluded.updated_at"),
-          })),
-        ),
+    withSqliteDatabaseWriteScope(params.database, [], () =>
+      executeSqliteQuerySync(
+        params.database,
+        kysely
+          .insertInto("cache_entries")
+          .values(pending)
+          .onConflict((conflict) =>
+            conflict.columns(["scope", "key"]).doUpdateSet((eb) => ({
+              value_json: eb.ref("excluded.value_json"),
+              blob: eb.ref("excluded.blob"),
+              expires_at: eb.ref("excluded.expires_at"),
+              updated_at: eb.ref("excluded.updated_at"),
+            })),
+          ),
+      ),
     );
     pending = [];
     pendingBytes = 0;
@@ -150,12 +153,14 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
       (pluginId) => !params.planned.has(pluginId),
     );
     for (const pluginIds of chunkItems(removed, CATALOG_WRITE_BATCH_SIZE)) {
-      executeSqliteQuerySync(
-        params.database,
-        kysely
-          .deleteFrom("cache_entries")
-          .where("scope", "=", PLUGIN_MODEL_CATALOG_CACHE_SCOPE)
-          .where("key", "in", pluginIds),
+      withSqliteDatabaseWriteScope(params.database, [], () =>
+        executeSqliteQuerySync(
+          params.database,
+          kysely
+            .deleteFrom("cache_entries")
+            .where("scope", "=", PLUGIN_MODEL_CATALOG_CACHE_SCOPE)
+            .where("key", "in", pluginIds),
+        ),
       );
       for (const pluginId of pluginIds) {
         existingByPluginId.delete(pluginId);

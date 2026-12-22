@@ -20,14 +20,23 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
+  continuesActivePath,
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import {
+  isCanonicalSessionTranscriptEntry,
+  isSessionTranscriptSideAppendEntry,
+  parseSessionTranscriptTreeEntry,
+} from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
+/** Rows read around a fence to certify the path below it; a longer run takes the whole scan. */
+const MAX_FENCE_CERTIFICATION_ROWS = 64;
 
 /** Borrow the active-path owner before projecting payloads in a compacted model window. */
 export function readCompactedModelContextNavigation(
@@ -38,6 +47,10 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
+  fenced?: {
+    maxSeq: number;
+    readNavigation: (after: number, end: number) => Iterable<ContextEntry>;
+  },
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
@@ -45,16 +58,88 @@ export function readCompactedModelContextNavigation(
       if (projection.hasUnindexedPrefix) {
         return undefined;
       }
+      const sessionId = resolved.sessionId;
+      const db = getActiveTranscriptKysely(database);
+      const activeBase = db
+        .selectFrom("session_transcript_active_events as active")
+        .leftJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "active.session_id")
+            .onRef("identity.seq", "=", "active.event_seq"),
+        )
+        .select([
+          "active.event_seq",
+          "active.active_position",
+          "identity.event_id",
+          "identity.event_type",
+        ])
+        .where("active.session_id", "=", sessionId);
+      let effectiveMaxSeq = projection.state.indexedSeq;
+      let maxActivePosition: number | undefined;
+      if (fenced) {
+        const activeEnd = (query: typeof activeBase) =>
+          executeSqliteQueryTakeFirstSync(
+            database.db,
+            query.orderBy("active.active_position", "desc").limit(1),
+          );
+        const leaf = activeEnd(activeBase.where("active.event_seq", "<=", fenced.maxSeq));
+        const end = activeEnd(activeBase);
+        if (
+          !leaf?.event_id ||
+          !end ||
+          projection.state.indexedSeq < fenced.maxSeq ||
+          projection.state.indexedSeq - leaf.event_seq > MAX_FENCE_CERTIFICATION_ROWS
+        ) {
+          return undefined;
+        }
+        // The active path serves a fenced read only while its last row below the fence is the
+        // leaf a scan of those rows ends on, and every later row extends that leaf in order.
+        let last = { id: leaf.event_id, seq: leaf.event_seq };
+        let appended = 0;
+        for (const entry of fenced.readNavigation(
+          leaf.event_seq - 1,
+          projection.state.indexedSeq,
+        )) {
+          if (entry.seq === leaf.event_seq) {
+            // The projection also carries rows a scan never ends on, such as unknown types.
+            if (parseSessionTranscriptTreeEntry(entry)?.leafId !== leaf.event_id) {
+              return undefined;
+            }
+          } else if (entry.seq <= fenced.maxSeq) {
+            // A rewind may leave no control: the turn after the fence just names an older parent.
+            if (
+              entry.type === "leaf" ||
+              (isCanonicalSessionTranscriptEntry(entry) &&
+                !isSessionTranscriptSideAppendEntry(entry))
+            ) {
+              return undefined;
+            }
+          } else if (!continuesActivePath(entry) || !entry.id || entry.parentId !== last.id) {
+            return undefined;
+          } else {
+            last = { id: entry.id, seq: entry.seq };
+            appended += 1;
+          }
+        }
+        if (leaf.active_position + appended !== end.active_position || last.seq !== end.event_seq) {
+          return undefined;
+        }
+        effectiveMaxSeq = fenced.maxSeq;
+        maxActivePosition = leaf.active_position;
+      }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");
       // Resets use paired retention; absent boundaries still need exact prefix byte costs.
-      if (boundary?.event_type !== "compaction") {
+      if (
+        boundary?.event_type !== "compaction" ||
+        boundary.seq > effectiveMaxSeq ||
+        (maxActivePosition !== undefined && boundary.active_position > maxActivePosition)
+      ) {
         return undefined;
       }
       const boundaryRow = Array.from(readRows(boundary.seq - 1, boundary.seq))[0];
       if (boundaryRow?.entry.type !== "compaction") {
         return undefined;
       }
-      const sessionId = resolved.sessionId;
       const keepId = boundaryRow.entry.firstKeptEntryId;
       const start =
         keepId === undefined
@@ -70,28 +155,13 @@ export function readCompactedModelContextNavigation(
       if (start === undefined || start > boundary.active_position) {
         return undefined;
       }
-      const db = getActiveTranscriptKysely(database);
-      const activeRows = db
-        .selectFrom("session_transcript_active_events as active")
-        .leftJoin("transcript_event_identities as identity", (join) =>
-          join
-            .onRef("identity.session_id", "=", "active.session_id")
-            .onRef("identity.seq", "=", "active.event_seq"),
-        )
-        .select([
-          "active.event_seq",
-          "active.active_position",
-          "identity.event_id",
-          "identity.event_type",
-        ])
-        .where("active.session_id", "=", sessionId)
-        .orderBy("active.active_position", "asc");
-      const window = Array.from(
-        iterateSqliteQuerySync(
-          database.db,
-          activeRows.where("active.active_position", ">=", start),
-        ),
-      );
+      const activeRows = activeBase.orderBy("active.active_position", "asc");
+      const windowQuery = activeRows
+        .where("active.active_position", ">=", start)
+        .$if(maxActivePosition !== undefined, (query) =>
+          query.where("active.active_position", "<=", maxActivePosition!),
+        );
+      const window = Array.from(iterateSqliteQuerySync(database.db, windowQuery));
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
@@ -185,6 +255,9 @@ export function readCompactedModelContextNavigation(
       const carried = [...(thinking ? [thinking] : []), ...pending.values()].toSorted(
         (left, right) => left.active_position - right.active_position,
       );
+      if (fenced && [...carried, ...window].some((row) => row.event_seq > effectiveMaxSeq)) {
+        return undefined;
+      }
       const rows = new Map([[boundary.seq, boundaryRow]]);
       for (const batch of chunkItems(
         [...carried, ...window].filter((row) => row.event_seq !== boundary.seq),
@@ -192,7 +265,7 @@ export function readCompactedModelContextNavigation(
       )) {
         for (const row of readRows(
           -1,
-          projection.state.indexedSeq,
+          effectiveMaxSeq,
           batch.map((identity) => identity.event_seq),
         )) {
           rows.set(row.entry.seq, row);
@@ -217,6 +290,10 @@ export function readCompactedModelContextNavigation(
         const entry = rows.get(identity.event_seq)?.entry;
         // Native duplicate-member semantics must agree with the recorded identity.
         if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
+          return undefined;
+        }
+        // A scan moves a keep marker off a row it cannot index, to that row's nearest ancestor.
+        if (entry.id === keepId && !isIndexedSessionEntry(entry)) {
           return undefined;
         }
         let placement: BackgroundResultPlacement | undefined;

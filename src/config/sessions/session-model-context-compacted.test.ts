@@ -1,74 +1,25 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import {
-  captureSqliteDatabaseAdmissions,
-  trackSqliteDatabaseAdmissionWorker,
-} from "../../infra/sqlite-database-admission.js";
-import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-operation-admission.js";
+import { writePersistedAuthProfileStateRaw } from "../../agents/auth-profiles/sqlite.js";
+import { replacePluginModelCatalogEntriesInDatabase } from "../../agents/plugin-model-catalog.kernel.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { appendTranscriptEvent, appendTranscriptMessage } from "./session-accessor.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
 import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
-import type {
-  CompactedContextWorkerInput,
-  CompactedContextWorkerResult,
-} from "./session-model-context-compacted.test-support.js";
+import type { CompactedContextWorkerInput } from "./session-model-context-compacted.test-support.js";
+import { readModelContextInWorker as readWorker } from "./session-model-context-worker.test-support.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };
-
-async function readWorker(
-  input: CompactedContextWorkerInput,
-  afterRead?: (index: number) => Promise<void>,
-): Promise<CompactedContextWorkerResult> {
-  const options = toDatabaseOptions(resolveSqliteTranscriptScope(input.scope));
-  const record = captureSqliteDatabaseAdmissions().find((entry) => entry.location === options.path);
-  assert(record);
-  const relay = createSqliteDatabaseAdmissionRelay(() => {});
-  relay.bindDatabaseAuthority({
-    databasePath: record.location,
-    databaseIdentity: { ...record.physicalIdentity, databasePath: record.location },
-    assertAccess() {},
-    acquireSchema() {
-      throw new Error("Read-only fixture must not acquire schema custody");
-    },
-  });
-  const register = `import { register } from ${JSON.stringify(import.meta.resolve("tsx/esm/api"))}; register();`;
-  const worker = new Worker(
-    new URL("./session-model-context-compacted.test-support.ts", import.meta.url),
-    {
-      workerData: { ...input, admissionPort: relay.port },
-      transferList: [relay.port],
-      execArgv: ["--import", `data:text/javascript,${encodeURIComponent(register)}`],
-    },
-  );
-  trackSqliteDatabaseAdmissionWorker(worker);
-  const exited = once(worker, "exit");
-  try {
-    const results: CompactedContextWorkerResult = [];
-    for (let index = 0; index < input.requests.length; index++) {
-      const [result] = await once(worker, "message");
-      results.push(result as CompactedContextWorkerResult[number]);
-      await afterRead?.(index);
-      worker.postMessage(undefined, []);
-    }
-    await exited;
-    return results;
-  } finally {
-    await worker.terminate();
-    await relay.finish();
-  }
-}
 
 const cases = [
   "compaction",
@@ -300,6 +251,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "restart",
         "missing-facts",
         "excluded-prefix",
+        "fence",
       ].includes(kind)
     ) {
       // The cold read follows the window after the compaction, not the 240+ row prefix.
@@ -369,3 +321,312 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
     }
     expect(outputs).toEqual(["same-header,e58,e59,e60", "same-header,e55,e56,e57,e58,e59,e60"]);
   }));
+
+it("preserves warm navigation pages across auth-profile, catalog writes, and interleaved sessions", () =>
+  withOpenClawTestState({ label: "warm-nav-across-writes-and-sessions" }, async (state) => {
+    const storePath = state.statePath("transcript.sqlite");
+    const mainScope = {
+      agentId: "main",
+      sessionId: "main-session",
+      sessionKey: "agent:main:main-session",
+      storePath,
+    };
+    const sideScope = {
+      agentId: "main",
+      sessionId: "side-session",
+      sessionKey: "agent:main:side-session",
+      storePath,
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...mainScope,
+        entry: { sessionId: mainScope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: mainScope.sessionId });
+          let parentId: string | null = null;
+          for (let turn = 0; turn < 120; turn++) {
+            const userId = `u-${turn}`;
+            append({
+              type: "message",
+              id: userId,
+              parentId,
+              timestamp,
+              message: { role: "user", content: `Q${turn}`, timestamp: turn },
+            });
+            parentId = userId;
+            const asstId = `a-${turn}`;
+            append({
+              type: "message",
+              id: asstId,
+              parentId,
+              timestamp,
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                stopReason: "stop",
+                content: [{ type: "text", text: `A${turn}` }],
+                timestamp: turn,
+              },
+            });
+            parentId = asstId;
+          }
+          append({
+            type: "message",
+            id: "turn-1",
+            parentId,
+            timestamp,
+            message: { role: "user", content: "Turn 1", timestamp: 200 },
+          });
+        },
+      },
+      {
+        ...sideScope,
+        entry: { sessionId: sideScope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: sideScope.sessionId });
+          append({
+            type: "message",
+            id: "side-u1",
+            parentId: null,
+            timestamp,
+            message: { role: "user", content: "Background tick", timestamp: 1 },
+          });
+        },
+      },
+    ]);
+    const anchor1 = await readActiveTranscriptEntryAnchorAsync({ ...mainScope, entryId: "turn-1" });
+    assert(anchor1);
+    const admission1 = { ...anchor1, role: "user" as const, logicalTurnId: "turn-1" };
+    const limits = { maxBytes: 1_000_000, maxEvents: 10_000 };
+    let admission2: typeof admission1 | undefined;
+    const workerRequests: CompactedContextWorkerInput["requests"] = [
+      { scope: mainScope, limits, admission: admission1 },
+      { scope: sideScope, limits },
+      { scope: mainScope, limits, admission: admission1 },
+    ];
+    // Run the second main read after auth-profile + catalog writes, an interleaved session read,
+    // and appending a follow-up turn.
+    const dbOptions = toDatabaseOptions(resolveSqliteTranscriptScope(mainScope));
+    const firstExpected = JSON.stringify(
+      runWithSessionTranscriptReadFence(admission1, () =>
+        readSessionTranscriptModelContext(mainScope, undefined, limits),
+      ),
+    );
+    const actual = await readWorker({ scope: mainScope, requests: workerRequests }, async (i) => {
+      if (i === 0) {
+        runOpenClawAgentWriteTransaction((database) => {
+          writePersistedAuthProfileStateRaw(
+            { usageStats: { "openai:default": { lastUsed: 123 } } },
+            undefined,
+            database,
+          );
+          replacePluginModelCatalogEntriesInDatabase({
+            database: database.db,
+            planned: new Map([["codex", '{"models":[]}']]),
+            updatedAt: 123,
+          });
+        }, dbOptions);
+      }
+      if (i === 1) {
+        await appendTranscriptMessage(mainScope, {
+          message: {
+            role: "assistant",
+            provider: "openai",
+            model: "synthetic",
+            stopReason: "stop",
+            content: [{ type: "text", text: "Reply 1" }],
+            timestamp: 201,
+          },
+        });
+        const appended = await appendTranscriptMessage(mainScope, {
+          message: {
+            role: "user",
+            content: "Turn 2",
+            timestamp: 202,
+          },
+        });
+        const anchor2 =
+          appended.anchor ??
+          (await readActiveTranscriptEntryAnchorAsync({
+            ...mainScope,
+            entryId: appended.messageId,
+          }));
+        assert(anchor2);
+        admission2 = { ...anchor2, role: "user" as const, logicalTurnId: "turn-2" };
+      }
+    });
+    expect(actual[0]!.json).toBe(firstExpected);
+    expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+    // Re-reading mainScope with the same fence after auth-profile + catalog writes + side session
+    // must hit the warm navigation cache with zero row scans.
+    const expectedSameFenceAfterAppend = JSON.stringify(
+      runWithSessionTranscriptReadFence(admission1, () =>
+        readSessionTranscriptModelContext(mainScope, undefined, limits),
+      ),
+    );
+    expect(actual[2]!.json).toBe(expectedSameFenceAfterAppend);
+    expect(actual[2]!.navigationRows).toBe(0);
+    // And advancing to the newly appended turn-2 fence reads only the newly appended delta.
+    assert(admission2);
+    const expectedAfterAppend = JSON.stringify(
+      runWithSessionTranscriptReadFence(admission2, () =>
+        readSessionTranscriptModelContext(mainScope, undefined, limits),
+      ),
+    );
+    const followUp = await readWorker(
+      {
+        scope: mainScope,
+        requests: [
+          { scope: mainScope, limits, admission: admission1 },
+          { scope: sideScope, limits },
+          { scope: mainScope, limits, admission: admission2 },
+        ],
+      },
+      async (i) => {
+        if (i === 0) {
+          runOpenClawAgentWriteTransaction((database) => {
+            writePersistedAuthProfileStateRaw(
+              { usageStats: { "openai:default": { lastUsed: 456 } } },
+              undefined,
+              database,
+            );
+          }, dbOptions);
+        }
+      },
+    );
+    expect(followUp[2]!.json).toBe(expectedAfterAppend);
+    expect(followUp[2]!.navigationRows).toBeLessThanOrEqual(4);
+  }));
+
+it.each([
+  "reset after the admitted turn",
+  "admitted turn that leaves the last answer behind",
+  "admitted turn that follows an unknown row",
+  "admitted turn that follows a side row",
+])("reads the fenced history of a compacted session with a %s", (kind) =>
+  withOpenClawTestState({ label: "fenced-topology" }, async (state) => {
+    const followsUnknownRow = kind === "admitted turn that follows an unknown row";
+    const leavesAnswer =
+      followsUnknownRow || kind === "admitted turn that leaves the last answer behind";
+    const scope = {
+      agentId: "main",
+      sessionId: "fenced-rewind",
+      sessionKey: "agent:main:fenced-rewind",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          for (let turn = 0; turn < 30; turn++) {
+            const u = `u-${turn}`;
+            append({
+              type: "message",
+              id: u,
+              parentId,
+              timestamp,
+              message: { role: "user", content: `Q${turn}`, timestamp: turn },
+            });
+            parentId = u;
+            const a = `a-${turn}`;
+            append({
+              type: "message",
+              id: a,
+              parentId,
+              timestamp,
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                stopReason: "stop",
+                content: [{ type: "text", text: `A${turn}` }],
+                timestamp: turn,
+              },
+            });
+            parentId = a;
+          }
+          append({
+            type: "compaction",
+            id: "compact-1",
+            parentId,
+            firstKeptEntryId: "u-28",
+            summary: "Compacted",
+            tokensBefore: 1000,
+            timestamp,
+          });
+          const answer = (id: string, text: string, appendMode?: "side") =>
+            append({
+              type: "message",
+              id,
+              parentId: "compact-1",
+              ...(appendMode ? { appendMode } : {}),
+              timestamp,
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                stopReason: "stop",
+                content: [{ type: "text", text }],
+                timestamp: 99,
+              },
+            });
+          if (leavesAnswer) {
+            answer("last-answer", "Last answer");
+          }
+          if (followsUnknownRow) {
+            append({ type: "plugin_note", id: "note", parentId: "compact-1", timestamp });
+          }
+          if (followsUnknownRow || kind === "admitted turn that follows a side row") {
+            answer("side-answer", "Side answer", "side");
+          }
+          append({
+            type: "message",
+            id: "admitted-user",
+            parentId: followsUnknownRow ? "note" : "compact-1",
+            timestamp,
+            message: { role: "user", content: "Admitted", timestamp: 100 },
+          });
+        },
+      },
+    ]);
+    const anchor = await readActiveTranscriptEntryAnchorAsync({
+      ...scope,
+      entryId: "admitted-user",
+    });
+    assert(anchor);
+    const admission = { ...anchor, role: "user" as const, logicalTurnId: "admitted" };
+    if (kind === "reset after the admitted turn") {
+      await appendTranscriptEvent(scope, {
+        type: "reset",
+        id: "post-fence-reset",
+        parentId: "admitted-user",
+        reason: "new",
+        firstKeptEntryId: "post-fence-reset",
+        timestamp,
+      });
+    }
+    const limits = { maxBytes: 100_000, maxEvents: 100 };
+    const expected = JSON.stringify(
+      runWithSessionTranscriptReadFence(admission, () =>
+        readSessionTranscriptModelContext(scope, undefined, limits),
+      ),
+    );
+    const [actual] = await readWorker({ scope, requests: [{ limits, admission }] });
+    expect(actual!.json).toBe(expected);
+    // Nothing on the active path names the answer that was the leaf when the turn was admitted.
+    expect(expected.includes("Last answer")).toBe(leavesAnswer);
+    expect(expected).not.toContain("Side answer");
+    if (kind === "admitted turn that follows a side row") {
+      expect(actual!.navigationRows).toBeLessThan(20);
+    } else {
+      expect(actual!.navigationRows).toBeGreaterThan(60);
+    }
+  }),
+);

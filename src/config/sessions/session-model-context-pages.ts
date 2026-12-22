@@ -71,13 +71,43 @@ type NavigationSnapshot = {
   pairing: ReturnType<typeof createModelContextPairing>;
 };
 
+// Background and subagent runs read their own sessions between two turns of a conversation.
+const MAX_CACHED_NAVIGATION_SESSIONS = 4;
+
 const navigationCache = createSqliteQueryCache((database) => {
-  const cache: { snapshot?: NavigationSnapshot } = {};
+  const cache: { snapshots: Map<string, NavigationSnapshot> } = { snapshots: new Map() };
   registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => {
-    cache.snapshot = undefined;
+    cache.snapshots.clear();
   });
   return cache;
 });
+
+function getCachedNavigationSnapshot(
+  cache: { snapshots: Map<string, NavigationSnapshot> },
+  sessionId: string,
+): NavigationSnapshot | undefined {
+  const snapshot = cache.snapshots.get(sessionId);
+  if (snapshot) {
+    cache.snapshots.delete(sessionId);
+    cache.snapshots.set(sessionId, snapshot);
+  }
+  return snapshot;
+}
+
+function setCachedNavigationSnapshot(
+  cache: { snapshots: Map<string, NavigationSnapshot> },
+  snapshot: NavigationSnapshot,
+): void {
+  cache.snapshots.delete(snapshot.sessionId);
+  cache.snapshots.set(snapshot.sessionId, snapshot);
+  while (cache.snapshots.size > MAX_CACHED_NAVIGATION_SESSIONS) {
+    const oldest = cache.snapshots.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    cache.snapshots.delete(oldest);
+  }
+}
 
 function messages(requests: readonly ModelContextRequest[]): AgentMessage[] {
   return requests.flatMap(({ entry }) => (entry.type === "message" ? [entry.message] : []));
@@ -129,6 +159,33 @@ function trimRequests(snapshot: NavigationSnapshot): void {
   rebuildEntries(snapshot);
 }
 
+const PATH_CONTINUING_TYPES = new Set([
+  "message",
+  "thinking_level_change",
+  "model_change",
+  "custom",
+  "custom_message",
+  "label",
+  "session_info",
+]);
+
+/** Whether a row placed after the active leaf only extends its path and changes no earlier row. */
+export function continuesActivePath(entry: ContextEntry): boolean {
+  return (
+    PATH_CONTINUING_TYPES.has(entry.type) &&
+    !(entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) &&
+    !(
+      entry.type === "custom" &&
+      entry.customType === "openclaw.system-prompt" &&
+      typeof entry.data === "object" &&
+      entry.data !== null &&
+      "restart" in entry.data &&
+      entry.data.restart === true
+    ) &&
+    !("appendMode" in entry && entry.appendMode === "side")
+  );
+}
+
 /** A normal append continues the known cursor; other topology is canonically reseeded. */
 function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRow[]): boolean {
   if (rows.length === 0) {
@@ -140,23 +197,7 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
   for (const row of rows) {
     const entry = row.entry;
     if (
-      ![
-        "message",
-        "thinking_level_change",
-        "model_change",
-        "custom",
-        "custom_message",
-        "label",
-        "session_info",
-      ].includes(entry.type) ||
-      (entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
-      (entry.type === "custom" &&
-        entry.customType === "openclaw.system-prompt" &&
-        typeof entry.data === "object" &&
-        entry.data !== null &&
-        "restart" in entry.data &&
-        entry.data.restart === true) ||
-      ("appendMode" in entry && entry.appendMode === "side") ||
+      !continuesActivePath(entry) ||
       (Object.hasOwn(entry, "parentId") &&
         entry.parentId !== leafId &&
         entry.parentId !== appendParentId)
@@ -218,15 +259,16 @@ export function readModelContextNavigationPages(params: {
 }) {
   const { database, sessionId, generation, through, anchorId, maxEvents, readRows } = params;
   const cache = navigationCache(database);
+  const existingSnapshot = getCachedNavigationSnapshot(cache, sessionId);
   const cacheable =
     generation !== null &&
     maxEvents !== undefined &&
     !hasUncommittedSqliteWrites(database) &&
     // A historical read must not evict the current branch's warmed prefix facts.
     (anchorId === undefined ||
-      cache.snapshot?.sessionId !== sessionId ||
-      cache.snapshot.anchorId !== undefined);
-  let snapshot = cacheable ? cache.snapshot : undefined;
+      existingSnapshot === undefined ||
+      existingSnapshot.anchorId !== undefined);
+  let snapshot = cacheable ? existingSnapshot : undefined;
   if (
     snapshot?.sessionId !== sessionId ||
     snapshot.generation !== generation ||
@@ -385,7 +427,7 @@ export function readModelContextNavigationPages(params: {
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };
     trimRequests(snapshot);
-    cache.snapshot = snapshot;
+    setCachedNavigationSnapshot(cache, snapshot);
   }
   return { rows, entries, anchorFound, prepared: undefined };
 }

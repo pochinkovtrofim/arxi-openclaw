@@ -33,6 +33,7 @@ import {
   acquireSessionTranscriptReadResource,
   armDatabaseWorkerIdleRetirement,
   clearDatabaseWorkerIdleRetirement,
+  INTERACTIVE_READER_IDLE_MS,
   pruneHistoryDatabases,
   refreshDatabaseWorkerPressureSubscription,
   registerSessionTranscriptReaderLane,
@@ -64,6 +65,7 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
         sharedCompute,
         onRotationComplete,
       }),
+    sharedCompute ? undefined : INTERACTIVE_READER_IDLE_MS,
   );
   return {
     async run(
