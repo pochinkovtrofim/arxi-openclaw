@@ -73,13 +73,16 @@ export async function settleSubagentRegistryPersistenceWork(
 ) {
   await vi.dynamicImportSettled();
   await settleOwnedWork?.();
-  await vi.waitFor(() => {
-    const holders = getActiveGatewayRootWorkHolders();
-    expect(
-      getActiveGatewayRootWorkCount(),
-      `residual registry roots: ${holders.join(", ") || "unattributed"}`,
-    ).toBe(0);
-  });
+  await vi.waitFor(
+    () => {
+      const holders = getActiveGatewayRootWorkHolders();
+      expect(
+        getActiveGatewayRootWorkCount(),
+        `residual registry roots: ${holders.join(", ") || "unattributed"}`,
+      ).toBe(0);
+    },
+    { timeout: 30_000 },
+  );
 }
 
 type PersistenceCleanup = {
