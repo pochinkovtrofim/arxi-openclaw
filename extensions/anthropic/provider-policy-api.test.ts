@@ -113,6 +113,23 @@ describe("anthropic provider policy public artifact", () => {
     );
   });
 
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "offers %s five efforts with no off and a medium default on both routes",
+    (modelId) => {
+      for (const provider of ["anthropic", "claude-cli"]) {
+        const profile = resolveThinkingProfile({ provider, modelId });
+        expect(profile?.levels.map((level) => level.id)).toEqual([
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+        ]);
+        expect(profile?.defaultLevel).toBe("medium");
+      }
+    },
+  );
+
   it("keeps direct-only Mythos thinking disabled on the CLI route", () => {
     expect(resolveThinkingProfile({ provider: "claude-cli", modelId: "claude-mythos-5" })).toEqual({
       levels: [{ id: "off" }],

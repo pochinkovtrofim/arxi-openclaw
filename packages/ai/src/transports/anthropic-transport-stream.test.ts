@@ -333,11 +333,7 @@ describe("anthropic transport stream", () => {
     }
   });
 
-  it.each(
-    anthropicServerSideFallbackCases.filter(
-      ({ name }) => name === "Claude Sonnet 5.5" || name === "Opus 5.5 with model betas",
-    ),
-  )(
+  it.each(anthropicServerSideFallbackCases)(
     "sends default server-side fallback params for direct $name API-key requests",
     async ({ optionHeaders, customBeta, ...model }) => {
       mockSse([startMessage("msg_fb", 1), endMessage("end_turn", 1, 1), { type: "message_stop" }]);

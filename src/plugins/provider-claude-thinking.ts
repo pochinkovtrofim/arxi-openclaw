@@ -13,6 +13,7 @@ import {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   requiresClaudeMandatoryAdaptiveThinking,
@@ -46,6 +47,9 @@ export function resolveClaudeThinkingProfile(
   options?: { includeNativeMax?: boolean },
 ): ProviderThinkingProfile {
   const ref = { id: modelId, params };
+  if (resolveClaudeOpusSonnet56ModelIdentity(ref)) {
+    return CLAUDE_FABLE_5_THINKING_PROFILE;
+  }
   if (resolveClaudeHaiku55ModelIdentity(ref)) {
     return CLAUDE_HAIKU_55_THINKING_PROFILE;
   }

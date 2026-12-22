@@ -102,3 +102,25 @@ it("leaves native login and an omitted compaction budget with Claude Code", asyn
   );
   expect(backend.manualCompaction?.systemPromptFileArg).toBe("--system-prompt-file");
 });
+
+it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+  "carries the level for %s in --effort alone, never as a budget or an off switch",
+  async (id) => {
+    const backend = buildAnthropicCliBackend();
+    for (const thinkingLevel of ["off", "medium", "max"] as const) {
+      const prepared = await backend.prepareExecution?.({
+        workspaceDir,
+        provider: "claude-cli",
+        modelId: id,
+        thinkingLevel,
+        executionMode: "agent",
+      });
+      try {
+        expect(prepared?.env).not.toHaveProperty("MAX_THINKING_TOKENS");
+        expect(prepared?.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING");
+      } finally {
+        await prepared?.cleanup?.();
+      }
+    }
+  },
+);

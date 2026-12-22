@@ -88,6 +88,9 @@ export function resolveClaudeModelIdentity(ref: ClaudeModelRef): string {
     ? modelId.slice("anthropic/".length)
     : modelId;
   const normalized = unprefixed.replace(/[._\s]+/g, "-");
+  if (normalized === "opus-5-6" || normalized === "sonnet-5-6") {
+    return `claude-${normalized}`;
+  }
   // Routing namespaces can themselves start with "Claude"; only the final
   // path component identifies the backing model.
   const match = /(?:^|[-/])(claude-[^/]+)$/.exec(normalized);
@@ -179,6 +182,7 @@ const CLAUDE_ASSISTANT_PREFILL = releases(
  * falls back to standard speed and is remembered (see readUnsupportedClaudeFastModeModel).
  */
 const CLAUDE_WITHOUT_FAST_MODE = releases(
+  release("claude-opus-5-6", "claude-sonnet-5-6"),
   String.raw`claude-(?:3|haiku-4|sonnet-4|opus-4(?!-8(?!\d)))`,
   release("claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
   release("claude-fable-5", "claude-fable-5-1"),
@@ -237,6 +241,17 @@ export function requiresClaudeMandatoryAdaptiveThinking(ref: ClaudeModelRef): bo
   }
   const id = resolveClaudeContractId(ref);
   return id !== undefined && !CLAUDE_OPTIONAL_THINKING.test(id);
+}
+
+/** Resolve the shared Opus 5.6 and Sonnet 5.6 contract through direct ids, cloud ids, or aliases. */
+export function resolveClaudeOpusSonnet56ModelIdentity(
+  ref: ClaudeModelRef,
+): "claude-opus-5-6" | "claude-sonnet-5-6" | undefined {
+  const id = resolveClaudeModelIdentity(ref);
+  if (/^claude-opus-5-6(?=$|[^a-z0-9])/.test(id)) {
+    return "claude-opus-5-6";
+  }
+  return /^claude-sonnet-5-6(?=$|[^a-z0-9])/.test(id) ? "claude-sonnet-5-6" : undefined;
 }
 
 /** Resolve Claude Sonnet 5 through aliases, direct ids, cloud ids, or deployment metadata. */

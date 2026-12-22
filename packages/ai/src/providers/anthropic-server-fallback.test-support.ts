@@ -1,5 +1,7 @@
 export const anthropicServerSideFallbackCases = [
   { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", optionHeaders: undefined },
+  { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", optionHeaders: undefined },
+  { id: "claude-opus-5-6", name: "Claude Opus 5.6", optionHeaders: undefined },
   {
     id: "claude-opus-5-5",
     name: "Opus 5.5 with model betas",

@@ -13,6 +13,7 @@ import {
   resolveClaudeModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
@@ -44,6 +45,7 @@ export {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
@@ -241,15 +243,17 @@ export function resolveAnthropicThinkingEffort(
 ): AnthropicEffort {
   const requestedLevel: ModelThinkingLevel | undefined =
     level ??
-    (resolveClaudeHaiku55ModelIdentity(model)
-      ? CLAUDE_HAIKU_55_THINKING_PROFILE.defaultLevel
-      : resolveClaudeOpus55ModelIdentity(model)
-        ? CLAUDE_OPUS_55_THINKING_PROFILE.defaultLevel
-        : resolveClaudeSonnet55ModelIdentity(model)
-          ? CLAUDE_SONNET_55_THINKING_PROFILE.defaultLevel
-          : resolveClaudeFable5ModelIdentity(model)
-            ? CLAUDE_FABLE_5_THINKING_PROFILE.defaultLevel
-            : undefined);
+    (resolveClaudeOpusSonnet56ModelIdentity(model)
+      ? CLAUDE_FABLE_5_THINKING_PROFILE.defaultLevel
+      : resolveClaudeHaiku55ModelIdentity(model)
+        ? CLAUDE_HAIKU_55_THINKING_PROFILE.defaultLevel
+        : resolveClaudeOpus55ModelIdentity(model)
+          ? CLAUDE_OPUS_55_THINKING_PROFILE.defaultLevel
+          : resolveClaudeSonnet55ModelIdentity(model)
+            ? CLAUDE_SONNET_55_THINKING_PROFILE.defaultLevel
+            : resolveClaudeFable5ModelIdentity(model)
+              ? CLAUDE_FABLE_5_THINKING_PROFILE.defaultLevel
+              : undefined);
   const thinkingLevelMap = resolveClaudeNativeThinkingLevelMap(model);
   const clampModel = {
     ...model,
