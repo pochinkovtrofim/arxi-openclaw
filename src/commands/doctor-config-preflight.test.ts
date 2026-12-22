@@ -60,15 +60,14 @@ async function withDoctorConfigPreflightHome<T>(
   bundledPlugins: readonly string[] = [],
 ): Promise<T> {
   return withScopedDoctorConfigPreflightHome(async (home) => {
-    // Run only the real plugin contracts owned by this fixture, using prepared artifacts.
+    if (bundledPlugins.length > 0) {
+      // Point at prepared dist/extensions so built plugins resolve sibling dist chunks.
+      return withEnvAsync({ OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("dist/extensions") }, () =>
+        run(home),
+      );
+    }
     const bundledRoot = path.join(home, "bundled");
     await fs.mkdir(bundledRoot);
-    for (const pluginId of bundledPlugins) {
-      await fs.cp(path.resolve("dist/extensions", pluginId), path.join(bundledRoot, pluginId), {
-        recursive: true,
-        mode: fs.constants.COPYFILE_FICLONE,
-      });
-    }
     return withEnvAsync({ OPENCLAW_BUNDLED_PLUGINS_DIR: bundledRoot }, () => run(home));
   });
 }
@@ -513,8 +512,8 @@ describe("runDoctorConfigPreflight", () => {
                 cron: { store: storePath },
                 session: { idleMinutes: 45 },
                 channels: {
-                  discord: {
-                    guilds: { "100": { channels: { general: { enabled: true } } } },
+                  telegram: {
+                    groups: { "100": { enabled: true } },
                   },
                 },
               },
@@ -544,7 +543,7 @@ describe("runDoctorConfigPreflight", () => {
         expect(repaired.configChanged).toBe(true);
         expect(repaired.snapshot.config).toHaveProperty("session.reset.idleMinutes", 45);
         expect(repaired.snapshot.config).toHaveProperty(
-          "channels.discord.guilds.100.channels.general.enabled",
+          "channels.telegram.groups.100.enabled",
           true,
         );
         expect(readConfigMachineState("cron.store")).toBe(storePath);
@@ -565,7 +564,7 @@ describe("runDoctorConfigPreflight", () => {
           observeDoctorConfigStep("read-converged-config", () => fs.readFile(configPath, "utf-8")),
         ).resolves.toBe(migratedRaw);
       },
-      ["discord"],
+      ["telegram"],
     );
   });
 

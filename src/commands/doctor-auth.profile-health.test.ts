@@ -153,7 +153,10 @@ describe("inspectAuthProfileHealth", () => {
   it("does not recommend signing in again for a refreshable access token", async () => {
     useLocalStore(
       createAuthProfileStoreFixture({
-        "xai:work": createOAuthRefreshCredential({ provider: "xai", expires: now + 3_600_000 }),
+        "openai:work": createOAuthRefreshCredential({
+          provider: "openai",
+          expires: now + 3_600_000,
+        }),
         "minimax-portal:legacy": createOAuthRefreshCredential({
           provider: "minimax-portal",
           expires: now + 3_600_000,
@@ -379,7 +382,8 @@ describe("inspectAuthProfileHealth", () => {
 
   it("has work only for an OAuth refresh or the unclaimed ambient-token notice", async () => {
     const cfg = configForAgents("main");
-    const pending = (env: NodeJS.ProcessEnv = {}, inspectProfiles = true) =>
+    const baseEnv: NodeJS.ProcessEnv = { OPENCLAW_STATE_DIR: tempDir };
+    const pending = (env: NodeJS.ProcessEnv = baseEnv, inspectProfiles = true) =>
       checkAuthProfileRefreshPending({ cfg, env, inspectProfiles });
     useLocalStore(expiredStore("openai-codex:default", now - 60_000));
     await expect(pending()).resolves.toBe("work");
@@ -390,7 +394,7 @@ describe("inspectAuthProfileHealth", () => {
       expect.objectContaining({ readOnly: true, allowKeychainPrompt: false }),
     );
     // Doctor skips the profile inspection when auth migration left the stores unready.
-    await expect(pending({}, false)).resolves.toBe("none");
+    await expect(pending(baseEnv, false)).resolves.toBe("none");
 
     useLocalStore(
       createAuthProfileStoreFixture({

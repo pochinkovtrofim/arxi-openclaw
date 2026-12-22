@@ -121,6 +121,13 @@ vi.mock("../provider-auth-aliases.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../provider-auth-aliases.js")>();
   return {
     ...actual,
+    resolveProviderAuthAliasMap: (
+      ...args: Parameters<typeof actual.resolveProviderAuthAliasMap>
+    ) => ({
+      ...actual.resolveProviderAuthAliasMap(...args),
+      "gmi-cloud": "gmi",
+      gmicloud: "gmi",
+    }),
     resolveProviderIdForAuth: (...args: Parameters<typeof actual.resolveProviderIdForAuth>) => {
       const provider = args[0].trim().toLowerCase();
       return provider === "gmi-cloud" || provider === "gmicloud"
