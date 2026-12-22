@@ -8,10 +8,13 @@ export type ResolvedSkillDiscoveryLimits = {
   maxSkillFileBytes: number;
 };
 
+/** The plugin that ships a reserved skill keeps its name against every other source. */
+type DiscoveredSkillEntry = SkillEntry & { reserved?: true };
+
 /** Native discovery facts from the workspace host; Gateway retains filtering and policy. */
 export type WorkspaceSkillSources = {
-  entries: Array<SkillEntry & { sourceOrder?: number }>;
-  executionEntries: SkillEntry[];
+  entries: Array<DiscoveredSkillEntry & { sourceOrder?: number }>;
+  executionEntries: DiscoveredSkillEntry[];
   runtime: { platform: string; bins: string[] };
   status?: WorkspaceSkillStatusFacts;
 };
