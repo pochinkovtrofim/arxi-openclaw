@@ -397,6 +397,7 @@ export function loadWorkspaceSkillSourceEntries(
   const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
   const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
   const pluginOrders = new Map(roots.map((root) => [root.dir, -1]));
+  const reservedOrders = new Set<number>();
   const pluginFiles: RankedPluginFile[] = [];
   const addPluginRead = (result: SkillSourceRead, directOrder?: number) => {
     const position = (dir: string, sourceOrder: number) => ({
@@ -422,7 +423,7 @@ export function loadWorkspaceSkillSourceEntries(
   };
 
   for (const [index, root] of plan.roots.entries()) {
-    const { tier, order, ...policy } = root;
+    const { tier, order, reserved, ...policy } = root;
     const input = { ...policy, config };
     const plugin = tier === "extra" && pluginOrders.has(root.dir);
     const sourceOrder = order ?? index;
@@ -433,6 +434,9 @@ export function loadWorkspaceSkillSourceEntries(
     });
     if (plugin) {
       pluginOrders.set(root.dir, sourceOrder);
+      if (reserved) {
+        reservedOrders.add(sourceOrder);
+      }
       addPluginRead(result, sourceOrder);
     } else {
       const records = grouped.get(tier) ?? [];
@@ -479,7 +483,11 @@ export function loadWorkspaceSkillSourceEntries(
     addPluginRead(generated);
   }
   if (pluginFiles.length) {
-    const plugins = selectPluginEntries(pluginFiles, confirmedLinks);
+    const plugins = selectPluginEntries(pluginFiles, confirmedLinks).map((entry) =>
+      entry.sourceOrder !== undefined && reservedOrders.has(entry.sourceOrder)
+        ? { ...entry, reserved: true as const }
+        : entry,
+    );
     const extras = grouped.get("extra");
     grouped.set(
       "extra",

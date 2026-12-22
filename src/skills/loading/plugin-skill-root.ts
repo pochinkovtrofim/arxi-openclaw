@@ -1,6 +1,8 @@
 export type PluginSkillRoot = {
   dir: string;
   rejectHardlinks: boolean;
+  /** The plugin's manifest reserves the names of the skills under this root. */
+  reserved?: true;
 };
 
 /** Filesystem facts owned by Gateway plugin discovery. */

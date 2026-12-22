@@ -81,6 +81,7 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   trust?: PluginTrust;
   skills: string[];
   agentSkillsDir?: string;
+  reservesSkillNames?: boolean;
   settingsFiles?: string[];
   hooks: string[];
   origin: PluginOrigin;

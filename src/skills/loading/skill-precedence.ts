@@ -103,7 +103,8 @@ export function reportSkillPrecedenceCollisions(
   }
 }
 
-export function mergeSkillRecords<T extends { skill: Skill }>(
+/** The last record of a name wins, unless an earlier one reserves it. */
+export function mergeSkillRecords<T extends { skill: Skill; reserved?: true }>(
   records: T[],
   sourceKey: string,
   collisions?: SkillCollision[] | false,
@@ -111,11 +112,13 @@ export function mergeSkillRecords<T extends { skill: Skill }>(
   const discoveredCollisions = collisions ?? [];
   const merged = new Map<string, T>();
   for (const record of records) {
-    const replaced = discoveredCollisions && merged.get(record.skill.name);
-    if (discoveredCollisions && replaced && record.skill.filePath !== replaced.skill.filePath) {
-      discoveredCollisions.push({ winner: record.skill, loser: replaced.skill });
+    const previous = merged.get(record.skill.name);
+    const kept = previous?.reserved && !record.reserved ? previous : record;
+    const loser = kept === record ? previous : record;
+    if (discoveredCollisions && loser && loser.skill.filePath !== kept.skill.filePath) {
+      discoveredCollisions.push({ winner: kept.skill, loser: loser.skill });
     }
-    merged.set(record.skill.name, record);
+    merged.set(record.skill.name, kept);
   }
   if (collisions === undefined && discoveredCollisions) {
     reportSkillPrecedenceCollisions(discoveredCollisions, sourceKey);

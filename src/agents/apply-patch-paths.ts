@@ -24,11 +24,14 @@ function readPatchText(input: unknown): string | undefined {
   if (typeof input === "string") {
     return input;
   }
-  if (input && typeof input === "object" && "input" in input) {
-    const candidate = input.input;
-    return typeof candidate === "string" ? candidate : undefined;
+  if (!input || typeof input !== "object") {
+    return undefined;
   }
-  return undefined;
+  if ("input" in input) {
+    return typeof input.input === "string" ? input.input : undefined;
+  }
+  // Codex sends its native apply_patch text as `command`.
+  return "command" in input && typeof input.command === "string" ? input.command : undefined;
 }
 
 function normalizeMarkerHeaderLine(line: string | undefined): string | undefined {

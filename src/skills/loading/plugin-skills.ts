@@ -28,7 +28,7 @@ const log = createSubsystemLogger("skills");
 /** Serializable active contributions; filesystem validation remains with the skill owner. */
 export type PluginSkillContribution = Pick<
   PluginManifestRecord,
-  "id" | "origin" | "rootDir" | "bundleFormat"
+  "id" | "origin" | "rootDir" | "bundleFormat" | "reservesSkillNames"
 > & { roots: string[] };
 
 // This tracks the generated SDK links we last published, not plugin metadata.
@@ -111,6 +111,7 @@ export function capturePluginSkillContributions(params: {
     origin: record.origin,
     rootDir: record.rootDir,
     bundleFormat: record.bundleFormat,
+    reservesSkillNames: record.reservesSkillNames,
     roots,
   }));
 }
@@ -168,6 +169,7 @@ export function resolvePluginSkillRootsFromContributions(params: {
               .map((child) => ({
                 dir: child.path,
                 rejectHardlinks: root.rejectHardlinks,
+                ...(root.reserved ? { reserved: true as const } : {}),
                 terminal: true,
               }))
           : [root];
@@ -197,7 +199,7 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
 }
 
 function* resolveDeclaredPluginSkillRoots(
-  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir">,
+  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir" | "reservesSkillNames">,
   roots: readonly string[],
 ): Generator<PluginSkillRoot> {
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
@@ -215,7 +217,11 @@ function* resolveDeclaredPluginSkillRoots(
       log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
       continue;
     }
-    yield { dir: candidate, rejectHardlinks };
+    yield {
+      dir: candidate,
+      rejectHardlinks,
+      ...(record.reservesSkillNames ? { reserved: true as const } : {}),
+    };
   }
 }
 

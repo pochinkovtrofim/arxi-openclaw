@@ -220,6 +220,7 @@ function createWorkspacePluginRegistry(workspaceDir: string): PluginManifestRegi
       id?: string;
       enabledByDefault?: boolean;
       skills?: string[];
+      reservesSkillNames?: boolean;
       configSchema?: Record<string, unknown>;
     };
     plugins.push({
@@ -232,6 +233,7 @@ function createWorkspacePluginRegistry(workspaceDir: string): PluginManifestRegi
       legacyPluginIds: [],
       kind: [],
       skills: manifest.skills ?? ["./skills"],
+      reservesSkillNames: manifest.reservesSkillNames,
       hooks: [],
       rootDir,
       source: rootDir,
@@ -496,6 +498,61 @@ describe("loadWorkspaceSkills", () => {
       tasks.mockRestore();
     }
   });
+
+  it.each([
+    { reservesSkillNames: true, winner: "Shipped by the plugin" },
+    { reservesSkillNames: false, winner: "Workspace copy" },
+  ])(
+    "resolves a shared name with reservesSkillNames $reservesSkillNames",
+    async ({ reservesSkillNames, winner }) => {
+      const workspaceDir = await createTempWorkspaceDir();
+      const managedSkillsDir = path.join(workspaceDir, ".managed");
+      const executionWorkspaceDir = await createTempWorkspaceDir();
+      const config = {
+        plugins: { entries: { "workspace-skills": { enabled: true } } },
+        agents: {
+          entries: {
+            alpha: { agentDir: path.join(workspaceDir, "alpha"), workspace: workspaceDir },
+          },
+        },
+      } satisfies OpenClawConfig;
+      await writePluginWithSkill({
+        pluginRoot: path.join(workspaceDir, ".openclaw", "extensions", "workspace-skills"),
+        pluginId: "workspace-skills",
+        skillId: "purchases",
+        skillDescription: "Shipped by the plugin",
+        reservesSkillNames,
+      });
+      for (const [dir, description] of [
+        [resolveWorkshopSkillsDir(config, "alpha"), "Learned copy"],
+        [managedSkillsDir, "Managed copy"],
+        [path.join(executionWorkspaceDir, "skills"), "Execution copy"],
+        [path.join(workspaceDir, "skills"), "Workspace copy"],
+      ] as const) {
+        await writeNamedSkill(dir, "purchases", description);
+      }
+      await writeNamedSkill(path.join(workspaceDir, "skills"), "own-method", "Own method");
+      const options = { config, agentId: "alpha", managedSkillsDir, executionWorkspaceDir };
+      const pluginMetadataSnapshot = createWorkspacePluginMetadataSnapshot({
+        workspaceDir,
+        config,
+        manifestRegistry: createWorkspacePluginRegistry(workspaceDir),
+      });
+      for (const entries of [
+        loadTestWorkspaceSkills(workspaceDir, options),
+        await prepareWorkspaceSkills(workspaceDir, {
+          ...options,
+          bundledSkillsDir: "",
+          pluginSkillsDir: path.join(workspaceDir, ".plugin-skills"),
+          pluginMetadataSnapshot,
+        }),
+      ]) {
+        const shared = entries.filter((entry) => entry.skill.name === "purchases");
+        expect(shared.map((entry) => entry.skill.description)).toEqual([winner]);
+        expect(names(entries)).toContain("own-method");
+      }
+    },
+  );
 
   it("uses incoming plugin metadata when reusing source discovery", async () => {
     const { workspaceDir, managedDir } = await setupWorkspaceSkillPlugin();

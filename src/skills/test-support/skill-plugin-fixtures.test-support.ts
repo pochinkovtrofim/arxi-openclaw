@@ -8,6 +8,7 @@ export async function writePluginWithSkill(params: {
   pluginId: string;
   skillId: string;
   skillDescription: string;
+  reservesSkillNames?: boolean;
 }) {
   await fs.mkdir(path.join(params.pluginRoot, "skills", params.skillId), { recursive: true });
   await fs.writeFile(
@@ -16,6 +17,7 @@ export async function writePluginWithSkill(params: {
       {
         id: params.pluginId,
         skills: ["./skills"],
+        ...(params.reservesSkillNames ? { reservesSkillNames: true } : {}),
         configSchema: { type: "object", additionalProperties: false, properties: {} },
       },
       null,

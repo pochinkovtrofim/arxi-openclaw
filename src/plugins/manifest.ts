@@ -537,6 +537,10 @@ export function loadPluginManifest(
     return fail("invalid plugin manifest agentSkillsDir: must be one folder name");
   }
 
+  if (raw.reservesSkillNames !== undefined && typeof raw.reservesSkillNames !== "boolean") {
+    return fail("invalid plugin manifest reservesSkillNames: must be true or false");
+  }
+
   const themesResult = normalizeManifestThemes(raw.themes, id, file.contents);
   if (!themesResult.ok) {
     return fail(`invalid plugin manifest themes: ${themesResult.error}`);
@@ -572,6 +576,7 @@ export function loadPluginManifest(
       mcpServers: capabilityNormalizers.normalizeManifestMcpServers(raw.mcpServers),
       skills: normalizeTrimmedStringList(raw.skills),
       ...(agentSkillsDir ? { agentSkillsDir } : {}),
+      ...(raw.reservesSkillNames === true ? { reservesSkillNames: true } : {}),
       name: normalizeOptionalString(raw.name),
       description: normalizeOptionalString(raw.description),
       catalog: capabilityNormalizers.normalizeManifestCatalog(raw.catalog),

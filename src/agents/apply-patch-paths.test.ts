@@ -40,6 +40,7 @@ describe("extractApplyPatchTargetPaths", () => {
       ["a.ts", "b.ts"],
     ],
     ["wrapper", { input: envelope("*** Add File: foo.ts\n+x") }, ["foo.ts"]],
+    ["Codex command", { command: envelope("*** Add File: foo.ts\n+x") }, ["foo.ts"]],
     ["CRLF", "*** Begin Patch\r\n*** Add File: crlf.ts\r\n+x\r\n*** End Patch", ["crlf.ts"]],
     [
       "indented headers",

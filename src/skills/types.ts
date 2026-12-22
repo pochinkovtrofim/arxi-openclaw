@@ -113,6 +113,8 @@ export type SkillEntry = {
   metadata?: OpenClawSkillMetadata;
   invocation?: SkillInvocationPolicy;
   exposure?: SkillExposure;
+  /** The plugin that ships this skill keeps its name against every other source. */
+  reserved?: true;
   syncSourceDir?: string;
   syncDirName?: string;
   disableCommandDispatch?: boolean;

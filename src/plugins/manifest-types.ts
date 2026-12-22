@@ -577,6 +577,11 @@ export type PluginManifest = {
    * managed skills, without loading plugin runtime.
    */
   agentSkillsDir?: string;
+  /**
+   * Keeps the names in `skills` for this plugin: a learned, managed, personal or workspace
+   * skill of the same name stays installed but does not replace the plugin's own.
+   */
+  reservesSkillNames?: boolean;
   name?: string;
   description?: string;
   /** Up to three author-written starter prompts; display and insertion preserve this text. */
