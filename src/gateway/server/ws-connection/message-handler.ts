@@ -504,7 +504,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         rawDataByteLength(data),
         admission,
         undefined,
-        takeGatewayFrameReceipt(),
+        takeGatewayFrameReceipt(frameRecord?.method),
       );
     } catch (err) {
       dispatchOutcome = "threw";

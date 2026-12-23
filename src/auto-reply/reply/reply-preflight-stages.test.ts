@@ -10,6 +10,12 @@ vi.mock("../../infra/diagnostic-events.js", async (importOriginal) => ({
   emitTrustedDiagnosticEvent,
 }));
 
+// What held a slow stage has its own test; here only the edges of the stages count.
+vi.mock("../../infra/preflight-stall.js", () => ({
+  notePreflightMoment: () => {},
+  readPreflightStalls: () => [],
+}));
+
 import { createReplyPreflightStages } from "./reply-preflight-stages.js";
 
 afterEach(() => {

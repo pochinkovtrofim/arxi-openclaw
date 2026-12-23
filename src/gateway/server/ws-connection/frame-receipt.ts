@@ -3,6 +3,7 @@ import type {
   GatewayPreflightStep,
   PreflightStepMoment,
 } from "../../../infra/diagnostic-events.js";
+import { notePreflightMoment } from "../../../infra/preflight-stall.js";
 
 /** Steps between a request frame's receipt and its handler, each named by where it ends. */
 export type GatewayFrameStep = Extract<
@@ -31,9 +32,15 @@ export function runWithGatewayFrameReceipt<T>(receivedAt: number, run: () => T):
 }
 
 /** The receipt of the frame whose request is being dispatched now, for its options. */
-export function takeGatewayFrameReceipt(): GatewayFrameReceipt | undefined {
+export function takeGatewayFrameReceipt(method?: unknown): GatewayFrameReceipt | undefined {
   const receivedAt = frameReceivedAt.getStore();
-  return receivedAt === undefined ? undefined : { receivedAt, steps: [] };
+  if (receivedAt === undefined) {
+    return undefined;
+  }
+  if (method === "agent") {
+    notePreflightMoment();
+  }
+  return { receivedAt, steps: [] };
 }
 
 /** Records that a frame's request finished a step; a request without a frame records nothing. */

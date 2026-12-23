@@ -13,6 +13,7 @@ import type {
   ContentStep,
   SessionWriteStep,
 } from "../../infra/diagnostic-events.js";
+import { notePreflightMoment } from "../../infra/preflight-stall.js";
 import { createPreflightStepRecorder } from "../../infra/preflight-step-recorder.js";
 import { withPluginRetentionOwner } from "../../plugins/plugin-retention-diagnostics.js";
 import {
@@ -79,6 +80,7 @@ export function createAgentTurnService(
     receiptSteps,
   }: AgentTurnStartRequest): Promise<void> => {
     const promptedAt = Date.now();
+    notePreflightMoment();
     assertAdmissionCurrent?.();
     // Durable input decides replay for private continuations and trusted parent
     // resumes after their prior source retires, including pre-admission Stop.
@@ -170,6 +172,7 @@ export function createAgentTurnService(
     ];
     const checkpoint = (stage: GatewayTurnStage, steps?: ReadonlyArray<PreflightStepMoment>) => {
       rpcCheckpoints.push({ stage, at: Date.now(), ...(steps?.length ? { steps } : {}) });
+      notePreflightMoment();
     };
     const routing = await prepareAgentRequestRouting({
       ...preflight,

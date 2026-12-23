@@ -10,6 +10,7 @@ import {
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { notePreflightMoment, readPreflightStalls } from "../../infra/preflight-stall.js";
 
 // guest_dispatch is reported by the guest service, never marked here.
 type ReplyPreflightStage = Exclude<(typeof REPLY_PREFLIGHT_STAGES)[number], "guest_dispatch">;
@@ -19,14 +20,18 @@ export type ReplyPreflightWindow = { startedAt: number; endedAt: number };
 
 /**
  * Times a turn from the moment it is taken up to its agent run as consecutive stages:
- * each mark closes the stage that began where the previous one ended. Content-free;
- * outside a traced turn nothing is emitted.
+ * each mark closes the stage that began where the previous one ended. A slow stage also
+ * says what held it (`<stage>.stall_*`). Content-free; outside a traced turn nothing is
+ * emitted.
  */
 export function createReplyPreflightStages(params: { startedAt?: number; sessionKey?: string }) {
   const trace = getActiveDiagnosticTraceContext();
   let stageStartedAt = params.startedAt ?? Date.now();
   let memoryFlushed = false;
   let compacting = false;
+  if (trace) {
+    notePreflightMoment();
+  }
   const emit = (
     stage: ReplyPreflightStage | ReplyPreflightSubStage,
     startedAt: number,
@@ -50,7 +55,15 @@ export function createReplyPreflightStages(params: { startedAt?: number; session
     const endedAt = at ?? Date.now();
     const startedAt = stageStartedAt;
     stageStartedAt = endedAt;
+    if (trace) {
+      notePreflightMoment();
+    }
     emit(stage, startedAt, endedAt);
+    if (trace) {
+      for (const { step, durationMs } of readPreflightStalls({ startedAt, endedAt })) {
+        emit(`${stage}.${step}`, startedAt, startedAt + durationMs);
+      }
+    }
     return { startedAt, endedAt };
   };
   return {
