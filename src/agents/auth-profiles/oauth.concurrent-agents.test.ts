@@ -265,7 +265,7 @@ describe("resolveApiKeyForProfile cross-agent refresh coordination (#26322)", ()
       await expect(fx.resolve(subAgents[3])).resolves.toMatchObject({ apiKey: "portable-access" });
     };
     await readOnlyWorkers.run(() => work.track(runCase));
-  }, 10_000);
+  });
 
   it("keeps pending observers read-only until the owner claims a late peer", async () => {
     const latePeerAgentDir = await fx.agentDirectory("late-peer");

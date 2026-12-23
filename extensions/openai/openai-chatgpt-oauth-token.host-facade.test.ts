@@ -90,4 +90,39 @@ describe("OpenAI token refresh at the Arxi host facade", () => {
       facade.close();
     }
   });
+
+  it.each([
+    ["never answers", undefined],
+    ["answers with no token", "{}"],
+    ["answers with something else", "<html>"],
+  ])("keeps the login when the host facade %s", async (_case, body) => {
+    const facade = createServer((request, response) => {
+      request.resume();
+      if (body !== undefined) {
+        response.end(body);
+      }
+    });
+    facade.listen(0, "127.0.0.1");
+    await once(facade, "listening");
+    const address = facade.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Expected a TCP facade address");
+    }
+    vi.stubEnv("NO_PROXY", "127.0.0.1,localhost");
+    vi.stubEnv("no_proxy", "127.0.0.1,localhost");
+    vi.stubEnv(
+      "ARXI_OPENAI_OAUTH_TOKEN_URL",
+      `http://127.0.0.1:${address.port}/openai/oauth/token`,
+    );
+    try {
+      const result = await refreshOpenAIAccessToken("arxi-host-refresh-v1", { timeoutMs: 2_000 });
+
+      expect(result.type).toBe("failed");
+      const outcome = result.type === "failed" ? result.oauthRefreshOutcome : undefined;
+      expect(isRecoverableOAuthRefreshFailure({ oauthRefreshOutcome: outcome })).toBe(true);
+    } finally {
+      facade.closeAllConnections();
+      facade.close();
+    }
+  });
 });

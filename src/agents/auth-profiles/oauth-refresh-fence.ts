@@ -57,8 +57,12 @@ function hasUnexpiredOAuthCredential(credential: OAuthCredential | undefined): b
   return hasUsableOAuthCredential(credential, { refreshMarginMs: 0 });
 }
 
+export class OAuthRefreshObservationTimeoutError extends Error {}
+
 function createOAuthRefreshTimeoutError(label: string, timeoutMs: number): Error {
-  return new Error(`OAuth refresh call "${label}" exceeded hard timeout (${timeoutMs}ms)`);
+  return new OAuthRefreshObservationTimeoutError(
+    `OAuth refresh call "${label}" exceeded hard timeout (${timeoutMs}ms)`,
+  );
 }
 
 /**

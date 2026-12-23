@@ -8,6 +8,8 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { ARXI_HOST_REFRESH_RECLAIM_MS } from "./arxi-host-refresh.constants.js";
+import { isArxiHostRefresh, reclaimArxiHostRefresh } from "./arxi-host-refresh.js";
 import { OAUTH_REFRESH_CALL_TIMEOUT_MS, authProfilesLog } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import { hasRefreshableOAuthGrant, hasUsableOAuthCredential } from "./credential-state.js";
@@ -27,6 +29,7 @@ import {
   markOAuthRefreshFailureSettled,
 } from "./oauth-refresh-failure.js";
 import {
+  OAuthRefreshObservationTimeoutError,
   isExactOAuthCredential,
   observeOAuthRefreshFenceSettlement,
   observeOAuthRefreshSettlement,
@@ -52,6 +55,7 @@ import {
 } from "./oauth-refresh-peers.js";
 import { createOAuthRefreshQueue } from "./oauth-refresh-queue.js";
 import {
+  hasMatchingOAuthIdentity,
   isSafeOAuthOwnerRefreshResult,
   isSafeOAuthPostClaimSettlement,
   isSafeToAdoptBootstrapOAuthIdentity,
@@ -132,6 +136,14 @@ export function createOAuthManager() {
           );
           const cred = store.profiles[params.profileId];
           if (!cred || cred.type !== "oauth" || cred.provider !== params.provider) {
+            return { kind: "unavailable" };
+          }
+          if (
+            params.reclaimFence &&
+            !isExactOAuthCredential(cred, params.reclaimFence) &&
+            !hasMatchingOAuthIdentity(params.reclaimFence, cred)
+          ) {
+            // Another account signed in while this caller waited; its credential is not this turn's.
             return { kind: "unavailable" };
           }
           const storedFence = isOAuthRefreshFence(cred);
@@ -267,6 +279,13 @@ export function createOAuthManager() {
             }
           }
 
+          const reclaimed =
+            params.reclaimFence && isExactOAuthCredential(cred, params.reclaimFence)
+              ? reclaimArxiHostRefresh(params.profileId, cred)
+              : undefined;
+          if (reclaimed) {
+            credentialToRefresh = reclaimed;
+          }
           if (storedFence && credentialToRefresh === cred) {
             if (isPendingOAuthRefreshFence(cred)) {
               return { kind: "observe", ownerAgentDir, generation: cred };
@@ -335,8 +354,12 @@ export function createOAuthManager() {
               : { kind: "unavailable" };
           }
           let peerClaims: OAuthRefreshPeerClaim[] = [];
+          // Fencing copies protects a single-use grant. Host refreshes share one placeholder, so a
+          // fence left on a copy would refuse every later refresh instead.
           const peerGeneration =
-            !personalProfile && credentialToRefresh === cred ? cred : undefined;
+            !personalProfile && credentialToRefresh === cred && !isArxiHostRefresh(cred)
+              ? cred
+              : undefined;
           try {
             if (!personalProfile && peerGeneration) {
               peerClaims = await fenceOAuthRefreshPeers({
@@ -387,7 +410,7 @@ export function createOAuthManager() {
             personalStore: params.personalStore,
             profileId: params.profileId,
             credential: credentialToRefresh,
-            storedCredential: cred,
+            storedCredential: reclaimed ?? cred,
             assertPersonalRefreshCurrent,
             fence,
             ownerAgentDir,
@@ -425,9 +448,11 @@ export function createOAuthManager() {
       return null;
     }
     if (claim.kind === "observe") {
-      const observed = await observeOAuthRefreshFenceSettlement({
+      const reclaimable =
+        !params.reclaimFence && reclaimArxiHostRefresh(params.profileId, claim.generation);
+      const observed = observeOAuthRefreshFenceSettlement({
         label: `refreshOAuthCredential(${params.provider})`,
-        timeoutMs: OAUTH_REFRESH_CALL_TIMEOUT_MS,
+        timeoutMs: reclaimable ? ARXI_HOST_REFRESH_RECLAIM_MS : OAUTH_REFRESH_CALL_TIMEOUT_MS,
         signal: params.signal,
         read: async () =>
           (
@@ -451,7 +476,22 @@ export function createOAuthManager() {
           return await buildValidatedOAuthAccess(credential, params);
         },
       });
-      return observed;
+      try {
+        const settled = await observed;
+        if (settled || !reclaimable) {
+          return settled;
+        }
+        // The owner rolled back or failed; the next claim tells which and refreshes if it may.
+      } catch (error) {
+        if (!reclaimable || !(error instanceof OAuthRefreshObservationTimeoutError)) {
+          throw error;
+        }
+        authProfilesLog.warn("taking over a host OAuth refresh whose owner never settled", {
+          profileId: params.profileId,
+          provider: params.provider,
+        });
+      }
+      return await refreshOAuthTokenWithLock({ ...params, reclaimFence: claim.generation });
     }
     if (claim.kind === "use") {
       return await buildValidatedOAuthAccess(claim.credential, params);
@@ -663,6 +703,7 @@ export function createOAuthManager() {
       throw appendOAuthRefreshCleanupErrors(cleanupErrors[0], cleanupErrors.slice(1));
     };
 
+    let phase: "provider" | "settlement" = "provider";
     const settlement = runAuthProfileUsage(async (): Promise<ResolvedOAuthAccess | null> => {
       let refreshed: OAuthCredentials | null;
       try {
@@ -672,7 +713,9 @@ export function createOAuthManager() {
             cfg: params.cfg,
           },
         );
+        phase = "settlement";
       } catch (error) {
+        phase = "settlement";
         return await settleFailure({ error, externalRefresh: true });
       }
       if (!refreshed) {
@@ -778,6 +821,16 @@ export function createOAuthManager() {
     });
     // The caller deadline observes the owner; it never cancels durable settlement.
     void settlement.then(claim.observation.finish, claim.observation.finish);
+    const overdue = setTimeout(() => {
+      authProfilesLog.warn("OAuth refresh owner has not settled; later turns wait for it", {
+        profileId: params.profileId,
+        provider: params.provider,
+        phase,
+      });
+    }, OAUTH_REFRESH_CALL_TIMEOUT_MS);
+    overdue.unref?.();
+    const cancelOverdue = () => clearTimeout(overdue);
+    void settlement.then(cancelOverdue, cancelOverdue);
     return await observeOAuthRefreshSettlement(
       `refreshOAuthCredential(${claim.credential.provider})`,
       OAUTH_REFRESH_CALL_TIMEOUT_MS,

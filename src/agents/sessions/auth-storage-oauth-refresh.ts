@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OAuthProviderId } from "../../llm/utils/oauth/types.js";
+import { boundArxiHostRefresh } from "../auth-profiles/arxi-host-refresh.js";
 import { OAUTH_REFRESH_CALL_TIMEOUT_MS } from "../auth-profiles/constants.js";
 import {
   normalizeOAuthRefreshCredential,
@@ -102,17 +103,19 @@ export async function refreshAuthStorageOAuthCredential(params: {
           return entry[1].type === "oauth";
         }),
       );
-      const refreshed = provider
-        ? await getAuthStorageOAuthProviderRegistry(params.authStorage).getApiKey(
-            params.providerId,
-            oauthCredentials,
-          )
-        : await resolveAuthStoragePluginOAuthCredential(
-            params.providerId,
-            credential,
-            true,
-            params.config,
-          );
+      const refreshed = await boundArxiHostRefresh(credential, async () =>
+        provider
+          ? await getAuthStorageOAuthProviderRegistry(params.authStorage).getApiKey(
+              params.providerId,
+              oauthCredentials,
+            )
+          : await resolveAuthStoragePluginOAuthCredential(
+              params.providerId,
+              credential,
+              true,
+              params.config,
+            ),
+      );
       return mergeResolvedOAuthCredential(credential, refreshed);
     },
     resolve: async (credential) => {

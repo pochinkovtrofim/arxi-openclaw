@@ -13,6 +13,8 @@ export type OAuthRefreshParams = {
   signal?: AbortSignal;
   forceRefresh?: boolean;
   attemptedCredential: OAuthCredential;
+  /** The pending fence this caller saw outlive its owner and may take over. */
+  reclaimFence?: OAuthCredential;
   attemptedCredentials?: OAuthCredential[];
   bootstrapCredential?: OAuthCredential | null;
   bootstrapBaseCredential?: OAuthCredential;

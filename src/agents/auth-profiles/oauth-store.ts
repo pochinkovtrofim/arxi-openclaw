@@ -442,7 +442,10 @@ export async function resolveOAuthAccessBesideStateOwner(
   });
 }
 
-/** Restore completed transient work; observer timeouts never enter this rollback. */
+/**
+ * Restore completed transient work; observer timeouts never enter this rollback. A refresh at the
+ * Arxi host may still be in flight here: it spends no grant, and its late answer is dropped.
+ */
 export async function rollbackTransientOAuthRefreshClaim(
   claim: Extract<OAuthRefreshClaim, { kind: "claimed" }>,
   claims: readonly OAuthRefreshPeerClaim[],

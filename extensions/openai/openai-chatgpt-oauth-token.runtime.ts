@@ -36,6 +36,13 @@ const OAUTH_TOKEN_SSRF_POLICY = {
 // Arxi refreshes subscription logins only on the host, which keeps each
 // rotated token; the guest refreshes through the host facade named here.
 const REFRESH_URL_ENV = "ARXI_OPENAI_OAUTH_TOKEN_URL";
+// The host refreshes with its own login and saves it first, so an unusable answer costs the VM nothing.
+const HOST_REFRESH_RETRY_LATER: OAuthRefreshOutcome = {
+  version: 1,
+  phase: "token-response",
+  outcome: "unchanged",
+  recovery: { kind: "later", evidence: "documented-reusable-grant" },
+};
 const TOKEN_REQUEST_TIMEOUT_MS = 30_000;
 const OAUTH_TOKEN_RESPONSE_BODY_LIMIT_BYTES = 1 * 1024 * 1024;
 const OAUTH_TOKEN_ERROR_SUMMARY_MAX_CHARS = 500;
@@ -247,12 +254,16 @@ async function requestOpenAIToken(
     return result.type === "failed" && operation === "refresh"
       ? {
           ...result,
-          oauthRefreshOutcome: result.oauthRefreshOutcome ?? {
-            version: 1,
-            phase: "after-token-response",
-            outcome: "unknown",
-            status: tokenResponse.status,
-          },
+          oauthRefreshOutcome:
+            result.oauthRefreshOutcome ??
+            (hostFacade
+              ? HOST_REFRESH_RETRY_LATER
+              : {
+                  version: 1,
+                  phase: "after-token-response",
+                  outcome: "unknown",
+                  status: tokenResponse.status,
+                }),
         }
       : result;
   } catch (error) {
@@ -266,11 +277,13 @@ async function requestOpenAIToken(
             oauthRefreshOutcome:
               deferred && isRecoverableOAuthRefreshFailure(error)
                 ? deferred
-                : ({
-                    version: 1,
-                    phase: "token-response",
-                    outcome: "unknown",
-                  } as const),
+                : hostFacade
+                  ? HOST_REFRESH_RETRY_LATER
+                  : ({
+                      version: 1,
+                      phase: "token-response",
+                      outcome: "unknown",
+                    } as const),
           }
         : {}),
       ...(options.signal?.aborted ? { cancelled: true } : {}),

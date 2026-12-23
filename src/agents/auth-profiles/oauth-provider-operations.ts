@@ -6,6 +6,7 @@ import {
   resolveProviderOAuthCredentialWithPlugin,
   resolveProviderOAuthRefreshCapabilityWithPlugin,
 } from "../../plugins/provider-runtime.runtime.js";
+import { boundArxiHostRefresh } from "./arxi-host-refresh.js";
 import type { OAuthCredential } from "./types.js";
 
 const OAUTH_PROVIDER_IDS = new Set<string>(getOAuthProviders().map((provider) => provider.id));
@@ -13,6 +14,13 @@ const OAUTH_PROVIDER_IDS = new Set<string>(getOAuthProviders().map((provider) =>
 export async function refreshOAuthCredential(
   credential: OAuthCredential,
   context: { cfg?: OpenClawConfig } = {},
+): Promise<OAuthCredentials | null> {
+  return await boundArxiHostRefresh(credential, () => refreshAtProvider(credential, context));
+}
+
+async function refreshAtProvider(
+  credential: OAuthCredential,
+  context: { cfg?: OpenClawConfig },
 ): Promise<OAuthCredentials | null> {
   const pluginResult = await resolveProviderOAuthCredentialWithPlugin({
     provider: credential.provider,
