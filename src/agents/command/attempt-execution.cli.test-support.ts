@@ -377,7 +377,7 @@ export function createCliBindingSettlementCase(
       : {}),
   };
   const expectedBinding = sameNative
-    ? { ...previousBinding, transcriptCursor }
+    ? { ...previousBinding, transcriptCursor, resumeCheckpointId: binding.resumeCheckpointId }
     : suppression
       ? previousBinding
       : accepted

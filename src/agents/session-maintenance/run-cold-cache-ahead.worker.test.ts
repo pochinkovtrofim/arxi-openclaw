@@ -9,6 +9,12 @@ import { captureSessionTranscriptTargetBinding } from "../../config/sessions/tra
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -68,11 +74,11 @@ const largeSession = {
   totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
 };
 
-function pendingColdCacheAheadTimers(): number | undefined {
+function coldCacheAheadTimers(): Map<string, unknown> | undefined {
   const timers = (globalThis as Record<PropertyKey, unknown>)[
     Symbol.for("openclaw.coldCacheAheadMaintenance")
   ];
-  return timers instanceof Map ? timers.size : undefined;
+  return timers instanceof Map ? timers : undefined;
 }
 
 beforeEach(() => {
@@ -82,6 +88,8 @@ beforeEach(() => {
 
 afterEach(() => {
   resetPluginRuntimeStateForTest();
+  // A test may end with its early run still armed on the fake clock.
+  coldCacheAheadTimers()?.clear();
   vi.useRealTimers();
   memory.runMemoryFlushIfNeeded.mockClear();
   memory.runSessionCompactionIfNeeded.mockReset();
@@ -91,16 +99,19 @@ async function withIdleSession(
   run: (session: {
     sessionKey: string;
     arm: (afterTurn: Promise<boolean>, turnEntry?: Partial<SessionEntry>) => Promise<void>;
-    endTurn: (request: Partial<SessionMaintenanceRequest>) => Promise<void>;
+    endTurn: (
+      request: Partial<SessionMaintenanceRequest>,
+      personWaiting?: boolean,
+    ) => Promise<void>;
   }) => Promise<void>,
   storedEntry: Partial<SessionEntry> = {},
+  sessionKey = "agent:main:cold-cache-ahead",
 ) {
   await withOpenClawTestState({ label: "cold-cache-ahead" }, async (state) => {
     await state.writeConfig(cfg);
     // The Gateway publishes its runtime config before any turn; the timer reads it.
     await captureRuntimeConfigAsyncReader()();
     const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-    const sessionKey = "agent:main:cold-cache-ahead";
     const entry = {
       sessionId: "cold-cache-ahead",
       lifecycleRevision: "initial",
@@ -156,12 +167,12 @@ async function withIdleSession(
       inGateway(() =>
         scheduleColdCacheAheadMaintenance(request(), { ...entry, ...turnEntry }, afterTurn),
       );
-    const endTurn = (overrides: Partial<SessionMaintenanceRequest>) =>
+    const endTurn = (overrides: Partial<SessionMaintenanceRequest>, personWaiting = true) =>
       inGateway(() =>
         scheduleTurnEndMaintenance(
           { ...request(), ...overrides },
           { ...entry, ...storedEntry },
-          true,
+          personWaiting,
         ),
       );
     try {
@@ -243,7 +254,7 @@ it("stops following activity after three moves when nobody returns", async () =>
     }
     expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledTimes(4);
     // No early-run timer is left; the pooled SQLite readers keep their own idle timers.
-    expect(pendingColdCacheAheadTimers()).toBe(0);
+    expect(coldCacheAheadTimers()?.size).toBe(0);
     await vi.advanceTimersByTimeAsync(12 * 60 * MINUTE);
     await waitForSessionMaintenance(sessionKey);
     expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledTimes(4);
@@ -341,3 +352,52 @@ it("arms only the day compaction after a Claude Code turn, ahead of the next tur
     { totalTokens: 20_000, cliSessionBindings: { "claude-cli": { sessionId: "claude-code" } } },
   );
 });
+
+const nearBudgetSession = {
+  totalTokens: 250_000,
+  contextTokens: 300_000,
+  cliSessionBindings: { "claude-cli": { sessionId: "claude-code" } },
+};
+
+it("condenses near the budget outside the finished turn's trace", async () => {
+  const turn = createDiagnosticTraceContext();
+  let trace: DiagnosticTraceContext | undefined;
+  memory.runSessionCompactionIfNeeded.mockImplementationOnce(async () => {
+    trace = getActiveDiagnosticTraceContext();
+  });
+  await withIdleSession(async ({ sessionKey, endTurn }) => {
+    await runWithDiagnosticTraceContext(turn, () => endTurn({ cliDayMemory: true }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await waitForSessionMaintenance(sessionKey);
+    expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledOnce();
+    expect(trace?.traceId).not.toBe(turn.traceId);
+  }, nearBudgetSession);
+});
+
+it.each([
+  ["a person's turn", "agent:main:cold-cache-ahead", true, 1, 1],
+  ["a background turn in a person's chat", "agent:main:cold-cache-ahead", false, 1, 0],
+  ["a finished subagent", "agent:main:subagent:cold-cache-ahead", false, 0, 0],
+] as const)(
+  "condenses near the budget right after %s",
+  async (_case, chat, personWaiting, condensed, timers) => {
+    await withIdleSession(
+      async ({ sessionKey, endTurn }) => {
+        await endTurn({ cliDayMemory: true }, personWaiting);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await waitForSessionMaintenance(sessionKey);
+        expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledTimes(condensed);
+        if (condensed) {
+          expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledWith(
+            expect.objectContaining({ nearContextBudget: true }),
+          );
+        }
+        expect(memory.runMemoryFlushIfNeeded).not.toHaveBeenCalled();
+        // A person's next pause still condenses what this run could not.
+        expect(coldCacheAheadTimers()?.size ?? 0).toBe(timers);
+      },
+      nearBudgetSession,
+      chat,
+    );
+  },
+);

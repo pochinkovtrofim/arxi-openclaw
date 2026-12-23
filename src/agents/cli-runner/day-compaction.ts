@@ -1,6 +1,9 @@
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
-import type { SessionEntry as StoredSessionEntry } from "../../config/sessions/types.js";
+import {
+  resolveFreshSessionTotalTokens,
+  type SessionEntry as StoredSessionEntry,
+} from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -522,6 +525,24 @@ export const CLI_DAY_MEMORY_PROVIDER = "claude-cli";
 /** Day memory belongs to a conversation that runs through a resumable Claude Code session. */
 export function usesCliDayMemory(entry: StoredSessionEntry | undefined): boolean {
   return getCliSessionBinding(entry, CLI_DAY_MEMORY_PROVIDER) !== undefined;
+}
+
+// Claude Code compacts on its own, inside the request that crosses its budget less the
+// reply (20k) and its margin (13k); that request then waits 28 to 49 s (2026-12).
+const CLAUDE_NATIVE_COMPACTION_RESERVE_TOKENS = 33_000;
+// What a message adds before its first request, at the 95th percentile of 550 turns.
+const CLI_DAY_NEXT_MESSAGE_TOKENS = 20_000;
+
+/** The next message could make Claude Code compact before it answers. */
+export function isCliDayContextNearBudget(entry: StoredSessionEntry): boolean {
+  const tokens = resolveFreshSessionTotalTokens(entry);
+  return (
+    usesCliDayMemory(entry) &&
+    tokens !== undefined &&
+    entry.contextTokens !== undefined &&
+    tokens >=
+      entry.contextTokens - CLAUDE_NATIVE_COMPACTION_RESERVE_TOKENS - CLI_DAY_NEXT_MESSAGE_TOKENS
+  );
 }
 
 export function resolveCliDayMemoryTimeZone(cfg: OpenClawConfig): string {

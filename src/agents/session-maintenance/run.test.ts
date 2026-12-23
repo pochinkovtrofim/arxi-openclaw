@@ -21,7 +21,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { waitForSessionMaintenance } from "./coordinator.js";
+import { waitForSessionMaintenance, yieldSessionMaintenanceToMessage } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
 import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
 
@@ -101,6 +101,8 @@ it.each([false, true])(
         );
         expect(operation).not.toBe(scheduler);
         expect(events).toEqual(["read", "flush"]);
+        // Only a Claude Code summary stops for a message: this turn's upkeep still finishes.
+        yieldSessionMaintenanceToMessage(scope.sessionKey);
         flush.release();
         await drained;
         expect(events).toEqual(["read", "flush", "compaction", "drained"]);

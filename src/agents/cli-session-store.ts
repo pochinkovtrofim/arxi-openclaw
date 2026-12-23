@@ -128,9 +128,13 @@ async function patchCliSessionForkBinding(
   });
 }
 
-/** Arm a checkpointed fork before retrying a stalled resume. */
+/** Arm a checkpointed fork before retrying a stalled resume, or before upkeep a message may cut. */
 export async function armCliSessionForkInStore(
-  params: CliSessionForkStoreParams & Required<Pick<CliSessionStoreTarget, "sessionStore">>,
+  params: CliSessionForkStoreParams &
+    Required<Pick<CliSessionStoreTarget, "sessionStore">> & {
+      preserveActivity?: boolean;
+      skipMaintenance?: boolean;
+    },
 ): Promise<SessionEntry | undefined> {
   return await patchCliSessionForkBinding(params, (binding) =>
     binding.forkNextResume === true ? undefined : { ...binding, forkNextResume: true },
@@ -334,8 +338,13 @@ export async function persistCliSessionBindingResult(
         if (meta?.clearCliSessionBinding === true || !binding || !transcriptCursor) {
           return false;
         }
-        // Preserved completions acknowledge input only in the native session they resumed.
-        setCliSessionBinding(entry, params.provider, { ...binding, transcriptCursor });
+        // Preserved completions acknowledge input only in the native session they resumed. The
+        // checkpoint moves with the cursor, or a resume from it would drop the completion unseen.
+        setCliSessionBinding(entry, params.provider, {
+          ...binding,
+          transcriptCursor,
+          resumeCheckpointId: resultBinding?.resumeCheckpointId,
+        });
         return true;
       },
       assertCommitAllowed: composeSessionSourceAssertion(

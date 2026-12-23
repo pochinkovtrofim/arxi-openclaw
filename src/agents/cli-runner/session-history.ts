@@ -647,6 +647,14 @@ export async function loadCliSessionPromptContext(
     tools?: readonly { name: string }[];
   },
 ) {
+  const { cliSessionBinding } = params;
+  if (
+    cliSessionBinding?.forkNextResume &&
+    cliSessionBinding.transcriptCursor?.localSessionId === params.sessionId
+  ) {
+    // This session cuts its own tail: unlike a fork child, it has seen everything up to its cursor.
+    params = { ...params, cliSessionBinding: { ...cliSessionBinding, forkNextResume: undefined } };
+  }
   const assertActive =
     params.sessionTarget &&
     params.sessionId === params.sessionTarget.sessionId &&

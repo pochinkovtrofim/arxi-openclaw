@@ -1,9 +1,9 @@
 import crypto from "node:crypto";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { createMissingReplyNotice } from "../../agents/reply-completion.js";
+import { isPersonWaitingTurn } from "../../agents/session-maintenance/person-waiting.js";
 import {
   createSessionMaintenanceFollowup,
-  isPersonWaitingTurn,
   prepareSessionMaintenanceRequest,
   scheduleColdCacheAheadMaintenance,
   scheduleSessionMaintenance,

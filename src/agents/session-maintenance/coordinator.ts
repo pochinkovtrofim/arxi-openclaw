@@ -27,6 +27,7 @@ type MaintenanceOwner = {
   writesReleased: boolean;
   predecessors: readonly MaintenanceOwner[];
   preemptible: boolean;
+  yieldsToMessage: boolean;
   running: boolean;
   target?: SessionTarget;
 };
@@ -114,6 +115,8 @@ function waitsForCurrentTurn(owner: MaintenanceOwner): boolean {
 export function createSessionMaintenanceOwner(params: {
   sessionKey: string;
   preemptible?: boolean;
+  /** Stops as soon as a person's message is registered, not only once its turn begins. */
+  yieldsToMessage?: boolean;
   target?: SessionTarget;
   abortSignal?: AbortSignal;
 }) {
@@ -141,6 +144,7 @@ export function createSessionMaintenanceOwner(params: {
     writesReleased: false,
     predecessors: independentOwners(session, ancestors),
     preemptible: params.preemptible === true,
+    yieldsToMessage: params.yieldsToMessage === true,
     running: params.preemptible !== true,
     target: params.target,
   };
@@ -240,6 +244,19 @@ export async function beginForegroundSessionMaintenance(sessionKey?: string): Pr
   }
   await Promise.all(existing.map((owner) => owner.done));
   return release;
+}
+
+/**
+ * Upkeep holds the session like a turn does, so a message waits for all of it: 13 s of a day
+ * summary for one Owner (2026-12-22). Only upkeep whose work the reply never needs stops here;
+ * a message's turn would have to do the rest itself.
+ */
+export function yieldSessionMaintenanceToMessage(sessionKey: string): void {
+  for (const owner of state.sessions.get(sessionKey.trim())?.owners ?? []) {
+    if (owner.yieldsToMessage) {
+      owner.controller.abort(createAbortError("Session maintenance yielded to a message"));
+    }
+  }
 }
 
 /** Read checkpoint shared by foreground and nested maintenance inference. */

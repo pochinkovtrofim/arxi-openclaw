@@ -228,6 +228,21 @@ describe("runCliDayCompactionIfDue", () => {
     expect(mocks.runCliAgent).not.toHaveBeenCalled();
   });
 
+  it("condenses right after a turn near the budget, without waiting for a pause", async () => {
+    rememberTurn();
+    mocks.runCliAgent.mockResolvedValue({
+      meta: {
+        finalAssistantVisibleText:
+          '{"days":[{"date":"2026-11-17","summary":"Yesterday."}],"turns":[{"id":"t1","note":"none"}]}',
+      },
+    });
+    const notDue = vi.fn();
+    await run("2026-11-18T08:01:01Z", { nearContextBudget: true, onColdCacheNotDue: notDue });
+    expect(notDue).not.toHaveBeenCalled();
+    expect(mocks.runCliAgent).toHaveBeenCalledOnce();
+    expect(mocks.recordCliCompactionInStore).toHaveBeenCalledOnce();
+  });
+
   it("condenses what a missed pause left in the next pause, not sooner", async () => {
     rememberTurn();
     // Nothing condensed the pause from 08:01 to 11:00.

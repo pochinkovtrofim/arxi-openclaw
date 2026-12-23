@@ -141,9 +141,9 @@ export async function runSessionCompactionIfNeeded(
   const isCli = followupUsesCliRuntime(runtimeParams, runtimeId);
   const ownsNativeCompaction = followupOwnsNativeCompaction(runtimeParams, runtimeId);
   if (isCli && usesCliDayMemory(entry)) {
-    // A Claude Code conversation keeps today verbatim and earlier days as summaries. Only the
-    // background run in a pause condenses it, so a reply never waits for the summary.
-    if (!params.coldCacheAhead) {
+    // A Claude Code conversation keeps today verbatim and earlier days as summaries. Only
+    // background maintenance condenses it, so a reply never waits for the summary.
+    if (!params.coldCacheAhead && !params.nearContextBudget) {
       return entry;
     }
     return await runCliDayCompactionIfDue({
@@ -155,6 +155,7 @@ export async function runSessionCompactionIfNeeded(
       sessionStore: compactionStore,
       // Heartbeat turns are Automations now; their runs never reach this reply path.
       isHeartbeat: false,
+      nearContextBudget: params.nearContextBudget,
       onColdCacheNotDue: params.onColdCacheNotDue,
       abortSignal: params.abortSignal,
       assertActive,

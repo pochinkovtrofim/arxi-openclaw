@@ -41,10 +41,14 @@ import {
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { runWithSessionControllerCleanup } from "../../sessions/session-controller.owner-context.js";
-import { classifySessionStateActor } from "../../sessions/session-state-events.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { resolveCliDayMemoryAheadMs, usesCliDayMemory } from "../cli-runner/day-compaction.js";
+import {
+  isCliDayContextNearBudget,
+  resolveCliDayMemoryAheadMs,
+  usesCliDayMemory,
+} from "../cli-runner/day-compaction.js";
 import { createCommandBudget } from "../command/maintenance-budget.js";
 import {
   loadAgentRunnerMemoryRuntime,
@@ -75,7 +79,7 @@ export type SessionMaintenanceRequest = {
   oneShotCliRun?: boolean;
   agentHarnessId?: string;
   compactionRequestBudget?: CompactionRequestBudget;
-  /** A Claude Code conversation: no after-turn step, only the day compaction ahead. */
+  /** A Claude Code conversation: its only step is the day compaction, ahead or near the budget. */
   cliDayMemory?: boolean;
 };
 
@@ -238,22 +242,6 @@ type ColdCacheAheadMode = {
   notDue: (delayMs: number) => void;
 };
 
-/** A person waits on this turn: no heartbeat, cron, subagent, internal event or other session. */
-export function isPersonWaitingTurn(params: {
-  inputProvenance?: Parameters<typeof classifySessionStateActor>[0]["inputProvenance"];
-  internalEvents?: readonly unknown[];
-  sessionEffects?: "visible" | "internal";
-  isSubagentLane?: boolean;
-  bootstrapContextRunKind?: string;
-}): boolean {
-  return (
-    classifySessionStateActor(params).actorType === "human" &&
-    params.isSubagentLane !== true &&
-    params.bootstrapContextRunKind !== "heartbeat" &&
-    params.bootstrapContextRunKind !== "cron"
-  );
-}
-
 /** What decides the model and credential a session's next turn starts with. Content-free. */
 function captureModelSelectionInputs(
   cfg: OpenClawConfig,
@@ -279,6 +267,26 @@ function captureModelSelectionInputs(
     entry.modelSelectionLocked,
     entry.agentHarnessId,
   ]);
+}
+
+/**
+ * Maintenance that outlives the finished turn's request keeps only its live Gateway resolver,
+ * never the request's work scope, admission, trace or plugin registry.
+ */
+function captureDetachedMaintenanceStart() {
+  const resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+  return (...start: Parameters<typeof startSessionMaintenance>): void =>
+    runInDetachedAsyncContext(() => {
+      const pluginRegistry = getPluginRegistryForContext();
+      if (!pluginRegistry) {
+        log.info("Detached session maintenance skipped: no active plugin registry.");
+        return;
+      }
+      void withPluginRuntimeGatewayRequestScope(
+        { pluginRegistry, resolveGatewayContext, isWebchatConnect: () => false },
+        () => startSessionMaintenance(...start),
+      );
+    });
 }
 
 /**
@@ -315,9 +323,7 @@ export function scheduleColdCacheAheadMaintenance(
   if (!sessionKey || aheadMs === undefined) {
     return;
   }
-  // The timer outlives this turn's request: keep only the live Gateway resolver, never the
-  // request's work scope, admission, trace or plugin registry.
-  const resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+  const startDetached = captureDetachedMaintenanceStart();
   const modelInputs = captureModelSelectionInputs(
     getRuntimeConfig(),
     request.followupRun.run.agentId,
@@ -336,29 +342,20 @@ export function scheduleColdCacheAheadMaintenance(
           return;
         }
         coldCacheAheadTimers.delete(sessionKey);
-        const pluginRegistry = getPluginRegistryForContext();
-        if (!pluginRegistry) {
-          log.info("Cold-cache early compaction skipped: no active plugin registry.");
-          return;
-        }
-        void withPluginRuntimeGatewayRequestScope(
-          { pluginRegistry, resolveGatewayContext, isWebchatConnect: () => false },
-          () =>
-            startSessionMaintenance(
-              { ...delayed, startedAt: Date.now() },
-              {
-                kind: "cold_cache_ahead",
-                modelInputs,
-                notDue: (nextDelayMs) => {
-                  if (rearmsLeft === 0) {
-                    log.info("Cold-cache early compaction dropped: later activity kept moving it.");
-                    return;
-                  }
-                  log.info("Cold-cache early compaction moved after later activity.");
-                  arm(nextDelayMs, rearmsLeft - 1);
-                },
-              },
-            ),
+        startDetached(
+          { ...delayed, startedAt: Date.now() },
+          {
+            kind: "cold_cache_ahead",
+            modelInputs,
+            notDue: (nextDelayMs) => {
+              if (rearmsLeft === 0) {
+                log.info("Cold-cache early compaction dropped: later activity kept moving it.");
+                return;
+              }
+              log.info("Cold-cache early compaction moved after later activity.");
+              arm(nextDelayMs, rearmsLeft - 1);
+            },
+          },
         );
       }, delayMs),
     );
@@ -375,9 +372,13 @@ export function scheduleColdCacheAheadMaintenance(
   );
 }
 
+// Stopping the summary costs a message Claude Code's warm process. Of 803 messages that came
+// within 20 s of the last answer, 626 came within five (2026-12): those never meet the summary.
+const NEXT_MESSAGE_GRACE_MS = 5_000;
+
 function startSessionMaintenance(
   request: SessionMaintenanceRequest,
-  mode: { kind: "after_turn" } | ColdCacheAheadMode,
+  mode: { kind: "after_turn" } | { kind: "near_context_budget" } | ColdCacheAheadMode,
   afterOwnerSettles?: Promise<boolean>,
 ): Promise<void> {
   const { prepared, followupRun, sourceTarget, sourceIdentities } = request;
@@ -413,6 +414,8 @@ function startSessionMaintenance(
     sessionKey,
     target,
     preemptible: true,
+    // A reply never condenses a Claude Code conversation, so it loses nothing to a stopped summary.
+    yieldsToMessage: request.cliDayMemory === true,
     abortSignal: AbortSignal.any([interrupted.signal, budget.signal]),
   });
   const assertCurrent = () => {
@@ -423,11 +426,11 @@ function startSessionMaintenance(
     }
     readSource?.assertSourceCurrent();
   };
-  // A timer-started run must not keep the finished request's root or work scope.
+  // A detached run must not keep the finished request's root or work scope.
   const admitRoot =
-    mode.kind === "cold_cache_ahead"
-      ? runWithGatewayDetachedWorkAdmission
-      : runWithGatewayIndependentRootWorkAdmission;
+    mode.kind === "after_turn"
+      ? runWithGatewayIndependentRootWorkAdmission
+      : runWithGatewayDetachedWorkAdmission;
   // Maintenance leaves the completed turn's controller and plugin custody.
   // Its original Gateway selects the generation when this work becomes eligible.
   const run = runOutsidePreparedModelRuntimePluginGenerationScope(() =>
@@ -622,6 +625,18 @@ function startSessionMaintenance(
                                 });
                                 return;
                               }
+                              if (mode.kind === "near_context_budget") {
+                                await memory.runSessionCompactionIfNeeded({
+                                  ...maintenanceParams(entry),
+                                  nearContextBudget: true,
+                                  agentHarnessId: request.agentHarnessId,
+                                  authorize: () => {
+                                    assertTurnCurrent();
+                                    return true;
+                                  },
+                                });
+                                return;
+                              }
                               const flushed = await flushMemory(entry);
                               // Flush reports aborted attempts as failed outcomes; cancellation still forbids compaction.
                               assertTurnCurrent();
@@ -675,7 +690,8 @@ function startSessionMaintenance(
 
 /**
  * After-turn maintenance; a turn a person waited on also arms the cold-cache run ahead.
- * A Claude Code conversation's turn arms only its day compaction ahead.
+ * A Claude Code conversation only condenses by day: in its next pause, or right away when the
+ * turn left its context near the budget, where Claude Code would compact before the next answer.
  */
 export function scheduleTurnEndMaintenance(
   request: SessionMaintenanceRequest | undefined,
@@ -686,9 +702,26 @@ export function scheduleTurnEndMaintenance(
     return;
   }
   if (request.cliDayMemory) {
-    // Its day compaction runs only in a pause, never before a reply.
-    if (personWaiting && sessionEntry) {
+    if (!sessionEntry) {
+      return;
+    }
+    if (personWaiting) {
       scheduleColdCacheAheadMaintenance(request, sessionEntry, Promise.resolve(true));
+    }
+    // A finished subagent's context is never read again; a background turn in a person's
+    // conversation fills the same context their next message continues.
+    if (
+      isCliDayContextNearBudget(sessionEntry) &&
+      !isSubagentSessionKey(request.prepared.sessionKey)
+    ) {
+      const quiet = new Promise<boolean>((resolve) => {
+        setTimeout(() => resolve(true), NEXT_MESSAGE_GRACE_MS).unref?.();
+      });
+      captureDetachedMaintenanceStart()(
+        { ...request, startedAt: Date.now() },
+        { kind: "near_context_budget" },
+        quiet,
+      );
     }
     return;
   }

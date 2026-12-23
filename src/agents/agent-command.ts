@@ -69,8 +69,8 @@ import type {
 import { createInternalSessionEffectsCleanup } from "./internal-session-effects.js";
 import { withAgentPluginRegistry } from "./runtime-plugins.js";
 import { beginForegroundSessionMaintenance } from "./session-maintenance/coordinator.js";
+import { isPersonWaitingTurn } from "./session-maintenance/person-waiting.js";
 import {
-  isPersonWaitingTurn,
   scheduleTurnEndMaintenance,
   type SessionMaintenanceRequest,
 } from "./session-maintenance/run.js";

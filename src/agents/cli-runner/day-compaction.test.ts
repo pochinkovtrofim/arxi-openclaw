@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import {
   assembleCliDayCompaction,
   buildCliDaySummaryPrompt,
   CLI_DAY_COMPACTION_KIND,
+  isCliDayContextNearBudget,
   parseCliDaySummaryReply,
   planCliDayCompaction,
   resolveCliDayCompactionAheadMs,
@@ -79,6 +81,39 @@ describe("owner days", () => {
     // Pause starts 14:00 Madrid.
     expect(resolveCliDayCompactionAheadMs(Date.parse("2026-11-18T13:00:00Z"), ZONE)).toBe(
       57 * 60_000,
+    );
+  });
+});
+
+describe("isCliDayContextNearBudget", () => {
+  const entry = (totalTokens: number, contextTokens: number, extra?: Partial<SessionEntry>) => ({
+    sessionId: "s-1",
+    updatedAt: 0,
+    totalTokens,
+    totalTokensFresh: true,
+    totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    contextTokens,
+    cliSessionBindings: { "claude-cli": { sessionId: "claude-1" } },
+    ...extra,
+  });
+
+  it.each([200_000, 300_000, 400_000])(
+    "starts 53k below a budget of %i: Claude Code's reserve and one message",
+    (budget) => {
+      expect(isCliDayContextNearBudget(entry(budget - 53_000, budget))).toBe(true);
+      expect(isCliDayContextNearBudget(entry(budget - 53_001, budget))).toBe(false);
+    },
+  );
+
+  it("needs a counted context and a Claude Code conversation", () => {
+    expect(isCliDayContextNearBudget(entry(290_000, 300_000, { totalTokensFresh: false }))).toBe(
+      false,
+    );
+    expect(isCliDayContextNearBudget(entry(290_000, 300_000, { contextTokens: undefined }))).toBe(
+      false,
+    );
+    expect(isCliDayContextNearBudget(entry(290_000, 300_000, { cliSessionBindings: {} }))).toBe(
+      false,
     );
   });
 });

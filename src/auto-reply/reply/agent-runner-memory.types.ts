@@ -37,6 +37,11 @@ export type SessionCompactionRunParams = {
   coldCacheAhead?: boolean;
   /** With `coldCacheAhead`: the session had model activity since; due again after `delayMs`. */
   onColdCacheNotDue?: (delayMs: number) => void;
+  /**
+   * Background maintenance condenses a Claude Code conversation right after a turn that left
+   * its context near the budget, not in the next pause.
+   */
+  nearContextBudget?: boolean;
   onCompactionStart?: () => void;
   onCompactionCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
   onSessionIdChanged?: (sessionId: string) => void;

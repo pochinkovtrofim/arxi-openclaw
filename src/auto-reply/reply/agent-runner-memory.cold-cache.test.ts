@@ -61,6 +61,7 @@ async function runAfterIdle(params: {
   compaction?: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["compaction"];
   cacheRetention?: "short" | "long";
   coldCacheAhead?: boolean;
+  nearContextBudget?: boolean;
   claudeCode?: boolean;
 }) {
   const provider = params.provider ?? "anthropic";
@@ -106,6 +107,7 @@ async function runAfterIdle(params: {
     sessionKey: "main",
     storePath: path.join(followupRun.run.workspaceDir, "sessions.json"),
     coldCacheAhead: params.coldCacheAhead,
+    nearContextBudget: params.nearContextBudget,
     cfg: withTestModelContextTokens({
       cfg,
       followupRun,
@@ -185,12 +187,17 @@ it("background maintenance leaves the five-minute cache to the next turn", async
   expect(compact).not.toHaveBeenCalled();
 });
 
-it("a Claude Code reply never waits for the day summary; only a pause condenses it", async () => {
+it("a Claude Code reply never waits for the day summary; only background maintenance condenses it", async () => {
   condenseDays.mockImplementation(async ({ entry }) => entry);
   const entry = await runAfterIdle({ idleMs: 3 * 60 * MINUTE, claudeCode: true });
   expect(entry).toMatchObject({ sessionId: "session" });
   expect(condenseDays).not.toHaveBeenCalled();
   await runAfterIdle({ idleMs: 58 * MINUTE, claudeCode: true, coldCacheAhead: true });
   expect(condenseDays).toHaveBeenCalledOnce();
+  await runAfterIdle({ idleMs: 0, claudeCode: true, nearContextBudget: true });
+  expect(condenseDays).toHaveBeenCalledTimes(2);
+  expect(condenseDays).toHaveBeenLastCalledWith(
+    expect.objectContaining({ nearContextBudget: true }),
+  );
   expect(compact).not.toHaveBeenCalled();
 });

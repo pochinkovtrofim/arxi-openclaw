@@ -10,6 +10,7 @@ import {
   resolveCliDayMemoryTimeZone,
 } from "../../agents/cli-runner/day-compaction.js";
 import { readCliDaySummaryReplay } from "../../agents/cli-runner/day-summary-replay.js";
+import { armCliSessionForkInStore } from "../../agents/cli-session-store.js";
 import { recordCliCompactionInStore } from "../../agents/command/session-store.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
@@ -72,11 +73,13 @@ function cliDayWindowLostBoundary(
  * OpenClaw then writes the boundary from its own transcript and drops the native session,
  * and the next turn starts a fresh one seeded with the day memory.
  *
- * Runs only in the background, before the cache expires, never before a reply. When a pause
- * ended without it, the next turn reads the uncondensed conversation, which still fits its
- * window, and the next pause condenses it. That costs no more than condensing first: the
- * summary turn itself would have read the whole conversation past its expired cache. It is
- * not condensed sooner: a fresh native session no longer holds what the tools just returned.
+ * Runs only in the background, never before a reply: in a pause, before the cache expires,
+ * or right after a turn that left the context near its budget (`nearContextBudget`). When a
+ * pause ended without it, the next turn reads the uncondensed conversation, which still fits
+ * its window, and the next pause condenses it. That costs no more than condensing first: the
+ * summary turn itself would have read the whole conversation past its expired cache. Short of
+ * the budget it is not condensed sooner: a fresh native session no longer holds what the tools
+ * just returned. Near it Claude Code would drop that anyway, while the next message waits.
  * Returns the entry unchanged when nothing is due or the step fails.
  * Condensing is upkeep: whatever fails in it keeps the conversation, never the turn;
  * only a run that lost its authority (`assertActive`) still throws.
@@ -89,6 +92,7 @@ export async function runCliDayCompactionIfDue(params: {
   entry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   isHeartbeat: boolean;
+  nearContextBudget?: boolean;
   onColdCacheNotDue?: (delayMs: number) => void;
   abortSignal?: AbortSignal;
   assertActive: () => void;
@@ -146,16 +150,32 @@ async function condenseCliDaysIfDue(
   const lastActivityMs = plan.lastActivityMs ?? entry.updatedAt ?? nowMs;
   const idleMs = nowMs - lastActivityMs;
   const aheadMs = resolveCliDayCompactionAheadMs(lastActivityMs, timeZone);
-  if (idleMs < aheadMs) {
+  if (idleMs < aheadMs && !params.nearContextBudget) {
     // A guest clock stepped back can make the idle time negative; stay within one lead.
     params.onColdCacheNotDue?.(Math.min(aheadMs, Math.max(1, aheadMs - idleMs)));
     return entry;
   }
-  if (idleMs >= CLI_DAY_CACHE_TTL_MS) {
+  if (idleMs >= CLI_DAY_CACHE_TTL_MS && !params.nearContextBudget) {
     log.info(
       "cli day compaction left to the next pause: the background run woke after the cache expired",
     );
     return entry;
+  }
+  // The request goes into the Owner's own native conversation and stays there when it is cut,
+  // with the JSON written so far. Until the boundary below ends that conversation, the next turn
+  // resumes it from the last answer.
+  if (binding.resumeCheckpointId) {
+    await armCliSessionForkInStore({
+      agentId,
+      provider: CLI_DAY_MEMORY_PROVIDER,
+      expectedCliSessionId: binding.sessionId,
+      sessionKey,
+      sessionStore: params.sessionStore,
+      storePath,
+      assertCommitAllowed: params.assertActive,
+      preserveActivity: true,
+      skipMaintenance: true,
+    });
   }
   const startedAt = Date.now();
   const runId = `${entry.sessionId}:day-summary:${startedAt}`;
@@ -229,7 +249,8 @@ async function condenseCliDaysIfDue(
   log.info(
     `cli day compaction committed: days=${assembled.details.days.length} ` +
       `pastDays=${plan.pastDays.length} notes=${Object.keys(assembled.details.turnNotes).length} ` +
-      `todayTurns=${plan.todayTurns.length} idleMs=${idleMs} summaryMs=${Date.now() - startedAt}`,
+      `todayTurns=${plan.todayTurns.length} idleMs=${idleMs} summaryMs=${Date.now() - startedAt} ` +
+      `nearContextBudget=${params.nearContextBudget === true}`,
   );
   return recorded ?? entry;
 }

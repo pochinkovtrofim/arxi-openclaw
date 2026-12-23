@@ -1,4 +1,7 @@
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
+import { yieldSessionMaintenanceToMessage } from "../../agents/session-maintenance/coordinator.js";
+import { isPersonWaitingTurn } from "../../agents/session-maintenance/person-waiting.js";
 import { captureRequesterCronAuthorityAdmissionAssertion } from "../../agents/subagents/requester-cron-authority.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveAgentIdFromSessionKey } from "../../config/sessions.js";
@@ -222,7 +225,14 @@ export function registerAgentTurnRunAbort(
     sessionId?: string;
   },
 ) {
-  const { request, runId, suppressVisibleSessionEffects, inputProvenance } = source.preflight;
+  const {
+    request,
+    runId,
+    suppressVisibleSessionEffects,
+    inputProvenance,
+    sessionEffects,
+    bootstrapContextRunKind,
+  } = source.preflight;
   const sourceTarget = captureSessionTarget({
     storeScope: target.storeScope,
     physicalStorePath: target.physicalStorePath,
@@ -262,6 +272,16 @@ export function registerAgentTurnRunAbort(
   });
   source.onRegistered(registration);
   if (registration.entry) {
+    const personWaiting = isPersonWaitingTurn({
+      inputProvenance,
+      internalEvents: request.internalEvents,
+      sessionEffects,
+      bootstrapContextRunKind,
+      isSubagentLane: request.lane?.trim() === AGENT_LANE_SUBAGENT,
+    });
+    if (personWaiting) {
+      yieldSessionMaintenanceToMessage(target.sessionKey);
+    }
     source.io.emitStartOwner?.(runId, registration.entry);
   }
 }

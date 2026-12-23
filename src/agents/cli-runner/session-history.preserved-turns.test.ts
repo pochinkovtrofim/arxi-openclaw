@@ -137,6 +137,18 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).toContain("…[truncated]");
     expect(newest).not.toContain("x".repeat(2_000));
 
+    // A session that cuts its own tail still hears what it said since its last answer.
+    const ownBinding = {
+      sessionId: "native-session",
+      resumeCheckpointId: "run-4",
+      transcriptCursor: { localSessionId: target.sessionId, entryId: null, runId: "run-4" },
+    };
+    const own = await preserved({ cliSessionBinding: ownBinding });
+    expect(own).toContain('"content":"reply-13"');
+    expect(await preserved({ cliSessionBinding: { ...ownBinding, forkNextResume: true } })).toBe(
+      own,
+    );
+
     const requester = await append(31, {
       ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
       idempotencyKey: "channel-message-42",
