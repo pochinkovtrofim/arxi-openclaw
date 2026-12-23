@@ -44,7 +44,7 @@ import {
   persistAgentSessionPhase,
   type AgentSessionPersistResult,
 } from "./agent-session-persist.js";
-import { replaySteeredAgentTurn } from "./agent-steer.js";
+import { replayAnsweredSteer, replaySteeredAgentTurn } from "./agent-steer.js";
 import { finishAgentTurnPreparation } from "./agent-turn-admission-cleanup.js";
 import { createAgentTurnPreparationSource } from "./agent-turn-preparation-source.js";
 import {
@@ -422,6 +422,23 @@ export function createAgentTurnService(
           });
           if (sessionAuthorizationError) {
             io.emitAcceptance([false, undefined, sessionAuthorizationError]);
+            return;
+          }
+          if (
+            entry &&
+            (await replayAnsweredSteer({
+              idempotencyKey: request.idempotencyKey,
+              scope: {
+                agentId: sessionAgentId,
+                sessionKey: canonicalSessionKey,
+                sessionId: entry.sessionId,
+                storePath,
+              },
+              entry,
+              context,
+              io,
+            }))
+          ) {
             return;
           }
           effectiveBootstrapContextRunKind = preparedSession.effectiveBootstrapContextRunKind;

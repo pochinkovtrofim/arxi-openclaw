@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -12,20 +13,26 @@ import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../../config/sessions/paths.js";
+import { readSessionSubmittedInput } from "../../config/sessions/session-pending-input-source.js";
+import type { PendingInputScope } from "../../config/sessions/session-pending-input-store.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { replyMessageInjectionTargetOwner } from "../../sessions/session-controller.contracts.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import { steerSessionControllerOperation } from "../../sessions/session-controller.steer.js";
+import { isVisibleAssistantResultEventForRun } from "../../sessions/transcript-visible-record.js";
 import {
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
+import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { expirePluginApprovalsForOwnerInput } from "../server-methods/approval-run-cancellation.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
 import type { GatewayClient, GatewayRequestContext } from "../server-methods/shared-types.js";
+import { readSessionTranscriptBoundedMessageTailPageAsync } from "../session-transcript-readers.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import { formatForLog } from "../ws-log.js";
 import type { AgentTurnIo } from "./types.js";
@@ -70,6 +77,83 @@ export function replaySteeredAgentTurn(params: {
     },
   );
   return true;
+}
+
+type AnsweredSteer = {
+  idempotencyKey: string;
+  scope: PendingInputScope;
+  entry: InternalSessionEntry;
+  context: Pick<GatewayRequestContext, "dedupe" | "logGateway">;
+};
+
+/**
+ * A restart forgets the receipt above, but the transcript keeps the joined message
+ * and the reply. The reply is `settled`: this Gateway never ran that run, so nobody
+ * can wait for it. On any doubt the message runs, since a repeat beats a loss.
+ */
+export async function replayAnsweredSteer(
+  params: AnsweredSteer & { io: Pick<AgentTurnIo, "emitAcceptance"> },
+): Promise<boolean> {
+  const runId = await findAnsweringRun(params).catch((error: unknown) => {
+    params.context.logGateway.warn(
+      `agent.steer replay from the transcript failed: ${formatForLog(error)}`,
+    );
+    return undefined;
+  });
+  if (!runId) {
+    return false;
+  }
+  params.io.emitAcceptance(
+    [true, { runId, status: "ok", steered: true, settled: true }, undefined],
+    { cached: true, runId },
+  );
+  return true;
+}
+
+async function findAnsweringRun({
+  idempotencyKey,
+  scope,
+  entry,
+  context,
+}: AnsweredSteer): Promise<string | undefined> {
+  const joined = await readSessionSubmittedInput(
+    scope,
+    buildRunUserTurnIdempotencyKey(idempotencyKey),
+    { includeSource: true },
+  );
+  const joinedSeq = joined?.messageSeq;
+  const runId = normalizePersistedSteerTargetRunId(joined?.message["__openclaw"]?.steerTargetRunId);
+  if (!joined || joinedSeq === undefined || !runId) {
+    return undefined;
+  }
+  // A cut-short run starts again under the same id, and nothing proves that it read the message.
+  const ranAgain =
+    context.dedupe.has(`agent:${runId}`) ||
+    ((entry.lifecycleRunId ?? entry.lastRunId) === runId &&
+      entry.startedAt !== undefined &&
+      entry.startedAt > joined.message.timestamp);
+  const replyUnsent = entry.pendingFinalDelivery?.deliveries?.some(
+    ({ state }) => state === "prepared",
+  );
+  if (ranAgain || replyUnsent) {
+    return undefined;
+  }
+  const tail = await readSessionTranscriptBoundedMessageTailPageAsync(scope, {
+    offset: 0,
+    maxMessages: 64,
+    maxBytes: 256 * 1024,
+    readOnly: true,
+  });
+  const answered = tail.events.some(({ event, seq }) => {
+    const stopReason = asOptionalRecord(asOptionalRecord(event)?.message)?.stopReason;
+    return (
+      seq > joinedSeq &&
+      stopReason !== "error" &&
+      stopReason !== "aborted" &&
+      isVisibleAssistantResultEventForRun(event, runId)
+    );
+  });
+  return answered ? runId : undefined;
 }
 
 function notSteerable(reason: string, extra?: { activeRunId?: string }): AgentSteerResult {
