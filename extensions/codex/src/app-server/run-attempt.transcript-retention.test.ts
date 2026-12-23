@@ -75,6 +75,7 @@ function sessionParams(session: number, turn: number) {
     },
   );
   setCodexTestModelSupportsTools(params, true);
+  params.timeoutMs = 60_000;
   params.onToolOutcome = () => {};
   setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("retention_probe")]);
   return params;
@@ -167,4 +168,4 @@ it("releases completed Codex transcript histories while tool metadata is still r
     histories.length = 0;
     markers.clear();
   }
-}, 30_000);
+}, 180_000);

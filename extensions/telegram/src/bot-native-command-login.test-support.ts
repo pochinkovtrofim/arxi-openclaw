@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import {
   createEmptyPluginRegistry,
@@ -37,6 +38,37 @@ export function createLoginResult(
 
 export function createOwnerLoginConfig(): OpenClawConfig {
   return { commands: { native: true, ownerAllowFrom: ["200"] }, agents: { entries: { main: {} } } };
+}
+
+/** Offers a second provider with a browser sign-in; the bundled plugins declare only OpenAI's. */
+export function createOwnerConfigWithOpenRouterLogin(directory: string): OpenClawConfig {
+  const pluginFile = path.join(directory, "index.cjs");
+  fs.writeFileSync(pluginFile, "module.exports = { register() {} };\n");
+  fs.writeFileSync(
+    path.join(directory, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "openrouter",
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+      providers: ["openrouter"],
+      providerAuthChoices: [
+        {
+          provider: "openrouter",
+          method: "oauth",
+          choiceId: "openrouter-oauth",
+          choiceLabel: "OpenRouter OAuth",
+          groupId: "openrouter",
+          groupLabel: "OpenRouter",
+          appGuidedAuth: "oauth",
+          credentialOnly: true,
+          channelLogin: {},
+        },
+      ],
+    }),
+  );
+  return {
+    ...createOwnerLoginConfig(),
+    plugins: { load: { paths: [pluginFile] }, entries: { openrouter: { enabled: true } } },
+  };
 }
 
 export async function prepareTelegramLoginSessionStore(

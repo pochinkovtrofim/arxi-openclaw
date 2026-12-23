@@ -11,6 +11,7 @@ import {
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createLoginResult,
+  createOwnerConfigWithOpenRouterLogin,
   createOwnerLoginConfig,
   prepareTelegramLoginSessionStore,
   registerLoginCommand,
@@ -321,7 +322,9 @@ describe("registerTelegramNativeCommands /login", () => {
 
   it("names the active provider when another provider is requested in the same Telegram thread", async () => {
     const { finish, loginFlow } = pendingLogin("FIRST-CODE");
-    const { handler, sendMessage } = await registerOwnedLogin(loginFlow);
+    const { handler, sendMessage } = await registerOwnedLogin(loginFlow, {
+      cfg: createOwnerConfigWithOpenRouterLogin(sessionDirs.make()),
+    });
 
     await handler(ownerContext());
     await handler(ownerContext("openrouter/openrouter-oauth"));
@@ -356,6 +359,7 @@ describe("registerTelegramNativeCommands /login", () => {
       }
     });
     const { handler, sendMessage } = await registerOwnedLogin(loginFlow, {
+      cfg: createOwnerConfigWithOpenRouterLogin(sessionDirs.make()),
       allowFrom: ["200", "201"],
     });
     const command = (match: string, chatId = 100, userId = 200) =>

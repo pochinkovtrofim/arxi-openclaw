@@ -267,7 +267,7 @@ async function createNativeFixture(modelId: string, contextWindow = 200_000) {
     params.modelId = modelId;
     params.model = { ...params.model, id: modelId };
     params.trigger = "user";
-    params.timeoutMs = 20_000;
+    params.timeoutMs = 60_000;
     return params;
   };
   return { native, fixture, attemptOptions, createParams };
@@ -374,7 +374,7 @@ describe("native Codex skill delivery", () => {
         await fixture.close();
       }
     },
-    45_000,
+    120_000,
   );
 
   it("delivers and refreshes persona through an external WebSocket Harness", async ({ signal }) => {

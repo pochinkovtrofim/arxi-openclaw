@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -35,7 +36,28 @@ it.runIf(runsAsRoot)("fails closed as root instead of losing its task budget", a
   });
 });
 
-const describeNative = describe.skipIf(runsAsRoot);
+// A container may forbid the namespaces every conversion starts in. Ask the machine itself.
+const canSandbox =
+  !runsAsRoot &&
+  spawnSync("/usr/bin/unshare", [
+    "--user",
+    "--map-current-user",
+    "--keep-caps",
+    "--net",
+    "--",
+    "/usr/bin/true",
+  ]).status === 0;
+
+it.skipIf(runsAsRoot || canSandbox)(
+  "fails closed where the machine forbids the sandbox instead of converting without it",
+  async () => {
+    await expect(extractFixture("docx/text.docx", docxMime)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+  },
+);
+
+const describeNative = describe.skipIf(!canSandbox);
 
 describeNative("bounded local Office extraction through the bundled native binding", () => {
   it.each([
@@ -254,21 +276,6 @@ describeNative("bounded local Office extraction through the bundled native bindi
     expect(extractor.mimeTypes).not.toContain("text/csv");
   });
 
-  it("does not launch conversion after cancellation", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    await expect(
-      createOfficeDocumentExtractor().extract({
-        buffer: await readFile(new URL("docx/text.docx", fixtureRoot)),
-        mimeType: docxMime,
-        signal: controller.signal,
-        maxPages: 4,
-        maxPixels: 4_000_000,
-        minTextChars: 200,
-      }),
-    ).rejects.toMatchObject({ code: "canceled" });
-  });
-
   it("kills and reaps an active stopped child on cancellation, then accepts another document", async () => {
     const tasksPath = `/proc/${process.pid}/task`;
     const children = async () => {
@@ -342,6 +349,23 @@ describeNative("bounded local Office extraction through the bundled native bindi
     expect((await extractFixture("rtf/text.rtf", "application/rtf"))?.text).toContain(
       "Fixture Document",
     );
+  });
+});
+
+describe("Office extraction that never reaches the native binding", () => {
+  it("does not launch conversion after cancellation", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      createOfficeDocumentExtractor().extract({
+        buffer: await readFile(new URL("docx/text.docx", fixtureRoot)),
+        mimeType: docxMime,
+        signal: controller.signal,
+        maxPages: 4,
+        maxPixels: 4_000_000,
+        minTextChars: 200,
+      }),
+    ).rejects.toMatchObject({ code: "canceled" });
   });
 
   it("does not expose unsupported bytes or their filename in an error", async () => {

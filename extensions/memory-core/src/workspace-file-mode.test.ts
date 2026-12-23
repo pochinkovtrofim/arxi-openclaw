@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -148,9 +148,16 @@ it.skipIf(process.platform === "win32")(
 
 it.skipIf(process.platform !== "linux")(
   "retains inherited named ACL access in the file mask",
-  async () => {
+  async ({ skip }) => {
     const workspace = await createTempWorkspace("workspace-acl-");
-    execFileSync("setfacl", ["-m", "d:u:65534:rwX,d:m::rwx", workspace]);
+    const grant = spawnSync("setfacl", ["-m", "d:u:65534:rwX,d:m::rwx", workspace], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+    });
+    const missingTool = (grant.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+    skip(missingTool, "setfacl is not installed");
+    skip(grant.stderr.includes("Operation not supported"), "the filesystem has no ACLs");
+    expect(grant).toMatchObject({ status: 0, stderr: "" });
     vi.spyOn(process, "umask").mockReturnValue(0o007);
     for (const file of await publish(workspace, "0660")) {
       const acl = execFileSync("getfacl", ["-cpn", file], { encoding: "utf8" });
