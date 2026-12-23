@@ -42,7 +42,7 @@ overrides:
   "@aws-sdk/core": 3.979.1
   "@aws-sdk/credential-provider-node": 3.972.92
   "@aws-sdk/xml-builder": 3.972.42
-  "@hono/node-server": 2.1.5
+  "@hono/node-server": 2.1.6
   axios: 1.21.0
   fast-uri: 4.2.3
   follow-redirects: 1.16.2
