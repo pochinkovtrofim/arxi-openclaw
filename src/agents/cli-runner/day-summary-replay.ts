@@ -12,8 +12,6 @@ import type { RunCliAgentParams } from "./types.js";
 export type CliDaySummaryReplay = {
   params: Partial<RunCliAgentParams>;
   hookResult: ResolvedPromptBuildHookResult;
-  /** When that person turn was prepared: no later than the conversation's last activity. */
-  preparedAt: number;
 };
 
 // Per-turn or per-effect fields: the silent turn supplies its own, or must not borrow them.
@@ -138,7 +136,6 @@ export function rememberCliDaySummaryReplay(
       ...(hookResult?.toolsAllow !== undefined ? { toolsAllow: [...hookResult.toolsAllow] } : {}),
       hasPendingNonPromptBuildContext: false,
     },
-    preparedAt: Date.now(),
   });
   if (replays.size > MAX_REPLAYS) {
     const oldest = replays.keys().next().value;

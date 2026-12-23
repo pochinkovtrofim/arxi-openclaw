@@ -31,7 +31,8 @@ export type SessionCompactionRunParams = {
   coldCacheDue?: boolean;
   /**
    * Background maintenance runs only the cold-cache compaction, from the policy's ahead time
-   * until the prompt cache expires; after that the next turn compacts as before.
+   * until the prompt cache expires; after that the next turn compacts as before, except a
+   * Claude Code conversation, which only this run condenses.
    */
   coldCacheAhead?: boolean;
   /** With `coldCacheAhead`: the session had model activity since; due again after `delayMs`. */

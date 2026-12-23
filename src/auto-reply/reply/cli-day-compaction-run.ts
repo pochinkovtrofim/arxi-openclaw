@@ -72,9 +72,12 @@ function cliDayWindowLostBoundary(
  * OpenClaw then writes the boundary from its own transcript and drops the native session,
  * and the next turn starts a fresh one seeded with the day memory.
  *
- * Runs in the background before the cache expires (`coldCacheAhead`), or before the first
- * turn after a pause the background run missed. Returns the entry unchanged when nothing
- * is due or the step fails; the uncondensed conversation still fits its window.
+ * Runs only in the background, before the cache expires, never before a reply. When a pause
+ * ended without it, the next turn reads the uncondensed conversation, which still fits its
+ * window, and the next pause condenses it. That costs no more than condensing first: the
+ * summary turn itself would have read the whole conversation past its expired cache. It is
+ * not condensed sooner: a fresh native session no longer holds what the tools just returned.
+ * Returns the entry unchanged when nothing is due or the step fails.
  * Condensing is upkeep: whatever fails in it keeps the conversation, never the turn;
  * only a run that lost its authority (`assertActive`) still throws.
  */
@@ -86,12 +89,9 @@ export async function runCliDayCompactionIfDue(params: {
   entry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   isHeartbeat: boolean;
-  coldCacheAhead?: boolean;
   onColdCacheNotDue?: (delayMs: number) => void;
-  pendingUserEntryId?: string;
   abortSignal?: AbortSignal;
   assertActive: () => void;
-  onCompactionStart?: () => void;
   nowMs?: number;
 }): Promise<SessionEntry> {
   try {
@@ -116,73 +116,47 @@ async function condenseCliDaysIfDue(
   const replay = readCliDaySummaryReplay({ sessionKey });
   const workspaceDir = replay?.params.workspaceDir;
   if (!replay || !workspaceDir) {
-    if (params.coldCacheAhead) {
-      log.info("cli day compaction skipped: no person turn in this process to continue");
-    }
-    return entry;
-  }
-  // Before a turn, a conversation whose last person turn began within the cache lifetime
-  // is never condensed; the transcript read below costs a long chat's every reply time.
-  if (!params.coldCacheAhead && nowMs - replay.preparedAt < CLI_DAY_CACHE_TTL_MS) {
+    log.info("cli day compaction skipped: no person turn in this process to continue");
     return entry;
   }
   const timeZone = resolveCliDayMemoryTimeZone(cfg);
   const target = { agentId, sessionId: entry.sessionId, sessionKey, storePath };
   // The plan keeps only what it needs; the session actor may cache one copy of the
   // bounded read, so a peak holds about two bounded windows, never the whole history.
-  const window = await (async () => {
+  const plan = await (async () => {
     const { manager, truncated } = await openCliDayWindow(target, params.abortSignal);
     const branch = manager.getBranch();
     params.assertActive();
     if (truncated && cliDayWindowLostBoundary(manager, branch)) {
       return undefined;
     }
-    return {
-      plannedTipId: branch.at(-1)?.id,
-      plan: planCliDayCompaction({
-        entries: branch,
-        nowMs,
-        timeZone,
-        ...(params.pendingUserEntryId
-          ? { excludeEntryIds: new Set([params.pendingUserEntryId]) }
-          : {}),
-      }),
-    };
+    return planCliDayCompaction({ entries: branch, nowMs, timeZone });
   })();
-  if (!window) {
+  if (!plan) {
     log.warn("cli day compaction kept the conversation: its window lost the latest boundary");
     return entry;
   }
-  const { plan, plannedTipId } = window;
-  if (!plan.due) {
-    return entry;
-  }
-  // The boundary keeps today from its first turn on. Before today's first turn, with no
-  // message being answered, it has nothing to keep (and the transcript refuses an empty
-  // anchor): the conversation is condensed after that turn instead.
-  if (!plan.firstTodayEntryId && !params.pendingUserEntryId) {
+  // The boundary keeps today from its first turn on. Before today's first turn it has
+  // nothing to keep (and the transcript refuses an empty anchor): the conversation is
+  // condensed after that turn instead.
+  const firstKeptEntryId = plan.firstTodayEntryId;
+  if (!plan.due || !firstKeptEntryId) {
     return entry;
   }
   const lastActivityMs = plan.lastActivityMs ?? entry.updatedAt ?? nowMs;
   const idleMs = nowMs - lastActivityMs;
-  if (params.coldCacheAhead) {
-    const aheadMs = resolveCliDayCompactionAheadMs(lastActivityMs, timeZone);
-    if (idleMs < aheadMs) {
-      // A guest clock stepped back can make the idle time negative; stay within one lead.
-      params.onColdCacheNotDue?.(Math.min(aheadMs, Math.max(1, aheadMs - idleMs)));
-      return entry;
-    }
-    if (idleMs >= CLI_DAY_CACHE_TTL_MS) {
-      log.info(
-        "cli day compaction left to the next turn: the background run woke after the cache expired",
-      );
-      return entry;
-    }
-  } else if (idleMs < CLI_DAY_CACHE_TTL_MS) {
-    // A warm cache makes the next turn cheap as it is; the background run condenses it.
+  const aheadMs = resolveCliDayCompactionAheadMs(lastActivityMs, timeZone);
+  if (idleMs < aheadMs) {
+    // A guest clock stepped back can make the idle time negative; stay within one lead.
+    params.onColdCacheNotDue?.(Math.min(aheadMs, Math.max(1, aheadMs - idleMs)));
     return entry;
   }
-  params.onCompactionStart?.();
+  if (idleMs >= CLI_DAY_CACHE_TTL_MS) {
+    log.info(
+      "cli day compaction left to the next pause: the background run woke after the cache expired",
+    );
+    return entry;
+  }
   const startedAt = Date.now();
   const runId = `${entry.sessionId}:day-summary:${startedAt}`;
   const admission = prepareSystemAgentRunAdmission(cfg, runId, agentId, "agents.day-summary");
@@ -231,18 +205,6 @@ async function condenseCliDaysIfDue(
 
   // The boundary first: should clearing the binding fail, the next condensing redoes it.
   const { manager: writer } = await openCliDayWindow(target, params.abortSignal);
-  const writerBranch = writer.getBranch();
-  const plannedTipIndex = writerBranch.findIndex((candidate) => candidate.id === plannedTipId);
-  const arrivedSinceId = plannedTipIndex >= 0 ? writerBranch[plannedTipIndex + 1]?.id : undefined;
-  const pendingKeptId = writerBranch.some((candidate) => candidate.id === params.pendingUserEntryId)
-    ? params.pendingUserEntryId
-    : undefined;
-  // The message being answered now stays too: it may be today's first.
-  const firstKeptEntryId = plan.firstTodayEntryId ?? pendingKeptId ?? arrivedSinceId;
-  if (!firstKeptEntryId) {
-    log.warn("cli day compaction kept the conversation: nothing of today to keep yet");
-    return entry;
-  }
   const append = () =>
     writer.appendCompactionAsync(
       assembled.summary,
@@ -267,8 +229,7 @@ async function condenseCliDaysIfDue(
   log.info(
     `cli day compaction committed: days=${assembled.details.days.length} ` +
       `pastDays=${plan.pastDays.length} notes=${Object.keys(assembled.details.turnNotes).length} ` +
-      `todayTurns=${plan.todayTurns.length} idleMs=${idleMs} summaryMs=${Date.now() - startedAt} ` +
-      `background=${params.coldCacheAhead === true}`,
+      `todayTurns=${plan.todayTurns.length} idleMs=${idleMs} summaryMs=${Date.now() - startedAt}`,
   );
   return recorded ?? entry;
 }

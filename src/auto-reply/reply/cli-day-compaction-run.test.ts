@@ -124,7 +124,7 @@ describe("runCliDayCompactionIfDue", () => {
           '```json\n{"days":[{"date":"2026-11-17","summary":"Yesterday."}],"turns":[{"id":"t1","note":"none"}]}\n```',
       },
     });
-    await run("2026-11-18T08:59:00Z", { coldCacheAhead: true });
+    await run("2026-11-18T08:59:00Z");
     expect(mocks.runCliAgent).toHaveBeenCalledOnce();
     const opens = vi.mocked(SessionManager.openBoundedAsync).mock.calls;
     // The plan's read and the writer's read.
@@ -165,7 +165,7 @@ describe("runCliDayCompactionIfDue", () => {
           '```json\n{"days":[{"date":"2026-11-17","summary":"Yesterday."}],"turns":[{"id":"t1","note":"none"}]}\n```',
       },
     });
-    await run("2026-11-18T08:59:00Z", { coldCacheAhead: true });
+    await run("2026-11-18T08:59:00Z");
     expect(mocks.runCliAgent).toHaveBeenCalledOnce();
   });
 
@@ -177,7 +177,7 @@ describe("runCliDayCompactionIfDue", () => {
       return manager;
     });
     vi.spyOn(manager, "getBoundaryCount").mockReturnValue(1);
-    await run("2026-11-18T08:59:00Z", { coldCacheAhead: true });
+    await run("2026-11-18T08:59:00Z");
     expect(mocks.runCliAgent).not.toHaveBeenCalled();
     expect(mocks.recordCliCompactionInStore).not.toHaveBeenCalled();
   });
@@ -192,14 +192,8 @@ describe("runCliDayCompactionIfDue", () => {
       },
     });
     const notDue = vi.fn();
-    const onStart = vi.fn();
-    await run("2026-11-18T08:59:00Z", {
-      coldCacheAhead: true,
-      onColdCacheNotDue: notDue,
-      onCompactionStart: onStart,
-    });
+    await run("2026-11-18T08:59:00Z", { onColdCacheNotDue: notDue });
     expect(notDue).not.toHaveBeenCalled();
-    expect(onStart).toHaveBeenCalledOnce();
     const call = mocks.runCliAgent.mock.calls[0]?.[0] as RunCliAgentParams;
     expect(call).toMatchObject({
       controlOperation: "day-summary",
@@ -223,75 +217,60 @@ describe("runCliDayCompactionIfDue", () => {
     );
   });
 
-  it("rearms the background run before its time and leaves a warm cache to the next turn", async () => {
+  it("rearms before its time and leaves an expired cache to the next pause", async () => {
     rememberTurn();
     const notDue = vi.fn();
-    await run("2026-11-18T08:31:00Z", { coldCacheAhead: true, onColdCacheNotDue: notDue });
+    await run("2026-11-18T08:31:00Z", { onColdCacheNotDue: notDue });
     expect(notDue).toHaveBeenCalledWith(27 * 60_000);
-    await run("2026-11-18T08:40:00Z");
+    notDue.mockClear();
+    await run("2026-11-18T09:01:00Z", { onColdCacheNotDue: notDue });
+    expect(notDue).not.toHaveBeenCalled();
     expect(mocks.runCliAgent).not.toHaveBeenCalled();
+  });
+
+  it("condenses what a missed pause left in the next pause, not sooner", async () => {
+    rememberTurn();
+    // Nothing condensed the pause from 08:01 to 11:00.
+    say(mocks.manager!, "2026-11-18T11:00:00Z", "user", "back");
+    say(mocks.manager!, "2026-11-18T11:01:00Z", "assistant", "hi");
+    mocks.runCliAgent.mockResolvedValue({
+      meta: {
+        finalAssistantVisibleText:
+          '{"days":[{"date":"2026-11-17","summary":"Yesterday."}],"turns":[{"id":"t1","note":"none"},{"id":"t2","note":"none"}]}',
+      },
+    });
+    const notDue = vi.fn();
+    await run("2026-11-18T11:06:00Z", { onColdCacheNotDue: notDue });
+    expect(notDue).toHaveBeenCalledWith(52 * 60_000);
+    expect(mocks.runCliAgent).not.toHaveBeenCalled();
+    await run("2026-11-18T11:58:00Z", { onColdCacheNotDue: notDue });
+    expect(mocks.runCliAgent).toHaveBeenCalledOnce();
+    expect(mocks.recordCliCompactionInStore).toHaveBeenCalledOnce();
   });
 
   it("keeps the conversation when the summary misses a day", async () => {
     rememberTurn();
     mocks.runCliAgent.mockResolvedValue({ meta: { finalAssistantVisibleText: '{"days":[]}' } });
     const before = mocks.manager!.getBranch().length;
-    await run("2026-11-18T10:00:00Z");
+    await run("2026-11-18T08:59:00Z");
     expect(mocks.runCliAgent).toHaveBeenCalledOnce();
     expect(mocks.manager!.getBranch()).toHaveLength(before);
     expect(mocks.recordCliCompactionInStore).not.toHaveBeenCalled();
   });
 
-  it("keeps the message being answered when the first turn of a new day condenses", async () => {
+  it("waits for today's first turn when the day has none yet", async () => {
     rememberTurn();
-    mocks.runCliAgent.mockResolvedValue({
-      meta: {
-        finalAssistantVisibleText:
-          '{"days":[{"date":"2026-11-17","summary":"Yesterday."},{"date":"2026-11-18","summary":"Morning."}]}',
-      },
-    });
-    const pending = say(mocks.manager!, "2026-11-19T09:00:00Z", "user", "new day");
-    const current = { ...entry(), updatedAt: Date.parse("2026-11-19T09:00:00Z") };
-    await runCliDayCompactionIfDue({
-      cfg,
-      agentId: "main",
-      sessionKey,
-      storePath: "/tmp/store",
-      entry: current,
-      sessionStore: { [sessionKey]: current },
-      isHeartbeat: false,
-      assertActive: () => {},
-      pendingUserEntryId: pending,
-      nowMs: Date.parse("2026-11-19T09:00:01Z"),
-    });
-    expect(mocks.runCliAgent).toHaveBeenCalledOnce();
-    expect(mocks.manager!.getBranch().at(-1)).toMatchObject({
-      type: "compaction",
-      firstKeptEntryId: pending,
-    });
-  });
-
-  it("waits for today's first turn when the day has none yet and no message is pending", async () => {
-    rememberTurn();
-    const current = { ...entry(), updatedAt: Date.parse("2026-11-19T09:00:00Z") };
-    const result = await runCliDayCompactionIfDue({
-      cfg,
-      agentId: "main",
-      sessionKey,
-      storePath: "/tmp/store",
-      entry: current,
-      sessionStore: { [sessionKey]: current },
-      isHeartbeat: false,
-      assertActive: () => {},
-      nowMs: Date.parse("2026-11-19T09:00:01Z"),
-    });
-    // An empty anchor is refused by the transcript and failed the Owner's turn (2026-11-20).
-    expect(result).toBe(current);
+    // The Owner's day starts at 04:00 in Madrid; the pause crosses it.
+    say(mocks.manager!, "2026-11-19T02:40:00Z", "user", "late");
+    say(mocks.manager!, "2026-11-19T02:41:00Z", "assistant", "night");
+    const result = await run("2026-11-19T03:10:00Z");
+    // An empty anchor is refused by the transcript (2026-11-20).
+    expect(result).toMatchObject({ sessionId: "s-1" });
     expect(mocks.runCliAgent).not.toHaveBeenCalled();
     expect(mocks.manager!.getBranch().some((row) => row.type === "compaction")).toBe(false);
   });
 
-  it("keeps the turn going when the boundary cannot be written", async () => {
+  it("keeps the conversation when the boundary cannot be written", async () => {
     rememberTurn();
     mocks.runCliAgent.mockResolvedValue({
       meta: {
@@ -303,16 +282,16 @@ describe("runCliDayCompactionIfDue", () => {
       new Error("Invalid session transcript entry: compaction"),
     );
     const current = entry();
-    const result = await run("2026-11-18T08:59:00Z", { coldCacheAhead: true });
+    const result = await run("2026-11-18T08:59:00Z");
     expect(mocks.runCliAgent).toHaveBeenCalledOnce();
     expect(result).toMatchObject({ sessionId: current.sessionId });
     expect(mocks.recordCliCompactionInStore).not.toHaveBeenCalled();
   });
 
-  it("keeps the turn going when the transcript cannot be read", async () => {
+  it("keeps the conversation when the transcript cannot be read", async () => {
     rememberTurn();
     vi.mocked(SessionManager.openBoundedAsync).mockRejectedValue(new Error("database busy"));
-    const result = await run("2026-11-18T08:59:00Z", { coldCacheAhead: true });
+    const result = await run("2026-11-18T08:59:00Z");
     expect(result).toMatchObject({ sessionId: "s-1" });
     expect(mocks.runCliAgent).not.toHaveBeenCalled();
   });
@@ -323,7 +302,6 @@ describe("runCliDayCompactionIfDue", () => {
     const stopped = new Error("run no longer active");
     await expect(
       run("2026-11-18T08:59:00Z", {
-        coldCacheAhead: true,
         assertActive: () => {
           throw stopped;
         },
@@ -332,7 +310,7 @@ describe("runCliDayCompactionIfDue", () => {
   });
 
   it("does nothing without a person turn to continue", async () => {
-    await run("2026-11-18T10:00:00Z");
+    await run("2026-11-18T08:59:00Z");
     expect(mocks.runCliAgent).not.toHaveBeenCalled();
   });
 });

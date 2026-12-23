@@ -322,7 +322,7 @@ it("arms only the day compaction after a Claude Code turn, ahead of the next tur
     async ({ sessionKey, endTurn }) => {
       await endTurn({ cliDayMemory: true });
       await waitForSessionMaintenance(sessionKey);
-      // Its turn already ran the due compaction before the model: no after-turn run.
+      // Its day compaction is the only step, and it waits for a pause: no after-turn run.
       expect(memory.runSessionCompactionIfNeeded).not.toHaveBeenCalled();
       expect(memory.runMemoryFlushIfNeeded).not.toHaveBeenCalled();
       // Five minutes before the Owner's night sleep, otherwise three before the cache expires.

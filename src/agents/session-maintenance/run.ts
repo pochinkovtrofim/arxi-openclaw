@@ -287,7 +287,8 @@ function captureModelSelectionInputs(
  * its after-turn maintenance have settled. One timer per session: a later person's turn
  * replaces it. Its maintenance owner is preemptible, so a turn arriving meanwhile cancels it
  * and runs on the still-warm cache. Paused VMs, restarts, a changed model selection and
- * failures leave the next turn's own check in place.
+ * failures leave the next turn's own check in place; a Claude Code conversation has none and
+ * waits for its next pause.
  */
 export function scheduleColdCacheAheadMaintenance(
   request: SessionMaintenanceRequest,
@@ -685,7 +686,7 @@ export function scheduleTurnEndMaintenance(
     return;
   }
   if (request.cliDayMemory) {
-    // Its turn already ran the due compaction before the model; the next one waits for a pause.
+    // Its day compaction runs only in a pause, never before a reply.
     if (personWaiting && sessionEntry) {
       scheduleColdCacheAheadMaintenance(request, sessionEntry, Promise.resolve(true));
     }

@@ -10,9 +10,10 @@ import {
 import { runSessionCompactionIfNeeded } from "./agent-runner-memory.js";
 import { createTestFollowupRun, withTestModelContextTokens } from "./agent-runner.test-fixtures.js";
 
-const { accounting, compact, increment } = vi.hoisted(() => ({
+const { accounting, compact, condenseDays, increment } = vi.hoisted(() => ({
   accounting: vi.fn<() => Promise<SessionTranscriptAccountingSnapshot>>(),
   compact: vi.fn(),
+  condenseDays: vi.fn(),
   increment: vi.fn(),
 }));
 vi.mock("../../gateway/session-transcript-readers.js", async (importOriginal) => ({
@@ -27,6 +28,7 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/embedded-agent.js")>()),
   compactEmbeddedAgentSession: compact,
 }));
+vi.mock("./cli-day-compaction-run.js", () => ({ runCliDayCompactionIfDue: condenseDays }));
 vi.mock("./session-updates.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-updates.js")>()),
   incrementCompactionCount: increment,
@@ -59,6 +61,7 @@ async function runAfterIdle(params: {
   compaction?: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["compaction"];
   cacheRetention?: "short" | "long";
   coldCacheAhead?: boolean;
+  claudeCode?: boolean;
 }) {
   const provider = params.provider ?? "anthropic";
   const model = params.model ?? "claude-opus-5-5";
@@ -81,6 +84,7 @@ async function runAfterIdle(params: {
         models: {
           [`${provider}/${model}`]: {
             params: { cacheRetention: params.cacheRetention ?? "long" },
+            ...(params.claudeCode ? { agentRuntime: { id: "claude-cli" } } : {}),
           },
         },
       },
@@ -95,6 +99,9 @@ async function runAfterIdle(params: {
       totalTokens: promptTokens,
       totalTokensFresh: true,
       totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      ...(params.claudeCode
+        ? { cliSessionBindings: { "claude-cli": { sessionId: "claude-1" } } }
+        : {}),
     },
     sessionKey: "main",
     storePath: path.join(followupRun.run.workspaceDir, "sessions.json"),
@@ -175,5 +182,15 @@ it("background maintenance leaves a session below the cold-cache threshold", asy
 
 it("background maintenance leaves the five-minute cache to the next turn", async () => {
   await runAfterIdle({ idleMs: 4.5 * MINUTE, cacheRetention: "short", coldCacheAhead: true });
+  expect(compact).not.toHaveBeenCalled();
+});
+
+it("a Claude Code reply never waits for the day summary; only a pause condenses it", async () => {
+  condenseDays.mockImplementation(async ({ entry }) => entry);
+  const entry = await runAfterIdle({ idleMs: 3 * 60 * MINUTE, claudeCode: true });
+  expect(entry).toMatchObject({ sessionId: "session" });
+  expect(condenseDays).not.toHaveBeenCalled();
+  await runAfterIdle({ idleMs: 58 * MINUTE, claudeCode: true, coldCacheAhead: true });
+  expect(condenseDays).toHaveBeenCalledOnce();
   expect(compact).not.toHaveBeenCalled();
 });
