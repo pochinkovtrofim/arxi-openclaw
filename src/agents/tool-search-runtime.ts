@@ -35,6 +35,7 @@ import {
   selectToolOutputSchema,
 } from "./schema/tool-output-schema.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
+import { markToolCatalogRefusal } from "./tool-catalog-refusal.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import {
@@ -103,16 +104,22 @@ function findEntry(
   const namedEntries =
     match === "exact-id" ? [] : entries.filter((candidate) => candidate.name === needle);
   if (namedEntries.length > 1 || namedEntries[0]?.requiresExactId) {
-    throw new ToolInputError(`Ambiguous tool name: ${needle}; use an exact tool id.`);
+    throw markToolCatalogRefusal(
+      new ToolInputError(`Ambiguous tool name: ${needle}; use an exact tool id.`),
+      { reason: "ambiguous_tool", tool: namedEntries[0]?.name },
+    );
   }
   const namedEntry = namedEntries[0];
   if (!namedEntry) {
-    throw new ToolInputError(
-      formatUnknownToolIdError(
-        needle,
-        entries,
-        match === "exact-id" ? { ...options, exactIdOnly: true } : options,
+    throw markToolCatalogRefusal(
+      new ToolInputError(
+        formatUnknownToolIdError(
+          needle,
+          entries,
+          match === "exact-id" ? { ...options, exactIdOnly: true } : options,
+        ),
       ),
+      { reason: "unknown_tool" },
     );
   }
   return namedEntry;
@@ -176,9 +183,14 @@ async function assertCatalogInputMatchesSchema(
 ): Promise<void> {
   const validation = await validateCatalogSchemaValue(entry, "inputSchema", value);
   if (validation && !validation.ok) {
-    throw markToolContractFailure(
-      new ToolInputError(formatCatalogInputError(entry, validation.errors, value, recoverySurface)),
-      "input_contract",
+    throw markToolCatalogRefusal(
+      markToolContractFailure(
+        new ToolInputError(
+          formatCatalogInputError(entry, validation.errors, value, recoverySurface),
+        ),
+        "input_contract",
+      ),
+      { reason: "input_contract", tool: entry.name },
     );
   }
 }
@@ -402,10 +414,13 @@ export class ToolSearchRuntime {
     if (entry.onDemand) {
       const loader = this.ctx.catalogRef?.loadOnDemandTool;
       loader?.(entry.name);
-      throw new ToolInputError(
-        loader
-          ? `${entry.name} is now loaded as a top-level tool for this session. Call ${entry.name} directly by name with its parameters, not through dispatch_action or exec.`
-          : `${entry.name} runs only as its own top-level tool call. Call ${entry.name} directly by name with its parameters, not through dispatch_action or exec.`,
+      throw markToolCatalogRefusal(
+        new ToolInputError(
+          loader
+            ? `${entry.name} is now loaded as a top-level tool for this session. Call ${entry.name} directly by name with its parameters, not through dispatch_action or exec.`
+            : `${entry.name} runs only as its own top-level tool call. Call ${entry.name} directly by name with its parameters, not through dispatch_action or exec.`,
+        ),
+        { reason: "direct_call_only", tool: entry.name },
       );
     }
     return runScheduledToolSearchCall({

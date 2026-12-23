@@ -1,5 +1,6 @@
 // On-demand tools stay out of the provider tool list until the model looks them up or calls them.
 import { afterEach, expect, it } from "vitest";
+import { resolveToolErrorDiagnostic } from "./agent-tools.before-tool-call.diagnostics.js";
 import { applyCodeModeCatalog, buildCodeModeCatalogPrompt } from "./code-mode.js";
 import { createCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
 import { createReadTool } from "./sessions/tools/read.js";
@@ -109,4 +110,33 @@ it("loads it when looked up or refused, and refuses dispatch_action and Code Mod
   expect(buildCodeModeCatalogPrompt({ catalogRef }, catalogRef.current!.entries)).toMatch(
     /- computer .*\[top-level call only; not from exec\]/,
   );
+});
+
+it("names the refused tool and the reason in diagnostics, never what the model wrote", async () => {
+  const dispatch = surface("tools").tools.find((tool) => tool.name === "dispatch_action")!;
+  const refused = async (id: string, args: Record<string, unknown>) => {
+    const error = await dispatch.execute("call", { id, args }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(error).toBeInstanceOf(Error);
+    return resolveToolErrorDiagnostic(error);
+  };
+  expect(await refused("computer", { action: "screenshot" })).toEqual({
+    errorCategory: "direct_call_only",
+    errorCode: "400",
+    targetTool: "computer",
+    terminalReason: "failed",
+  });
+  expect(await refused("read", { path: { private: "words" } })).toEqual({
+    errorCategory: "input_contract",
+    errorCode: "400",
+    targetTool: "read",
+    terminalReason: "failed",
+  });
+  expect(await refused("private words of the model", {})).toEqual({
+    errorCategory: "unknown_tool",
+    errorCode: "400",
+    terminalReason: "failed",
+  });
 });

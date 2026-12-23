@@ -709,6 +709,8 @@ type DiagnosticToolExecutionErrorEvent = DiagnosticToolExecutionBaseEvent & {
   durationMs: number;
   errorCategory: string;
   errorCode?: string;
+  /** Catalog name of the tool a dispatching call was refused for. */
+  targetTool?: string;
   terminalReason?: DiagnosticToolTerminalReason;
 };
 

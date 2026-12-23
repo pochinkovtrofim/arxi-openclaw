@@ -53,6 +53,7 @@ import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { resolveAgentRunAbortLifecycleFields } from "./run-termination.js";
 import { expandFileToolPath, resolveLocalPathToCwd } from "./sessions/tools/path-utils.js";
 import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
+import { getToolCatalogRefusal } from "./tool-catalog-refusal.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
 import type { ToolOutcomeObservation, ToolOutcomeObserver } from "./tool-outcome-observation.js";
@@ -209,9 +210,11 @@ export function resolveToolErrorDiagnostic(
 ): {
   errorCategory: string;
   errorCode?: string;
+  targetTool?: string;
   terminalReason: DiagnosticToolTerminalReason;
 } {
   const cause = unwrapErrorCause(err);
+  const refusal = getToolCatalogRefusal(cause) ?? getToolCatalogRefusal(err);
   const errorCode = diagnosticHttpStatusCode(cause);
   const abortFields = resolveAgentRunAbortLifecycleFields(signal);
   const terminalReason = !abortFields.aborted
@@ -223,9 +226,10 @@ export function resolveToolErrorDiagnostic(
     errorCategory:
       terminalReason === "cancelled"
         ? "aborted"
-        : (errorCategory ?? diagnosticErrorCategory(cause)),
+        : (errorCategory ?? refusal?.reason ?? diagnosticErrorCategory(cause)),
     terminalReason,
     ...(errorCode ? { errorCode } : {}),
+    ...(refusal?.tool ? { targetTool: refusal.tool } : {}),
   };
 }
 

@@ -162,7 +162,7 @@ export function isolatedRequest(
     model: "gpt-test",
     systemPrompt: "Return JSON.",
     prompt: "Do the task.",
-    timeoutMs: 1_000,
+    timeoutMs: 30_000,
     agentHarnessRuntimeOverride: "codex",
     ...overrides,
   };

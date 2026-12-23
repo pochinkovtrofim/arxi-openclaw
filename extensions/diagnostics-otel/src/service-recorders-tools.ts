@@ -78,6 +78,9 @@ export function createToolAndSystemRecorders(runtime: DiagnosticsRecorderRuntime
     if (evt.type === "tool.execution.error" && evt.errorCode) {
       spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
     }
+    if (evt.type === "tool.execution.error" && evt.targetTool) {
+      spanAttrs["openclaw.tool.target"] = normalizeDiagnosticValue(evt.targetTool, "other");
+    }
     assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
     const trackedSpan = runtime.takeTrackedTrustedSpan(evt, metadata);
     const span =

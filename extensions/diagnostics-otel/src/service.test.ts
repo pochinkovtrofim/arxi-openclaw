@@ -2089,6 +2089,7 @@ describe("diagnostics-otel service", () => {
       toolCallId: "tool-1",
       paramsSummary: { kind: "object" },
       errorCode: "429",
+      targetTool: "calendar_create",
       sourceTimestampMs: 7_000,
       trace: createTestTrace(GRANDCHILD_SPAN_ID, CHILD_SPAN_ID),
     });
@@ -2164,6 +2165,7 @@ describe("diagnostics-otel service", () => {
       "openclaw.tool.source": "core",
       "openclaw.errorCategory": "TypeError",
       "openclaw.errorCode": "429",
+      "openclaw.tool.target": "calendar_create",
       "openclaw.tool.params.kind": "object",
       "gen_ai.tool.name": "read",
     });
