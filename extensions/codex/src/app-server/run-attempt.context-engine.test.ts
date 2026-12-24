@@ -207,8 +207,9 @@ describe("runCodexAppServerAttempt context-engine lifecycle", () => {
           "[compactionSummary]\nThe durable code is summary-only-engine-code-8516.",
         );
         expect(input).toContain("[assistant]\nACK: existing context");
-        expect(input.trim().startsWith("Current inbound reply context")).toBe(true);
-        expect(input).toContain(`Current user request:\n${params.prompt}`);
+        expect(input).toContain(
+          `</conversation_context>\n\nCurrent inbound reply context\n\nCurrent user request:\n${params.prompt}`,
+        );
       } else if (scenario === "no authored cap") {
         expect(assembly?.tokenBudget).toBe(500_000);
         expect(assembly?.runtimeSettings?.limits.promptTokenBudget).toBe(500_000);

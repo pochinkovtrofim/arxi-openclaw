@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
+import { MESSAGE_TOOL_DELIVERY_HINTS } from "openclaw/plugin-sdk/message-tool-delivery-hints";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { readMirroredSessionHistoryMessages } from "./attempt-context.js";
@@ -266,6 +267,67 @@ describe("Codex bounded assistant continuity", () => {
     expect(text.length).toBeLessThan(10_000);
   });
 
+  it("shows newer chat messages and a quoted reply after the history a fresh thread restores", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_prompt_build",
+          handler: () => ({ prependContext: "Sent since then: the doctor expects you at 11:45." }),
+        },
+      ]),
+    );
+    const { params, manager } = await createHistory();
+    params.contextTokenBudget = 100_000;
+    manager.appendMessage(userMessage("Move my training.", 1));
+    manager.appendMessage(assistantMessage("The training on Monday, to 17:00?", 2));
+    params.prompt = "How do you know?";
+    params.currentInboundContext = { text: "Replying to: the doctor expects you" };
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+
+    const [input] = requestParams(harness, "turn/start").input as Array<{ text: string }>;
+    const text = input?.text ?? "";
+    const order = [
+      "The training on Monday, to 17:00?",
+      "</conversation_context>",
+      "Sent since then: the doctor expects you at 11:45.",
+      "Replying to: the doctor expects you",
+      "Current user request:\nHow do you know?",
+    ].map((part) => text.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual(order.toSorted((a, b) => a - b));
+    expect(text.split("Sent since then")).toHaveLength(2);
+    expect(text.split("Current user request:")).toHaveLength(2);
+  });
+
+  it("keeps a delivery hint labelled in front of restored history", async () => {
+    const [deliveryHint] = MESSAGE_TOOL_DELIVERY_HINTS;
+    const { params, manager } = await createHistory();
+    params.contextTokenBudget = 100_000;
+    manager.appendMessage(userMessage("Move my training.", 1));
+    params.prompt = "How do you know?";
+    params.currentInboundContext = {
+      text: `${deliveryHint}\n\nReplying to: the doctor expects you`,
+    };
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+
+    const [input] = requestParams(harness, "turn/start").input as Array<{ text: string }>;
+    const text = input?.text ?? "";
+    expect(text).toContain(
+      `not the user's request.\n${deliveryHint}\n\nOpenClaw assembled context for this turn:`,
+    );
+    expect(text).toContain(
+      "</conversation_context>\n\nReplying to: the doctor expects you\n\nCurrent user request:\nHow do you know?",
+    );
+  });
+
   it("applies prompt hooks once per build without duplicating continuity input", async () => {
     const llmInput = vi.fn();
     const beforePromptBuild = vi.fn(async (_event: unknown) => ({
@@ -316,7 +378,11 @@ describe("Codex bounded assistant continuity", () => {
     );
     expect(lastHookInput.prompt).not.toMatch(/queued context|tail context/);
     assert(typeof lastHookInput.prompt === "string");
-    const expectedInput = `queued context\n\n${lastHookInput.prompt}\n\ntail context`;
+    // Hook context stays beside the request instead of in front of the older history.
+    const request = "Current user request:\nhello";
+    expect(lastHookInput.prompt.endsWith(request)).toBe(true);
+    const history = lastHookInput.prompt.slice(0, -request.length);
+    const expectedInput = `${history}queued context\n\n${request}\n\ntail context`;
     expect(hookContext).toMatchObject({
       runId: "run-1",
       sessionId: params.sessionId,

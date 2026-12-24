@@ -36,6 +36,7 @@ import {
 } from "./run-attempt-prompt-continuity.js";
 import {
   bindCodexFrozenPrompt,
+  placeCodexTurnContextBesideRequest,
   resolveCodexShiftedPromptRanges,
 } from "./run-attempt-prompt-ranges.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
@@ -397,7 +398,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     promptBuild: Parameters<typeof applyFrozenPrompt>[1],
     includeWorkspaceReferences = true,
   ) => {
-    const promptBuildResult = applyFrozenPrompt(promptState.promptText, promptBuild);
+    const inputLimit =
+      CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - (nativeHistoryProvenancePrefix?.length ?? 0);
+    const promptBuildResult = placeCodexTurnContextBesideRequest(
+      applyFrozenPrompt(promptState.promptText, promptBuild),
+      promptState.promptContextRange,
+      inputLimit,
+    );
     const turnPromptText = prependCodexOpenClawPromptContext(
       promptBuildResult.prompt,
       buildOpenClawPromptContext(includeWorkspaceReferences),
@@ -423,8 +430,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       projectedRanges.contextRange && promptState.promptContextRange
         ? projectedRanges.contextRange.start - promptState.promptContextRange.start
         : undefined;
-    const inputLimit =
-      CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - (nativeHistoryProvenancePrefix?.length ?? 0);
     const requiredInputChars =
       turnPromptText.length -
       (projectedRanges.contextRange

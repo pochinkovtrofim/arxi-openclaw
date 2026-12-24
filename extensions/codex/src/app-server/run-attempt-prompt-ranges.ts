@@ -1,5 +1,9 @@
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { CodexProjectedContextRange } from "./context-engine-projection.js";
+import { splitLeadingCodexDeliveryHint } from "./attempt-context.js";
+import {
+  insertBeforeCodexCurrentRequest,
+  type CodexProjectedContextRange,
+} from "./context-engine-projection.js";
 
 /**
  * An earlier fallback candidate may have frozen this turn's model text. Send those exact bytes
@@ -42,6 +46,46 @@ export function bindCodexFrozenPrompt(
       promptInputRange: { start, end: requestStart + frozen.length },
       promptText: promptText.slice(0, promptText.length - request.length) + frozen,
     };
+  };
+}
+
+/**
+ * Inbound and hook context describe the moment of the current request: a quoted reply, or
+ * messages the chat showed after the last turn. The projection wraps older history around
+ * that request, so context in front of it would read as older than the whole history.
+ * Keep it beside the request, where a resumed thread and the other runners have it.
+ * Context that cannot fit the turn input stays in front, where fitting drops it before history.
+ * A leading delivery hint stays in front too, where decoration labels it as routing metadata.
+ */
+export function placeCodexTurnContextBesideRequest(
+  build: ReturnType<ReturnType<typeof bindCodexFrozenPrompt>>,
+  contextRange: CodexProjectedContextRange | undefined,
+  maxChars: number,
+): typeof build {
+  const { prompt, promptInputRange, promptText } = build;
+  if (!contextRange || !promptInputRange) {
+    return build;
+  }
+  const requiredChars = prompt.length - (contextRange.end - contextRange.start);
+  if (requiredChars > maxChars) {
+    return build;
+  }
+  const projectionStart = promptInputRange.end - promptText.length;
+  const { deliveryHint, prompt: turnContext } = splitLeadingCodexDeliveryHint(
+    prompt.slice(0, Math.max(0, projectionStart)).trim(),
+  );
+  if (!turnContext || prompt.slice(projectionStart, promptInputRange.end) !== promptText) {
+    return build;
+  }
+  const placed = insertBeforeCodexCurrentRequest(promptText, contextRange, turnContext);
+  if (placed === undefined) {
+    return build;
+  }
+  const input = deliveryHint ? `${deliveryHint}\n\n${placed}` : placed;
+  return {
+    prompt: input + prompt.slice(promptInputRange.end),
+    promptInputRange: { start: 0, end: input.length },
+    promptText: placed,
   };
 }
 

@@ -632,7 +632,7 @@ export function resolveCodexDeliveryHintPreservedInputRange(params: {
   };
 }
 
-function splitLeadingCodexDeliveryHint(prompt: string): {
+export function splitLeadingCodexDeliveryHint(prompt: string): {
   deliveryHint?: string;
   prompt: string;
 } {
