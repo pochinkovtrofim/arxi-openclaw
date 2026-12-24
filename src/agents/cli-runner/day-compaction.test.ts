@@ -6,6 +6,7 @@ import {
   buildCliDaySummaryPrompt,
   CLI_DAY_COMPACTION_KIND,
   isCliDayContextNearBudget,
+  isCliDayContextOverBudget,
   parseCliDaySummaryReply,
   planCliDayCompaction,
   resolveCliDayCompactionAheadMs,
@@ -104,6 +105,14 @@ describe("isCliDayContextNearBudget", () => {
       expect(isCliDayContextNearBudget(entry(budget - 53_001, budget))).toBe(false);
     },
   );
+
+  it("knows a context that grew past the budget itself", () => {
+    expect(isCliDayContextOverBudget(entry(400_000, 400_000))).toBe(false);
+    expect(isCliDayContextOverBudget(entry(400_001, 400_000))).toBe(true);
+    expect(isCliDayContextOverBudget(entry(500_000, 400_000, { totalTokensFresh: false }))).toBe(
+      false,
+    );
+  });
 
   it("needs a counted context and a Claude Code conversation", () => {
     expect(isCliDayContextNearBudget(entry(290_000, 300_000, { totalTokensFresh: false }))).toBe(
