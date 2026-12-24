@@ -3,6 +3,7 @@ import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { loadUserTurnTranscriptRecorderFactoryForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, vi } from "vitest";
+import { recordGatewaySessionRunFailure } from "../../../../src/sessions/session-run-error.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import {
@@ -47,9 +48,10 @@ function createDurableHarness(
   threadId: string,
   persisted: boolean,
   startedThread: (count: number) => string,
+  earlierTurns = 0,
 ) {
   let threads = 0;
-  let turns = 0;
+  let turns = earlierTurns;
   const harness = createStartedThreadHarness(
     async (method) => {
       if (method === "thread/start") {
@@ -382,4 +384,79 @@ it("does not replay covered history on the same thread after local message-tool 
     harness.close();
     vi.useRealTimers();
   }
+});
+
+it("asks Codex again, once, on the same thread when its app server died mid-turn", async () => {
+  const { params, target } = await createDurableParams("cut-short");
+  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const threadId = "thread-cut-short";
+  const start = async (runId: string, prompt: string) => {
+    const attempt = createParams(params.sessionFile, params.workspaceDir, { runId, prompt });
+    attempt.sessionTarget = params.sessionTarget;
+    attempt.userTurnTranscriptRecorder = createRecorder({
+      input: { text: prompt, idempotencyKey: `${runId}:user` },
+      target: { ...target, sessionEntry: undefined },
+    });
+    // The host records the message before it hands the turn to Codex.
+    await attempt.userTurnTranscriptRecorder.persistApproved();
+    const run = runCodexAppServerAttempt(attempt);
+    await run.waitForTurnAccepted();
+    return { run };
+  };
+  const finish = async (
+    { harness, turns }: ReturnType<typeof createDurableHarness>,
+    { run }: Awaited<ReturnType<typeof start>>,
+    text: string,
+  ) => {
+    const turnId = `turn-${turns()}`;
+    await harness.notify({
+      method: "item/completed",
+      params: {
+        threadId,
+        turnId,
+        item: { type: "agentMessage", id: `answer-${text}`, phase: "final_answer", text },
+      },
+    });
+    await harness.completeTurn({ threadId, turnId });
+    expect((await run).terminal).toEqual({ kind: "ok" });
+    await nativeHookRelayUnregisterQueue.flush();
+  };
+  const readChat = async () =>
+    (await readTranscriptMessagesByIdentity(params)).map(({ role, content }) => [
+      role,
+      typeof content === "string" ? content : (content as { text: string }[])[0]?.text,
+    ]);
+  const request = "Find me a hotel in Girona for Friday.";
+  const earlier = [
+    ["user", "Hello"],
+    ["assistant", "Hi there"],
+  ];
+
+  const died = createDurableHarness(threadId, false, () => threadId);
+  await finish(died, await start("external:earlier", "Hello"), "Hi there");
+  const cutShort = await start("external:cut-short", request);
+  died.harness.close();
+  expect((await cutShort.run).terminal).not.toEqual({ kind: "ok" });
+  await nativeHookRelayUnregisterQueue.flush();
+  expect(await readChat()).toEqual([...earlier, ["user", request]]);
+  // What the next start writes when it cannot go on with the killed run by itself.
+  await recordGatewaySessionRunFailure({
+    target,
+    runId: "restart-resume:external:cut-short",
+    error: "The run could not resume.",
+  });
+
+  const next = createDurableHarness(threadId, true, () => "thread-anew", died.turns());
+  const repeated = await start("external:cut-short", request);
+  const readTurns = () =>
+    next.harness.requests.filter(({ method }) =>
+      ["thread/start", "thread/resume", "turn/start"].includes(method),
+    );
+  expect(readTurns().map(({ method }) => method)).toEqual(["thread/resume", "turn/start"]);
+  expect(readTurns()[1]?.params).toMatchObject({ threadId });
+  await finish(next, repeated, "Hotel Ciutat");
+
+  expect(readTurns()).toHaveLength(2);
+  expect(await readChat()).toEqual([...earlier, ["user", request], ["assistant", "Hotel Ciutat"]]);
+  expect(JSON.stringify(next.harness.requests).split(request)).toHaveLength(2);
 });
