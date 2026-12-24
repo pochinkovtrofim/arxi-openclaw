@@ -98,6 +98,8 @@ export type RunEmbeddedAgentParams = Pick<
   messageTo?: string;
   /** Thread/topic identifier for routing replies to the originating thread. */
   messageThreadId?: string | number;
+  /** Messages that joined this run before a restart cut it short. The run answers them too. */
+  rejoinedMessages?: readonly string[];
   /** Whether workspaceDir points at the canonical agent workspace for bootstrap purposes. */
   isCanonicalWorkspace?: boolean;
   /** Transport-native chat/conversation ID for hook identity context. */

@@ -14,8 +14,16 @@ const REPLY_PREVIEW_TEXT_MAX_CHARS = 2000;
 const REPLY_PREVIEW_SENDER_MAX_CHARS = 200;
 const STEER_TARGET_RUN_ID_MAX_CHARS = 512;
 
+const RUN_USER_TURN_KEY_SUFFIX = ":user";
+
 export function buildRunUserTurnIdempotencyKey(runId: string): string {
-  return `${runId}:user`;
+  return runId + RUN_USER_TURN_KEY_SUFFIX;
+}
+
+export function readRunOfUserTurnKey(idempotencyKey: unknown): string | undefined {
+  return typeof idempotencyKey === "string" && idempotencyKey.endsWith(RUN_USER_TURN_KEY_SUFFIX)
+    ? idempotencyKey.slice(0, -RUN_USER_TURN_KEY_SUFFIX.length)
+    : undefined;
 }
 
 export function normalizePersistedSteerTargetRunId(value: unknown): string | undefined {

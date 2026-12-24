@@ -35,6 +35,7 @@ import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
 } from "../provider-secret-egress.js";
+import { nameRejoinedMessages } from "../rejoined-messages.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { createOpenClawAgentHarness, isBuiltInOpenClawAgentHarness } from "./builtin-openclaw.js";
@@ -254,6 +255,16 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  const { rejoinedMessages } = params;
+  if (!selection.builtIn && rejoinedMessages) {
+    // A plugin harness keeps its own history, which may lack what joined the run.
+    const { prompt, transcriptPrompt = prompt } = params;
+    internalParams = {
+      ...params,
+      prompt: `${prompt}\n\n${nameRejoinedMessages(rejoinedMessages)}`,
+      transcriptPrompt,
+    };
+  }
   // Capture this registration before any awaited preparation; IDs and dispatch methods
   // do not establish that an external sink understands separate question permission.
   const queueInputAdapter = selection.builtIn

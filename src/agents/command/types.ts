@@ -74,6 +74,8 @@ export type AgentCommandOpts = {
   rpcCheckpoints?: ReadonlyArray<GatewayTurnCheckpoint>;
   /** User-visible transcript body; defaults to message and excludes runtime-only context. */
   transcriptMessage?: string;
+  /** Messages that joined this run before a restart cut it short. The run answers them too. */
+  rejoinedMessages?: readonly string[];
   /** Durable media metadata for the user-visible transcript turn. */
   transcriptMedia?: UserTurnInput["media"];
   images?: ImageContent[];

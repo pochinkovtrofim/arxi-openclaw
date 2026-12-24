@@ -482,6 +482,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         ? preparedExecApprovalContinuation.prompt
         : preparedExecApprovalContinuation.transcriptPrompt,
     currentUserMessage: params.transcriptPrompt ?? "",
+    rejoinedMessages: params.rejoinedMessages,
     finalizePromptForResolvedTools:
       pluginHarnessPrompt === undefined ? params.finalizePromptForResolvedTools : undefined,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,

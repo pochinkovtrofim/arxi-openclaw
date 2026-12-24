@@ -9,6 +9,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { getRuntimeConfig } from "../../config/io.js";
+import { matchCliTranscriptRun } from "../../config/sessions/cli-session-binding.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
@@ -26,7 +27,12 @@ import {
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
-import { normalizePersistedSteerTargetRunId } from "../../sessions/user-turn-transcript.metadata.js";
+import {
+  normalizePersistedSteerTargetRunId,
+  readRunOfUserTurnKey,
+} from "../../sessions/user-turn-transcript.metadata.js";
+import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { expirePluginApprovalsForOwnerInput } from "../server-methods/approval-run-cancellation.js";
@@ -110,6 +116,108 @@ export async function replayAnsweredSteer(
   return true;
 }
 
+type RejoinedMessages = {
+  texts: string[];
+  /** Gives the senders of those messages this run back instead of a second turn. */
+  confirm: () => void;
+};
+
+/**
+ * A run cut short by a restart starts again under the same id, while the messages that
+ * joined it are only in the transcript. This is the one place that decides whether the
+ * run still owes them a reply; every harness then puts them to its model in its own way.
+ */
+export async function rejoinSteeredMessages(params: {
+  runId: string;
+  scope: PendingInputScope;
+  entry: InternalSessionEntry;
+  context: Pick<GatewayRequestContext, "dedupe" | "logGateway">;
+}): Promise<RejoinedMessages | undefined> {
+  const { runId, scope, entry, context } = params;
+  if (lastStartedRun(entry) !== runId) {
+    return undefined;
+  }
+  const waiting = await readUnansweredSteers(scope, runId).catch((error: unknown) => {
+    context.logGateway.warn(
+      `agent.steer rejoin from the transcript failed: ${formatForLog(error)}`,
+    );
+    return [];
+  });
+  const joined = waiting.filter(({ key }) => !context.dedupe.has(`agent:${key}`));
+  if (joined.length === 0) {
+    return undefined;
+  }
+  return {
+    texts: joined.map(({ text }) => text),
+    confirm: () => {
+      const payload: AgentSteerResult = { status: "steered", runId };
+      for (const { key } of joined) {
+        context.dedupe.set(DEDUPE_PREFIX + key, { ts: Date.now(), ok: true, payload });
+      }
+    },
+  };
+}
+
+/**
+ * Every message that joined the run, unless a finished reply of the run follows the last one.
+ * A run that had sent its reply with a tool owes nothing more: those messages run on their own.
+ */
+async function readUnansweredSteers(scope: PendingInputScope, runId: string) {
+  // The run may have worked for long after the message joined, and it starts again only once.
+  const tail = await readSessionTranscriptBoundedMessageTailPageAsync(scope, {
+    offset: 0,
+    maxMessages: 2_000,
+    maxBytes: 4 * 1024 * 1024,
+    readOnly: true,
+  });
+  const steers: { key: string; text: string }[] = [];
+  const opening = buildRunUserTurnIdempotencyKey(runId);
+  let repliedWithTool = false;
+  let answered = false;
+  for (const { event } of tail.events) {
+    const message = asOptionalRecord(asOptionalRecord(event)?.message);
+    if (!message) {
+      continue;
+    }
+    if (message.idempotencyKey === opening) {
+      repliedWithTool = false;
+    }
+    // The copy of a reply sent to an outside channel does not name its run.
+    repliedWithTool ||= isFinalToolReply(message);
+    if (matchCliTranscriptRun(message, runId) === "steer") {
+      const key = readRunOfUserTurnKey(message.idempotencyKey);
+      const text = extractFirstTextBlock(message)?.trim();
+      if (key && text) {
+        steers.push({ key, text });
+        answered = false;
+      }
+    } else {
+      answered ||= isFinishedReply(event, runId);
+    }
+  }
+  return answered || repliedWithTool ? [] : steers;
+}
+
+function isFinalToolReply(message: Record<string, unknown>): boolean {
+  const delivery = isOpenClawDeliveryMirrorAssistantMessage(message)
+    ? asOptionalRecord(message.openclawDeliveryMirror)
+    : undefined;
+  return delivery?.kind === "message-tool-source-reply" && delivery.final !== false;
+}
+
+function lastStartedRun(entry: InternalSessionEntry): string | undefined {
+  return entry.lifecycleRunId ?? entry.lastRunId;
+}
+
+function isFinishedReply(event: unknown, runId: string): boolean {
+  const stopReason = asOptionalRecord(asOptionalRecord(event)?.message)?.stopReason;
+  return (
+    stopReason !== "error" &&
+    stopReason !== "aborted" &&
+    isVisibleAssistantResultEventForRun(event, runId)
+  );
+}
+
 async function findAnsweringRun({
   idempotencyKey,
   scope,
@@ -129,7 +237,7 @@ async function findAnsweringRun({
   // A cut-short run starts again under the same id, and nothing proves that it read the message.
   const ranAgain =
     context.dedupe.has(`agent:${runId}`) ||
-    ((entry.lifecycleRunId ?? entry.lastRunId) === runId &&
+    (lastStartedRun(entry) === runId &&
       entry.startedAt !== undefined &&
       entry.startedAt > joined.message.timestamp);
   const replyUnsent = entry.pendingFinalDelivery?.deliveries?.some(
@@ -144,15 +252,9 @@ async function findAnsweringRun({
     maxBytes: 256 * 1024,
     readOnly: true,
   });
-  const answered = tail.events.some(({ event, seq }) => {
-    const stopReason = asOptionalRecord(asOptionalRecord(event)?.message)?.stopReason;
-    return (
-      seq > joinedSeq &&
-      stopReason !== "error" &&
-      stopReason !== "aborted" &&
-      isVisibleAssistantResultEventForRun(event, runId)
-    );
-  });
+  const answered = tail.events.some(
+    ({ event, seq }) => seq > joinedSeq && isFinishedReply(event, runId),
+  );
   return answered ? runId : undefined;
 }
 
@@ -192,10 +294,15 @@ export async function steerActiveAgentRun(params: {
   );
   const done = context.dedupe.get(DEDUPE_PREFIX + request.idempotencyKey);
   if (done) {
-    if (done.requestIdentity !== identity) {
+    const answer = done.payload as AgentSteerResult;
+    // A message that rejoined its run came from the transcript, without the original request.
+    const sameRequest = done.requestIdentity
+      ? done.requestIdentity === identity
+      : answer.status === "steered" && answer.runId === request.expectedRunId;
+    if (!sameRequest) {
       throw new AgentSteerRequestError("agent.steer idempotencyKey was reused for another message");
     }
-    return done.payload as AgentSteerResult;
+    return answer;
   }
   // A message that already started its own run is not a follow-up anymore.
   if (context.dedupe.get(`agent:${request.idempotencyKey}`)) {

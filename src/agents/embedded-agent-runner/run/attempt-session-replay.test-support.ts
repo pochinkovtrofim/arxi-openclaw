@@ -19,6 +19,7 @@ import {
 } from "../../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createAgentRunRestartAbortError } from "../../run-termination.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -115,6 +116,11 @@ export async function withInterruptedTurn(
     interruptedTurn?: boolean;
     partialText?: string;
     toolProgress?: boolean;
+    /** An answer the run had finished, and a message that joined it after that. */
+    finishedReply?: string;
+    joined?: string;
+    /** What the run had written after that message. */
+    afterJoined?: AgentMessage;
     settledPrefix?: boolean;
     oversizedMetadata?: boolean;
     compactedInput?: boolean;
@@ -227,6 +233,23 @@ export async function withInterruptedTurn(
     if (options.toolProgress) {
       await appendCompletedToolWork(original, runId);
     }
+    if (options.finishedReply) {
+      await original.appendMessageAsync(
+        createAssistant(testModel, [{ type: "text", text: options.finishedReply }]),
+      );
+    }
+    if (options.joined) {
+      await original.appendMessageAsync({
+        role: "user",
+        content: options.joined,
+        timestamp: 5,
+        idempotencyKey: `${runId}:joined:user`,
+        __openclaw: { steerTargetRunId: runId },
+      } as never);
+    }
+    if (options.afterJoined) {
+      await original.appendMessageAsync(options.afterJoined as never);
+    }
     if (options.interruptedTurn !== false) {
       await original.appendMessageAsync({
         ...createFailureMessage(testModel, createAgentRunRestartAbortError(), true),
@@ -282,6 +305,7 @@ export async function withInterruptedTurn(
       sessionFile: target.sessionKey,
       workspaceDir: state.workspaceDir,
       prompt: "Finish this exact turn",
+      rejoinedMessages: options.joined ? [options.joined] : undefined,
       userTurnTranscriptRecorder: recorder,
     } as EmbeddedRunAttemptParams;
     const lifecycle = createEmbeddedAttemptTranscriptLifecycle(attempt);

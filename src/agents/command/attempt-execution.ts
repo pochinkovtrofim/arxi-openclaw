@@ -55,6 +55,7 @@ import {
 } from "../media-generation-activity.js";
 import { resolveTurnCyberAccessProgram } from "../model-catalog-access-programs.js";
 import { isCliProvider } from "../model-selection.js";
+import { nameRejoinedMessages } from "../rejoined-messages.js";
 import { hasVerifiedRequesterCompletionHandoff } from "../requester-tool-policy.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
@@ -383,9 +384,13 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               priorContextPrelude: claudeCliFallbackPrelude,
             })
           : resolvedPrompt;
-        const cliEffectivePrompt = params.opts.execApprovalContinuationPromptRange
+        const cliRequest = params.opts.execApprovalContinuationPromptRange
           ? annotateInterSessionPromptText(cliResolvedPrompt, params.opts.inputProvenance)
           : effectivePrompt;
+        const { rejoinedMessages } = params.opts;
+        const cliEffectivePrompt = rejoinedMessages
+          ? `${cliRequest}\n\n${nameRejoinedMessages(rejoinedMessages)}`
+          : cliRequest;
         const cliTranscriptPrompt =
           continuationTranscriptBody === undefined || !continuationTranscriptPromptRange
             ? continuationTranscriptBody
@@ -672,6 +677,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
       agentHarnessPolicy.runtimeSource !== "implicit" ? agentHarnessPolicy.runtime : undefined,
     prompt: effectivePrompt,
     transcriptPrompt: continuationTranscriptBody,
+    rejoinedMessages: params.opts.rejoinedMessages,
     // CLI retries cannot replay a persisted turn after orphan-user repair removes it.
     images: shouldForwardImagesToEmbedded ? params.opts.images : undefined,
     imageOrder: shouldForwardImagesToEmbedded ? params.opts.imageOrder : undefined,

@@ -1,4 +1,5 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
+import { matchCliTranscriptRun } from "../../../config/sessions/cli-session-binding.js";
 import { getOwnedSessionTranscriptReader } from "../../../config/sessions/transcript-write-context.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
@@ -345,7 +346,17 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           orphanProvenance?.kind === "inter_session" &&
           orphanProvenance.sourceTool === "subagent_settle";
         const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
-        if (reconciledCurrentUser || preserveUnansweredUser || resumeChildResult || foreignOrphan) {
+        // A message that joined this run before a restart stays in the turn that is replayed.
+        const joinedThisRun =
+          candidate &&
+          matchCliTranscriptRun(candidate.messageEntry.message, attempt.runId) === "steer";
+        if (
+          reconciledCurrentUser ||
+          preserveUnansweredUser ||
+          resumeChildResult ||
+          foreignOrphan ||
+          joinedThisRun
+        ) {
           return undefined;
         }
         if (candidate?.removeLeaf) {
@@ -476,6 +487,7 @@ export async function prepareEmbeddedAttemptSessionManager(
   let publishedSessionManager: SessionManager | undefined;
   let initialReplay: Parameters<typeof preparePersistedCurrentUserTurn>[0]["initial"];
   let messagePresence: boolean | undefined;
+  const turn = { runId: attempt.runId, rejoined: attempt.rejoinedMessages !== undefined };
   const openSessionManager = () =>
     input.withOwnedTranscriptWrite(async () => {
       const target = input.sessionTarget;
@@ -484,7 +496,7 @@ export async function prepareEmbeddedAttemptSessionManager(
         target,
         message: preparedUserTurnMessage,
         recorder: attempt.userTurnTranscriptRecorder,
-        runId: attempt.runId,
+        turn,
       });
       if (initial || getOwnedSessionTranscriptReader(target)) {
         const manager = await SessionManager[sessionManagerOpenTranscriptCohort](
@@ -538,7 +550,7 @@ export async function prepareEmbeddedAttemptSessionManager(
       sessionManager: unguardedSessionManager,
       message: preparedUserTurnMessage,
       recorder: attempt.userTurnTranscriptRecorder,
-      runId: attempt.runId,
+      turn,
       fallbackReason: attempt.fallbackReason,
       signal: attempt.abortSignal,
       initial: initialReplay,

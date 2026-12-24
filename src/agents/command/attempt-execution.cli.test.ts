@@ -1049,6 +1049,31 @@ describe("CLI attempt execution", () => {
     };
   }
 
+  it("puts the messages that joined a cut-short run after its request", async () => {
+    const { runCli } = await createCliSession("agent:main:direct:rejoined");
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("one answer", ""));
+
+    await runCli({
+      body: "Find a hotel",
+      transcriptBody: "Find a hotel",
+      opts: { message: "Find a hotel", rejoinedMessages: ["And with breakfast"] },
+    });
+
+    const { prompt, transcriptPrompt } = firstRunCliAgentArg();
+    expect(prompt).toMatch(/Find a hotel[^]+cut short[^]+And with breakfast$/u);
+    expect(transcriptPrompt).toBe("Find a hotel");
+  });
+
+  it("hands the messages that joined a cut-short run to the embedded run apart", async () => {
+    const rejoinedMessages = ["And with breakfast"];
+    const attempt = await runOpenClawEmbeddedAttemptForTest({
+      body: "Find a hotel",
+      opts: { message: "Find a hotel", rejoinedMessages },
+    });
+
+    expect(attempt).toMatchObject({ prompt: "Find a hotel", rejoinedMessages });
+  });
+
   it("hands the run's prompt mode to the CLI runner", async () => {
     const { runCli } = await createCliSession("agent:main:plugin:prompt-mode");
     runCliAgentMock.mockResolvedValueOnce(makeCliResult("small prompt", ""));

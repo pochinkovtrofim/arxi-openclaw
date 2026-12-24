@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isPendingBackgroundResultMessage } from "../../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { matchCliTranscriptRun } from "../../../config/sessions/cli-session-binding.js";
 import {
   prepareForeignLiveSessionPendingInputEntries,
   readSessionSubmittedInput,
@@ -64,6 +65,11 @@ export type InitialUserTurnReplayPreparation = (
 
 type CurrentTurnReplayWitness = CurrentTurnReplaySelection & { anchor: TranscriptEntryAnchor };
 type InitialPersistedUserTurn = { anchor: TranscriptEntryAnchor | undefined };
+type TurnOwner = {
+  runId: string;
+  /** The run was cut short and owes a reply, also to messages that had joined it. */
+  rejoined?: boolean;
+};
 
 function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (entry.type === "custom_message") {
@@ -95,7 +101,7 @@ function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   ) {
     return true;
   }
-  if (Reflect.get(message, "__openclaw")?.runId !== runId) {
+  if (matchCliTranscriptRun(message, runId) !== "turn") {
     return false;
   }
   if (message.role !== "assistant") {
@@ -117,10 +123,24 @@ function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   );
 }
 
+/**
+ * Matches what lies between the leaf and the message that opened the run's turn. The Gateway
+ * found that a rejoined run owes a reply, so only a message of another turn closes this one.
+ */
+function createTurnMatcher({ runId, rejoined }: TurnOwner): (entry: SessionEntry) => boolean {
+  return (entry) =>
+    isInterruptedTurnEntry(entry, runId) ||
+    (rejoined === true &&
+      entry.type !== "reset" &&
+      (entry.type !== "message" ||
+        entry.message.role !== "user" ||
+        matchCliTranscriptRun(entry.message, runId) === "steer"));
+}
+
 function selectCurrentUserTurnFromCohort(params: {
   sessionManager: SessionManager;
   message: PersistedUserTurnMessage;
-  runId: string;
+  owner: TurnOwner;
   prepared: PreparedSessionTranscriptReload;
   assertView: () => void;
   allowInitial: boolean;
@@ -140,9 +160,7 @@ function selectCurrentUserTurnFromCohort(params: {
   ) {
     throw new SessionTranscriptWriterClaimReboundError();
   }
-  const entryId = sessionManager.resolveCurrentTurnEntryId((entry) =>
-    isInterruptedTurnEntry(entry, params.runId),
-  );
+  const entryId = sessionManager.resolveCurrentTurnEntryId(createTurnMatcher(params.owner));
   const entry = entryId ? sessionManager.getEntry(entryId) : undefined;
   // The hint selects an anchor, never the current turn. Omitted ancestry keeps its fresh fallback.
   if (entryId && !entry) {
@@ -174,7 +192,7 @@ export function prepareInitialPersistedUserTurnCohort(params: {
   target: SessionTranscriptRuntimeTarget;
   message: PersistedUserTurnMessage | undefined;
   recorder: UserTurnTranscriptRecorder | undefined;
-  runId: string;
+  turn: TurnOwner;
 }) {
   const { message, recorder } = params;
   const hint = recorder?.getAdmissionReceipt()?.entryId;
@@ -214,7 +232,7 @@ export function prepareInitialPersistedUserTurnCohort(params: {
       const selected = selectCurrentUserTurnFromCohort({
         sessionManager,
         message,
-        runId: params.runId,
+        owner: params.turn,
         prepared,
         assertView,
         allowInitial,
@@ -236,12 +254,13 @@ export async function preparePersistedCurrentUserTurn(params: {
   sessionManager: SessionManager;
   message: PersistedUserTurnMessage | undefined;
   recorder: UserTurnTranscriptRecorder | undefined;
-  runId: string;
+  turn: TurnOwner;
   fallbackReason?: string | null;
   signal?: AbortSignal;
   initial?: InitialPersistedUserTurn;
 }): Promise<InitialUserTurnReplayPreparation | "already-delivered" | undefined> {
-  const { sessionManager, message, recorder, runId } = params;
+  const { sessionManager, message, recorder, turn } = params;
+  const { runId } = turn;
   const sessionTarget = sessionManager.getSessionTarget();
   if (!sessionTarget || !message?.idempotencyKey || !recorder) {
     return undefined;
@@ -356,7 +375,7 @@ export async function preparePersistedCurrentUserTurn(params: {
           isDeepStrictEqual(entry.message, message);
         const select = () =>
           sessionManager[sessionManagerPrepareCurrentTurnReplay](
-            (entry) => isInterruptedTurnEntry(entry, runId),
+            createTurnMatcher(turn),
             matchesUser,
             signal,
           );
@@ -378,9 +397,7 @@ export async function preparePersistedCurrentUserTurn(params: {
         };
         if (getOwnedSessionTranscriptReader(target)) {
           const allowInitial = Boolean(initialWriter) && !initialWriter?.committedFence;
-          const hint = sessionManager.resolveCurrentTurnEntryId((entry) =>
-            isInterruptedTurnEntry(entry, runId),
-          );
+          const hint = sessionManager.resolveCurrentTurnEntryId(createTurnMatcher(turn));
           await sessionManager[sessionManagerReloadTranscriptCohort](
             {
               sessionKey: scope.sessionKey,
@@ -398,7 +415,7 @@ export async function preparePersistedCurrentUserTurn(params: {
               const selected = selectCurrentUserTurnFromCohort({
                 sessionManager,
                 message,
-                runId,
+                owner: turn,
                 prepared,
                 assertView,
                 allowInitial,
@@ -448,9 +465,10 @@ export async function preparePersistedCurrentUserTurn(params: {
         })
       )?.anchor;
   if (!initial) {
-    const currentId = sessionManager.resolveCurrentTurnEntryId((entry) =>
-      isInterruptedTurnEntry(entry, runId),
-    );
+    if (turn.rejoined) {
+      return undefined;
+    }
+    const currentId = sessionManager.resolveCurrentTurnEntryId(createTurnMatcher(turn));
     const current = currentId ? sessionManager.getEntry(currentId) : undefined;
     // A retry can retain the keyed current user with a newer prompt projection.
     // The fallback owner may continue its timed-out or output-limited request, not a historical retry.

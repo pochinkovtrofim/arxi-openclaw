@@ -45,7 +45,11 @@ import {
   persistAgentSessionPhase,
   type AgentSessionPersistResult,
 } from "./agent-session-persist.js";
-import { replayAnsweredSteer, replaySteeredAgentTurn } from "./agent-steer.js";
+import {
+  rejoinSteeredMessages,
+  replayAnsweredSteer,
+  replaySteeredAgentTurn,
+} from "./agent-steer.js";
 import { finishAgentTurnPreparation } from "./agent-turn-admission-cleanup.js";
 import { createAgentTurnPreparationSource } from "./agent-turn-preparation-source.js";
 import {
@@ -319,6 +323,7 @@ export function createAgentTurnService(
         let sessionStorePath: string | undefined;
         let resolvedSessionKey = requestedSessionKey;
         let resolvedSessionAgentId: string | undefined;
+        let rejoined: Awaited<ReturnType<typeof rejoinSteeredMessages>>;
         const admissionController = createAgentAdmissionController({
           assertAdmissionCurrent,
           runId,
@@ -427,22 +432,18 @@ export function createAgentTurnService(
             io.emitAcceptance([false, undefined, sessionAuthorizationError]);
             return;
           }
-          if (
-            entry &&
-            (await replayAnsweredSteer({
-              idempotencyKey: request.idempotencyKey,
-              scope: {
-                agentId: sessionAgentId,
-                sessionKey: canonicalSessionKey,
-                sessionId: entry.sessionId,
-                storePath,
-              },
-              entry,
-              context,
-              io,
-            }))
-          ) {
-            return;
+          if (entry) {
+            const scope = {
+              agentId: sessionAgentId,
+              sessionKey: canonicalSessionKey,
+              sessionId: entry.sessionId,
+              storePath,
+            };
+            const { idempotencyKey } = request;
+            if (await replayAnsweredSteer({ idempotencyKey, scope, entry, context, io })) {
+              return;
+            }
+            rejoined = await rejoinSteeredMessages({ runId, scope, entry, context });
           }
           effectiveBootstrapContextRunKind = preparedSession.effectiveBootstrapContextRunKind;
           session.sessionPersistedBeforeGatewayAdmission =
@@ -679,6 +680,7 @@ export function createAgentTurnService(
         if (!preparedDispatch) {
           return;
         }
+        rejoined?.confirm();
         session.resolvedSessionId = session.admittedSessionId;
         // The prepared dispatch now owns either transcript-persisted media or its
         // closed unpersisted ref set; admission must not retain a second owner.
@@ -698,6 +700,7 @@ export function createAgentTurnService(
                 imageOrder,
                 media,
                 inputProvenance: preparedDispatch.userTurn.inputProvenance,
+                rejoinedMessages: rejoined?.texts,
                 effectiveBootstrapContextRunKind,
                 diagnosticTrace,
                 rpcReceivedAt,

@@ -456,6 +456,7 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
                 assertSourceCurrent: params.executionSource,
                 skillLibraryAuthoring,
                 message,
+                rejoinedMessages: params.rejoinedMessages,
                 images: params.images,
                 imageOrder: params.imageOrder,
                 media: params.media,

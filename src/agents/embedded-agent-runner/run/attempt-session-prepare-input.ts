@@ -35,7 +35,8 @@ type SessionBoundaryAttempt = Pick<
   | "skipPreparedUserTurnMessage"
   | "suppressNextUserMessagePersistence"
   | "userTurnTranscriptRecorder"
->;
+> &
+  Partial<Pick<EmbeddedRunAttemptParams, "runId">>;
 
 export type EmbeddedAttemptSessionBoundaryInput = {
   abortSignal?: AbortSignal;

@@ -138,6 +138,15 @@ describe("embedded run permissions and timeout delivery", () => {
     );
   });
 
+  it("tells each attempt which messages had joined a cut-short run", async () => {
+    const rejoinedMessages = ["And with breakfast"];
+    mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult({ assistantTexts: ["OK"] }));
+    await run({ rejoinedMessages });
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ rejoinedMessages }),
+    );
+  });
+
   it("shares the final plugin-clamped exec mode with the outer run", async () => {
     const execOverrides = {};
     mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {

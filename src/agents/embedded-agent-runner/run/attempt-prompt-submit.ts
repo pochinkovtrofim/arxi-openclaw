@@ -1,4 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { matchCliTranscriptRun } from "../../../config/sessions/cli-session-binding.js";
 import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
@@ -7,6 +8,7 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
+import { nameRejoinedMessages, RESUMED_TURN_NOTE } from "../../rejoined-messages.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -37,7 +39,10 @@ import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wra
 import { isMidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
 import { resolveCurrentUserTurnContextKey } from "./pre-persisted-user-turn.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
-import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
+import {
+  buildSystemUpdateMessage,
+  type RuntimeContextCustomMessage,
+} from "./runtime-context-prompt.js";
 import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -66,6 +71,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   attempt: Pick<
     EmbeddedRunAttemptParams,
     | "promptCacheKey"
+    | "rejoinedMessages"
     | "replayCurrentTranscript"
     | "sessionId"
     | "sessionKey"
@@ -74,7 +80,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
-  >;
+  > &
+    Partial<Pick<EmbeddedRunAttemptParams, "runId">>;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
@@ -373,13 +380,26 @@ export async function submitEmbeddedAttemptPrompt(input: {
   try {
     // Persist after the user (or synthetic runtime prompt), retiring unconsumed
     // context when preflight handles or rejects the prompt before the loop starts.
-    const cleanupRuntimeContextMessage = input.runtimeContextMessage
-      ? activeSession[agentSessionQueuePromptContext](input.runtimeContextMessage)
-      : () => {};
+    const showsJoined = activeSession.messages.some(
+      (message) => matchCliTranscriptRun(message, attempt.runId) === "steer",
+    );
+    // The stored request keeps its first wording, so what changed since goes after it.
+    const resumed =
+      attempt.rejoinedMessages && attempt.replayCurrentTranscript !== true
+        ? buildSystemUpdateMessage(
+            showsJoined ? RESUMED_TURN_NOTE : nameRejoinedMessages(attempt.rejoinedMessages),
+            "runtime-context",
+            true,
+            "append",
+          )
+        : undefined;
+    const cleanups = [input.runtimeContextMessage, resumed]
+      .filter((message) => message !== undefined)
+      .map((message) => activeSession[agentSessionQueuePromptContext](message));
     try {
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
-      cleanupRuntimeContextMessage();
+      cleanups.forEach((cleanup) => cleanup());
     }
   } finally {
     if (modelOnlyPrompt) {

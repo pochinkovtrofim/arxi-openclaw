@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi, type Mock } from "vitest";
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { createOpenClawCodingToolsAsync } from "../../plugin-sdk/agent-harness.js";
@@ -54,6 +55,24 @@ export function registerSelectionContextCases({
       }
     },
   );
+
+  it("names joined messages in the prompt of a plugin harness only", async () => {
+    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("codex"));
+    registerHarness({ runAttempt });
+    const request = { prompt: "Find a hotel", rejoinedMessages: ["And with breakfast"] };
+
+    await runAgentHarnessAttempt({
+      ...createAttemptParams(),
+      ...request,
+      agentHarnessRuntimeOverride: "codex",
+    });
+    await runAgentHarnessAttempt({ ...createBuiltInAttemptParams(), ...request });
+
+    const [native] = expectDefined(runAttempt.mock.calls[0], "plugin attempt");
+    expect(native.prompt).toMatch(/^Find a hotel[^]+cut short[^]+And with breakfast$/u);
+    expect(native.transcriptPrompt).toBe("Find a hotel");
+    expect(agentRunAttempt.mock.lastCall?.[0]).toMatchObject(request);
+  });
 
   it("carries a runtime-event completion result into the plugin harness inbound context", async () => {
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("native"));

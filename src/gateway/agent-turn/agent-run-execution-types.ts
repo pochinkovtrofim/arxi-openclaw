@@ -21,6 +21,8 @@ export type StartAgentRunExecutionParams = {
   executionSource?: SessionSourceAssertion;
   prepared: PreparedAgentRunDispatch;
   request: AgentRunRequest;
+  /** Messages that had joined this run before a restart cut it short. */
+  rejoinedMessages?: readonly string[];
   cfg: OpenClawConfig;
   cfgForAgent?: OpenClawConfig;
   sessionEntry?: SessionEntry;
