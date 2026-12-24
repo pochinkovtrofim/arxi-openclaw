@@ -317,6 +317,22 @@ it("yields to a message that arrives during the summary, and condenses once afte
   });
 });
 
+it("holds a message until the summary is done when the turn grew past the budget", async () => {
+  runCliAgent.mockImplementationOnce(
+    async () => await new Promise((resolve) => setTimeout(() => resolve(summaryReply), 1_000)),
+  );
+  await withClaudeCodeChat(330_000, async (chat) => {
+    const { endTurn, message, nativeSession, resumedFrom, boundaries } = chat;
+    endTurn();
+    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledOnce(), { timeout: 4_000 });
+    expect(await message(3_000)).toEqual(["first byte"]);
+    expect(runCliAgent.mock.calls[0]?.[0].abortSignal.aborted).toBe(false);
+    expect(resumedFrom()).toBeUndefined();
+    expect(nativeSession()).toBeUndefined();
+    expect(boundaries()).toBe(1);
+  });
+});
+
 it("does not cut short upkeep that the message's own turn would have to do", async () => {
   await withClaudeCodeChat(200_000, async ({ message }) => {
     // The memory flush and compaction after a turn of any other model.

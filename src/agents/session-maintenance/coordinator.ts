@@ -28,6 +28,7 @@ type MaintenanceOwner = {
   predecessors: readonly MaintenanceOwner[];
   preemptible: boolean;
   yieldsToMessage: boolean;
+  holdsMessages: boolean;
   running: boolean;
   target?: SessionTarget;
 };
@@ -41,6 +42,8 @@ const state = resolveGlobalSingleton(
   () => ({
     sessions: new Map<string, SessionMaintenance>(),
     current: new AsyncLocalStorage<ReadonlySet<MaintenanceOwner>>(),
+    /** When work that held a message in this session last ran past its limit. */
+    heldTooLongAt: new Map<string, number>(),
   }),
   (current) => {
     for (const session of current.sessions.values()) {
@@ -48,6 +51,7 @@ const state = resolveGlobalSingleton(
         owner.controller.abort(createAbortError("Session maintenance stopped with its host"));
       }
     }
+    current.heldTooLongAt.clear();
   },
 );
 
@@ -111,12 +115,19 @@ function waitsForCurrentTurn(owner: MaintenanceOwner): boolean {
   );
 }
 
+// A day summary takes about 45 s, 51 s at most (2026-12).
+export const HELD_MESSAGE_MAX_MS = 90_000;
+// One message waits in vain for work that hangs, not every message after it.
+const HELD_TOO_LONG_PAUSE_MS = 60 * 60_000;
+
 /** Tracks a producer's real completion; cancellation never releases a writer early. */
 export function createSessionMaintenanceOwner(params: {
   sessionKey: string;
   preemptible?: boolean;
   /** Stops as soon as a person's message is registered, not only once its turn begins. */
   yieldsToMessage?: boolean;
+  /** Once running, a turn waits for this work (at most `HELD_MESSAGE_MAX_MS`) instead of stopping it. */
+  holdsMessages?: boolean;
   target?: SessionTarget;
   abortSignal?: AbortSignal;
 }) {
@@ -145,6 +156,9 @@ export function createSessionMaintenanceOwner(params: {
     predecessors: independentOwners(session, ancestors),
     preemptible: params.preemptible === true,
     yieldsToMessage: params.yieldsToMessage === true,
+    holdsMessages:
+      params.holdsMessages === true &&
+      Date.now() - (state.heldTooLongAt.get(key) ?? 0) > HELD_TOO_LONG_PAUSE_MS,
     running: params.preemptible !== true,
     target: params.target,
   };
@@ -214,6 +228,8 @@ export function createSessionMaintenanceOwner(params: {
   };
 }
 
+const holdsNow = (owner: MaintenanceOwner): boolean => owner.holdsMessages && owner.running;
+
 /** Reserve foreground priority before queueing so optional work cannot seize its lane. */
 export async function beginForegroundSessionMaintenance(sessionKey?: string): Promise<() => void> {
   const key = sessionKey?.trim();
@@ -239,10 +255,18 @@ export async function beginForegroundSessionMaintenance(sessionKey?: string): Pr
   const current = state.current.getStore();
   const existing = independentOwners(session, current);
   const optional = existing.filter((owner) => owner.preemptible);
-  for (const owner of optional) {
+  const yieldToTurn = (owner: MaintenanceOwner) =>
     owner.controller.abort(createAbortError("Session maintenance yielded to a foreground turn"));
-  }
+  const held = optional.filter(holdsNow);
+  optional.filter((owner) => !holdsNow(owner)).forEach(yieldToTurn);
+  const heldTooLong = held.length
+    ? setTimeout(() => {
+        state.heldTooLongAt.set(key, Date.now());
+        held.forEach(yieldToTurn);
+      }, HELD_MESSAGE_MAX_MS)
+    : undefined;
   await Promise.all(existing.map((owner) => owner.done));
+  clearTimeout(heldTooLong);
   return release;
 }
 
@@ -253,7 +277,7 @@ export async function beginForegroundSessionMaintenance(sessionKey?: string): Pr
  */
 export function yieldSessionMaintenanceToMessage(sessionKey: string): void {
   for (const owner of state.sessions.get(sessionKey.trim())?.owners ?? []) {
-    if (owner.yieldsToMessage) {
+    if (owner.yieldsToMessage && !holdsNow(owner)) {
       owner.controller.abort(createAbortError("Session maintenance yielded to a message"));
     }
   }
