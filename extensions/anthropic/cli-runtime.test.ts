@@ -1152,6 +1152,31 @@ describe("Claude native stdio boundary", () => {
     );
   });
 
+  it("replaces a process that hangs in its start, once, before the prompt is sent", async ({ signal }) => {
+    const stages: string[] = [];
+    const context = await createContext("hung-start", {
+      sessionId: SESSION_ID,
+      onStartupStage: (stage) => stages.push(stage.name),
+    });
+    const records: Record<string, unknown>[] = [];
+    for await (const record of executeClaudeCli(
+      withClaudeCliTestDeadline(context),
+      undefined,
+      500,
+    )) {
+      records.push(record);
+    }
+    const detail = resultDetail(records);
+    const hungPid = Number(await readFile(fixtureFile(context, "start.hung"), "utf8"));
+    expect(detail.turn).toBe(1);
+    expect(detail.pid).not.toBe(hungPid);
+    await waitForProcessExit([hungPid], signal);
+    expect(stages.filter((name) => name === "cli-process-init")).toHaveLength(2);
+
+    const next = resultDetail(await collect(context, { useResume: true }));
+    expect(next).toMatchObject({ pid: detail.pid, turn: 2 });
+  });
+
   it("frames large records across UTF-8 byte boundaries", async () => {
     const records = await collect(await createContext("large-split-record"));
     expect(records).toContainEqual({

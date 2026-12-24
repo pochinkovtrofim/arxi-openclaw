@@ -103,6 +103,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (message.type === "control_request" && message.request.subtype === "initialize") {
     initialize = message.request;
     hooks = initialize.hooks;
+    if (scenario === "hung-start" && !existsSync("start.hung")) {
+      writeFileSync("start.hung", String(process.pid));
+      continue;
+    }
     if (scenario === "revoked-initialize") {
       ready("initialize.ready");
       while (!existsSync("initialize.release")) await delay(5);
