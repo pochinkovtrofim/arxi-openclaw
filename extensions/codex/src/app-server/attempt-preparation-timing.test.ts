@@ -48,6 +48,32 @@ describe("Codex attempt preparation timing", () => {
     ]);
   });
 
+  it("times a compaction that a notification reports outside the run's scope", async () => {
+    let nowMs = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    vi.spyOn(diagnostics, "areDiagnosticsEnabledForProcess").mockReturnValue(true);
+    const reported: Extract<diagnostics.DiagnosticEventPayload, { type: "context.stages" }>[] = [];
+    const unsubscribe = diagnostics.onInternalDiagnosticEvent((event) => {
+      if (event.type === "context.stages") {
+        reported.push(event);
+      }
+    });
+    const runTrace = diagnostics.createDiagnosticTraceContext();
+    const { timeCompaction } = runWithDiagnosticTraceContext(runTrace, () =>
+      createCodexAttemptPreparationTiming({ runId: "run-1", sessionId: "s-1" }),
+    );
+    nowMs += 50;
+    const report = timeCompaction();
+    nowMs += 9_000;
+    report("native-compaction-done");
+    await diagnostics.waitForDiagnosticEventsDrained();
+    unsubscribe();
+    expect(reported.map(({ stages }) => stages)).toEqual([
+      [{ name: "native-compaction-done", startedAt: 1_050, endedAt: 10_050 }],
+    ]);
+    expect(reported[0]?.trace?.parentSpanId).toBe(runTrace.spanId);
+  });
+
   it("reports the run's tail after the native turn, contiguous, on the run's span", async () => {
     let nowMs = 5_000;
     vi.spyOn(Date, "now").mockImplementation(() => nowMs);

@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { withPrepStages } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { upsertAuthProfile } from "openclaw/plugin-sdk/provider-auth";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import {
@@ -9,6 +10,7 @@ import {
   awaitGateBeforeSettlement,
   withinTest,
 } from "openclaw/plugin-sdk/test-fixtures";
+import { createStageTimingTracker } from "openclaw/plugin-sdk/time-runtime";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { CodexPluginConfig } from "./config.js";
 import { createCodexAppServerModelCatalog } from "./model-catalog.js";
@@ -201,7 +203,7 @@ process.stdin.on("end", () => process.exit(0));
     }
   });
 
-  it("serves an expired catalog at once and refreshes it off the turn", async () => {
+  it("serves an expired catalog at once, refreshes it off the turn and names why it lists again", async () => {
     const root = dirs.make();
     const agentDir = path.join(root, "agent");
     const executable = path.join(root, "catalog.mjs");
@@ -245,6 +247,11 @@ process.stdin.on("end", () => process.exit(0));
     const params = { config: {}, agentId: "main", agentDir, workspaceDir: root };
     const catalog = createCodexAppServerModelCatalog("codex");
     const ids = (result: { entries: { id: string }[] }) => result.entries.map((entry) => entry.id);
+    const waitedFor = async (config: object) => {
+      const tracker = createStageTimingTracker();
+      await withPrepStages(tracker, () => catalog.load({ ...params, config }, pluginConfig));
+      return tracker.snapshot().stages.map(({ name }) => name);
+    };
     try {
       vi.useFakeTimers({ toFake: ["performance"] });
       expect(ids(await catalog.load(params, pluginConfig))).toEqual(["synthetic-model-1"]);
@@ -258,6 +265,10 @@ process.stdin.on("end", () => process.exit(0));
         expect(ids(await catalog.load(params, pluginConfig))).toEqual(["synthetic-model-2"]),
       );
       expect(await fs.readFile(lists, "utf8")).toBe("2");
+      expect(await waitedFor(params.config)).toEqual(["codex-list-reused"]);
+      expect(await waitedFor({})).toEqual(["codex-list-config"]);
+      await clearSharedCodexAppServerClientAndWait();
+      expect(await waitedFor(params.config)).toEqual(["codex-list-client"]);
     } finally {
       vi.useRealTimers();
       catalog.dispose();

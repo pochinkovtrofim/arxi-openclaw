@@ -39,9 +39,9 @@ import {
 } from "./hook-isolation.js";
 import { createModelHookBindings } from "./hook-model.js";
 import {
+  hookStageName,
   hookTimingLabel,
   isTimedHookPhase,
-  promptHookStageName,
   recordHookPhaseTiming,
 } from "./hook-phase-timing.js";
 import { createPluginSystemContextLimiter, mergeAgentTurnPrepare } from "./hook-prompt-context.js";
@@ -589,13 +589,21 @@ export function createHookRunner(
           const startedAt = timedRunId ? Date.now() : 0;
           let timedOut = false;
           try {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
-                handlerEvent,
-                projectHookTurnTaint(hookName, handlerContext),
-              ),
-            );
-            outcome = await awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
+            const invoke = () => {
+              const promise = selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
+                  handlerEvent,
+                  projectHookTurnTaint(hookName, handlerContext),
+                ),
+              );
+              return awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
+            };
+            outcome = await (isTimedHookPhase(hookName)
+              ? measurePrepStage(
+                  hookStageName(hookName, hookTimingLabel(current, hookIndex)),
+                  invoke,
+                )
+              : invoke());
           } catch (err) {
             timedOut = err instanceof HookTimeoutError;
             throw err;
@@ -742,7 +750,7 @@ export function createHookRunner(
           try {
             // Each prompt hook is a measured step of the run's preparation, so a trace
             // names the one the first model request waited for.
-            outcome = await measurePrepStage(promptHookStageName(label), () =>
+            outcome = await measurePrepStage(hookStageName(hookName, label), () =>
               awaitHook(
                 current,
                 selection.invoke(current, () => current.handler(dispatchEvent, handlerContext)),

@@ -3,6 +3,7 @@ import {
   type AgentHarnessModelCatalogParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
+import { measurePrepStage } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   resolveCodexAppServerAuthProfileId,
@@ -88,6 +89,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
   const scopeKey = (params: AgentHarnessModelCatalogParams) =>
     JSON.stringify([params.agentId, params.agentDir, params.workspaceDir]);
   const refreshes = new WeakMap<Map<string, Observation>, Set<string>>();
+  // Scopes listed under any config: a new config object drops every observation of the last one.
+  const listedScopes = new Set<string>();
   let disposed = false;
   return {
     dispose() {
@@ -200,26 +203,50 @@ export function createCodexAppServerModelCatalog(runtime: string) {
                 reusable.isCurrent()
               ) {
                 if (performance.now() - reusable.listedAt < CODEX_MODEL_CACHE_TTL_MS) {
-                  return reusable;
+                  return await measurePrepStage("codex-list-reused", async () => reusable);
                 }
                 // A turn waited 0.7-2.4 s on the expired catalog's network refetch. Serve the
                 // same client's and account's last list now and refetch it off the turn.
                 if (allowStale) {
                   staleServed = true;
-                  return reusable;
+                  return await measurePrepStage("codex-list-reused-stale", async () => reusable);
                 }
               }
+              // The turn's trace names why the last list was refused, so the cause can be fixed.
+              const refused = !previous
+                ? listedScopes.has(key)
+                  ? "config"
+                  : "first"
+                : !previous.discovery
+                  ? "unsettled"
+                  : previous.pluginConfig !== pluginConfig
+                    ? "plugin-config"
+                    : !reusable
+                      ? "profile"
+                      : reusable.client !== client
+                        ? "client"
+                        : reusable.account !== account
+                          ? "account"
+                          : reusable.isCurrent()
+                            ? "expired"
+                            : "revision";
               const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
               const listedAt = performance.now();
-              const listed = await listAllCodexAppServerModels({
-                request,
-                limit: 100,
-                includeHidden: true,
-              });
-              const settled = await request<CodexGetAccountResponse>({
-                method: "account/read",
-                requestParams: { refreshToken: false },
-              });
+              const { listed, settled } = await measurePrepStage(
+                `codex-list-${refused}`,
+                async () => ({
+                  listed: await listAllCodexAppServerModels({
+                    request,
+                    limit: 100,
+                    includeHidden: true,
+                  }),
+                  settled: await request<CodexGetAccountResponse>({
+                    method: "account/read",
+                    requestParams: { refreshToken: false },
+                  }),
+                }),
+              );
+              listedScopes.add(key);
               const observedType = settled.account?.type;
               const accountType = settled.requiresOpenaiAuth
                 ? observedType === "apiKey" || observedType === "chatgpt"

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2,
@@ -41,6 +42,8 @@ export function createCodexAttemptPreparationTiming(
     ...stageIdentity,
     finalStage: "native-turn-handoff",
   });
+  // Codex notifications arrive outside the run's scope; what they time still hangs off its span.
+  const inRunScope = AsyncLocalStorage.snapshot();
   const profilerEnabled = isCodexAppServerProfilerEnabled(params.config);
   const totalWarnMs = profilerEnabled ? 1_000 : 10_000;
   const stageWarnMs = profilerEnabled ? 500 : 5_000;
@@ -129,6 +132,11 @@ export function createCodexAttemptPreparationTiming(
         done,
       };
     },
+    /** Times a compaction Codex started inside this answer; the caller names how it ended. */
+    timeCompaction: () =>
+      inRunScope(() =>
+        createRunPrepStageReporter({ tracker: createStageTimingTracker(), ...stageIdentity }),
+      ),
     /**
      * Times the native turn/start request, which runs from the model call's
      * start to the point the native runtime has accepted the turn. The first

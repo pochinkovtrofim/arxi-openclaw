@@ -127,6 +127,27 @@ describe("CodexAppServerEventProjector terminal errors", () => {
   async function compactionFixture(onContextCompacted = vi.fn()) {
     return { ...(await fixture.observe({}, { onContextCompacted })), onContextCompacted };
   }
+  it("reports each compaction once, by how it ended, even without its start", async () => {
+    const reported: string[] = [];
+    let started = 0;
+    const projector = await createProjector(undefined, {
+      timeCompaction: () => {
+        started += 1;
+        return (stage) => reported.push(`${started}:${stage}`);
+      },
+    });
+    await compaction(projector, "started", "whole");
+    await compaction(projector, "started", "whole");
+    await compaction(projector, "completed", "whole");
+    await compaction(projector, "completed", "unannounced");
+    await compaction(projector, "started", "cut");
+    await projector.closeProjection();
+    expect(reported).toEqual([
+      "1:native-compaction-done",
+      "2:native-compaction-done",
+      "3:native-compaction-cut",
+    ]);
+  });
   async function misalignmentProjector(
     detailedExplanation: string | undefined,
     steer: { message: string } | undefined,
