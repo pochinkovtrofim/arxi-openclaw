@@ -77,11 +77,13 @@ function expectDiscordTransportCustody(entry: SessionEntry | undefined) {
   expect(marker).toEqual({
     kind: "transport-only",
     intentId: expect.any(String),
+    sourceRunId: expect.any(String),
     deliveries: [{ id: expect.any(String), state: "prepared" }],
     createdAt: expect.any(Number),
     context: { channel: "discord", to: "discord:dm:123", accountId: "main" },
   });
   expect(marker.intentId).not.toBe("");
+  expect(marker.sourceRunId).not.toBe("");
   expect(marker.deliveries?.[0]?.id).not.toBe("");
   return marker;
 }

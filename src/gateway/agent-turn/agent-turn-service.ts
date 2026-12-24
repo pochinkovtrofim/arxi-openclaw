@@ -47,7 +47,7 @@ import {
 } from "./agent-session-persist.js";
 import {
   rejoinSteeredMessages,
-  replayAnsweredSteer,
+  replayAnsweredMessage,
   replaySteeredAgentTurn,
 } from "./agent-steer.js";
 import { finishAgentTurnPreparation } from "./agent-turn-admission-cleanup.js";
@@ -440,7 +440,7 @@ export function createAgentTurnService(
               storePath,
             };
             const { idempotencyKey } = request;
-            if (await replayAnsweredSteer({ idempotencyKey, scope, entry, context, io })) {
+            if (await replayAnsweredMessage({ idempotencyKey, scope, entry, context, io })) {
               return;
             }
             rejoined = await rejoinSteeredMessages({ runId, scope, entry, context });

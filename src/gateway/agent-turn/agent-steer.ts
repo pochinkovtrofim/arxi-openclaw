@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   ErrorCodes,
   errorShape,
+  GatewayErrorDetailCodes,
   type AgentSteerParams,
   type AgentSteerResult,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -85,34 +86,53 @@ export function replaySteeredAgentTurn(params: {
   return true;
 }
 
-type AnsweredSteer = {
+type AnsweredMessage = {
   idempotencyKey: string;
   scope: PendingInputScope;
   entry: InternalSessionEntry;
   context: Pick<GatewayRequestContext, "dedupe" | "logGateway">;
 };
 
+/** The run that answers a message, and whether its reply has reached the host yet. */
+type FinishedAnswer = { runId: string; arrived: boolean };
+
 /**
- * A restart forgets the receipt above, but the transcript keeps the joined message
- * and the reply. The reply is `settled`: this Gateway never ran that run, so nobody
- * can wait for it. On any doubt the message runs, since a repeat beats a loss.
+ * A restart forgets the receipt above and every finished run, but the transcript keeps
+ * the joined message and the reply, and the session keeps the delivery of the last reply.
+ * An answer that arrived is `settled`: this Gateway never ran that run, so nobody can
+ * wait for it. While the delivery queue still holds it, the caller keeps the message and
+ * asks again; the detail code says that this wait is not a stuck Gateway. On any doubt the message runs, since a repeat beats a loss.
  */
-export async function replayAnsweredSteer(
-  params: AnsweredSteer & { io: Pick<AgentTurnIo, "emitAcceptance"> },
+export async function replayAnsweredMessage(
+  params: AnsweredMessage & { io: Pick<AgentTurnIo, "emitAcceptance"> },
 ): Promise<boolean> {
-  const runId = await findAnsweringRun(params).catch((error: unknown) => {
+  const answer = await findFinishedAnswer(params).catch((error: unknown) => {
     params.context.logGateway.warn(
-      `agent.steer replay from the transcript failed: ${formatForLog(error)}`,
+      `agent replay from the transcript failed: ${formatForLog(error)}`,
     );
     return undefined;
   });
-  if (!runId) {
+  if (!answer) {
     return false;
   }
-  params.io.emitAcceptance(
-    [true, { runId, status: "ok", steered: true, settled: true }, undefined],
-    { cached: true, runId },
-  );
+  const { runId, arrived } = answer;
+  if (!arrived) {
+    params.io.emitAcceptance([
+      false,
+      undefined,
+      errorShape(ErrorCodes.UNAVAILABLE, "the reply to this message is still being delivered", {
+        retryable: true,
+        retryAfterMs: 1000,
+        details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
+      }),
+    ]);
+    return true;
+  }
+  const steered = runId === params.idempotencyKey ? {} : { steered: true };
+  params.io.emitAcceptance([true, { runId, status: "ok", ...steered, settled: true }, undefined], {
+    cached: true,
+    runId,
+  });
   return true;
 }
 
@@ -205,6 +225,18 @@ function isFinalToolReply(message: Record<string, unknown>): boolean {
   return delivery?.kind === "message-tool-source-reply" && delivery.final !== false;
 }
 
+/** Nothing vouches for a reply that never reached the queue or whose delivery failed. */
+function readReplyDelivery(
+  { deliveries = [] }: NonNullable<InternalSessionEntry["pendingFinalDelivery"]>,
+  runId: string,
+): FinishedAnswer | undefined {
+  if (deliveries.some(({ state }) => state === "queued")) {
+    return { runId, arrived: false };
+  }
+  const arrived = deliveries.length > 0 && deliveries.every(({ state }) => state === "delivered");
+  return arrived ? { runId, arrived } : undefined;
+}
+
 function lastStartedRun(entry: InternalSessionEntry): string | undefined {
   return entry.lifecycleRunId ?? entry.lastRunId;
 }
@@ -218,12 +250,16 @@ function isFinishedReply(event: unknown, runId: string): boolean {
   );
 }
 
-async function findAnsweringRun({
+async function findFinishedAnswer({
   idempotencyKey,
   scope,
   entry,
   context,
-}: AnsweredSteer): Promise<string | undefined> {
+}: AnsweredMessage): Promise<FinishedAnswer | undefined> {
+  const lastReply = entry.pendingFinalDelivery;
+  if (lastReply?.sourceRunId === idempotencyKey) {
+    return readReplyDelivery(lastReply, idempotencyKey);
+  }
   const joined = await readSessionSubmittedInput(
     scope,
     buildRunUserTurnIdempotencyKey(idempotencyKey),
@@ -240,10 +276,7 @@ async function findAnsweringRun({
     (lastStartedRun(entry) === runId &&
       entry.startedAt !== undefined &&
       entry.startedAt > joined.message.timestamp);
-  const replyUnsent = entry.pendingFinalDelivery?.deliveries?.some(
-    ({ state }) => state === "prepared",
-  );
-  if (ranAgain || replyUnsent) {
+  if (ranAgain) {
     return undefined;
   }
   const tail = await readSessionTranscriptBoundedMessageTailPageAsync(scope, {
@@ -255,7 +288,13 @@ async function findAnsweringRun({
   const answered = tail.events.some(
     ({ event, seq }) => seq > joinedSeq && isFinishedReply(event, runId),
   );
-  return answered ? runId : undefined;
+  if (!answered) {
+    return undefined;
+  }
+  // A run clears the mark of its own delivered reply; an older mark does not name its run.
+  return lastReply && (lastReply.sourceRunId ?? runId) === runId
+    ? readReplyDelivery(lastReply, runId)
+    : { runId, arrived: true };
 }
 
 function notSteerable(reason: string, extra?: { activeRunId?: string }): AgentSteerResult {

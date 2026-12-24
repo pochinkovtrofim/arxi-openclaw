@@ -227,6 +227,7 @@ it.each(
     const marker = await persistMarker(target, entry, payloads, {
       deliveryContext: { channel: "matrix", to: "!restart:example" },
       commandOwnerReference: owner.recoveryReference ?? null,
+      sourceRunId: "external:restart-final",
     });
     expect(marker.pendingFinalDeliveryMarkerPersisted).toBe(true);
     const entered = createDeferred();
@@ -441,13 +442,16 @@ it.each(
         expect(markerKind).toBe("transport-only");
       }
       if (mayRecover) {
-        expect(loadSessionEntry(target)?.pendingFinalDelivery?.deliveries).toEqual([
-          {
-            id: expect.any(String),
-            state: "delivered",
-            receipt: { platformMessageId: "delivered-final-2", resultCount: 2 },
-          },
-        ]);
+        expect(loadSessionEntry(target)?.pendingFinalDelivery).toMatchObject({
+          sourceRunId: "external:restart-final",
+          deliveries: [
+            {
+              id: expect.any(String),
+              state: "delivered",
+              receipt: { platformMessageId: "delivered-final-2", resultCount: 2 },
+            },
+          ],
+        });
       }
       // Re-enter recovery after settlement; neither success nor revocation may replay.
       await recover();

@@ -293,6 +293,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       payloads: selectSourceDeliverablePayloads(payloads, params.opts),
       deliveryContext: params.currentRunDeliveryContext,
       runOwnedSessionId,
+      sourceRunId: runId,
     });
     settleStages?.mark("delivery_marker");
     sessionEntry = pendingFinalDeliveryMarker.sessionEntry;

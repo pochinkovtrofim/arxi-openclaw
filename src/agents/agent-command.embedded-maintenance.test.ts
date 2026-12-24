@@ -739,6 +739,7 @@ describe("agentCommand embedded maintenance", () => {
         deliveries: [{ id: expect.any(String), state: "prepared" }],
         createdAt: expect.any(Number),
         context: { channel: "discord", to: "discord:dm:123", accountId: "main" },
+        sourceRunId: "external:room-message",
       });
       expect(pendingFinalDelivery?.intentId).not.toBe("");
       expect(pendingFinalDelivery?.deliveries?.[0]?.id).not.toBe("");
@@ -757,6 +758,7 @@ describe("agentCommand embedded maintenance", () => {
     await expect(
       agentCommand({
         message: "room message",
+        runId: "external:room-message",
         sessionId,
         sessionKey,
         cwd: state.workspaceDir,

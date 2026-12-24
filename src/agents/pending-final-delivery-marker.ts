@@ -31,6 +31,7 @@ type PersistPendingFinalDeliveryMarkerParams = {
   payloads: ReplyPayload[];
   deliveryContext?: DeliveryContext;
   runOwnedSessionId: string;
+  sourceRunId?: string;
   commandOwnerReference?: CommandOwnerAssertion["recoveryReference"];
   assertCurrent?: () => void;
 };
@@ -100,6 +101,7 @@ export async function persistPendingFinalDeliveryMarker(
           deliveries: [{ id: deliveryId, state: "prepared" as const }],
           createdAt: now,
           context: params.deliveryContext,
+          ...(params.sourceRunId ? { sourceRunId: params.sourceRunId } : {}),
         },
         updatedAt: Math.max(current.updatedAt, now),
       };

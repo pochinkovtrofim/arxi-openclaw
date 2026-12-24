@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
-import { appendTranscriptMessages } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessages,
+  patchSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
   agentCommandMock,
@@ -84,6 +87,24 @@ function createTurn() {
 
 type Turn = ReturnType<typeof createTurn>;
 
+type DeliveryState = "prepared" | "queued" | "delivered" | "suppressed" | "unknown";
+
+/** What the session keeps of the last finished reply; before `sourceRunId` it did not name its run. */
+function replyMark(
+  state: DeliveryState,
+  sourceRunId?: string,
+): Pick<InternalSessionEntry, "pendingFinalDelivery"> {
+  return {
+    pendingFinalDelivery: {
+      kind: "transport-only",
+      intentId: "intent",
+      createdAt: 3_050,
+      ...(sourceRunId ? { sourceRunId } : {}),
+      deliveries: [{ id: "delivery", state }],
+    },
+  };
+}
+
 /** The copy that a final reply sent with the message tool leaves behind. */
 const toolReply = {
   role: "assistant",
@@ -163,18 +184,13 @@ test.each<[string, (turn: Turn) => object[], Partial<InternalSessionEntry>?]>([
     ({ original, joined, reply }) => [original, joined, reply],
     { startedAt: joinedAt + 1 },
   ],
-  [
-    "the reply never reached delivery",
-    ({ original, joined, reply }) => [original, joined, reply],
-    {
-      pendingFinalDelivery: {
-        kind: "transport-only",
-        intentId: "intent",
-        createdAt: 3_050,
-        deliveries: [{ id: "delivery", state: "prepared" }],
-      },
-    },
-  ],
+  ...(["prepared", "suppressed", "unknown"] as const).map(
+    (state): [string, (turn: Turn) => object[], Partial<InternalSessionEntry>] => [
+      `the delivery of the reply is ${state}`,
+      ({ original, joined, reply }) => [original, joined, reply],
+      replyMark(state),
+    ],
+  ),
 ])("runs a joined message again when %s", async (_name, messages, entry) => {
   const turn = createTurn();
   await restore(messages(turn), { ...turn.finished, ...entry });
@@ -183,6 +199,71 @@ test.each<[string, (turn: Turn) => object[], Partial<InternalSessionEntry>?]>([
   const accepted = await sendAgain(turn.joinedKey, turn.joined.content);
 
   expect(accepted.payload).toMatchObject({ runId: turn.joinedKey });
+  await started;
+});
+
+test.each([true, false])(
+  "a reply still in the delivery queue is waited for, then answers (names its run: %s)",
+  async (namesItsRun) => {
+    const { originalRun, joinedKey, original, joined, reply } = createTurn();
+    const markOf = (state: DeliveryState) =>
+      replyMark(state, namesItsRun ? originalRun : undefined);
+    await restore([original, joined, reply], {
+      lifecycleRunId: originalRun,
+      startedAt: 1_500,
+      ...markOf("queued"),
+    });
+    const offers = namesItsRun
+      ? [
+          { key: originalRun, text: original.content, answer: { runId: originalRun } },
+          { key: joinedKey, text: joined.content, answer: { runId: originalRun, steered: true } },
+        ]
+      : [{ key: joinedKey, text: joined.content, answer: { runId: originalRun, steered: true } }];
+
+    for (const { key, text } of offers) {
+      expect((await sendAgain(key, text)).error).toMatchObject({
+        code: "UNAVAILABLE",
+        retryable: true,
+        details: { code: "OUTBOUND_DELIVERY_QUEUED" },
+      });
+    }
+    await patchSessionEntryCore(
+      { agentId: "main", sessionKey, storePath: testState.sessionStorePath! },
+      () => markOf("delivered"),
+    );
+    for (const { key, text, answer } of offers) {
+      expect((await sendAgain(key, text)).payload).toEqual({
+        ...answer,
+        status: "ok",
+        settled: true,
+      });
+    }
+    expect(agentCommandMock).not.toHaveBeenCalled();
+  },
+);
+
+test.each<[string, (turn: Turn) => ReturnType<typeof replyMark>]>([
+  ...(["prepared", "suppressed", "unknown"] as const).map(
+    (state): [string, (turn: Turn) => ReturnType<typeof replyMark>] => [
+      `${state}`,
+      ({ originalRun }) => replyMark(state, originalRun),
+    ],
+  ),
+  ["delivered for another run", () => replyMark("delivered", "external:other")],
+  ["delivered for a run it does not name", () => replyMark("delivered")],
+])("a run starts again when the last reply was %s", async (_name, mark) => {
+  const turn = createTurn();
+  const { originalRun, original, reply } = turn;
+  await restore([original, reply], {
+    lifecycleRunId: originalRun,
+    startedAt: 1_500,
+    ...mark(turn),
+  });
+  const started = nextRequest();
+
+  const accepted = await sendAgain(originalRun, original.content);
+
+  expect(accepted.payload).toMatchObject({ runId: originalRun, status: "accepted" });
   await started;
 });
 
