@@ -210,16 +210,67 @@ it("holds a turn behind running work that asks for it, and stops that work befor
   check("summary:start summary:done foreground");
 });
 
+const hang = async (current: { signal: AbortSignal; assertCurrent: () => void }) => {
+  await new Promise<void>((resolve) => {
+    current.signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  current.assertCurrent();
+};
+
+it("counts a held message's limit from its arrival, not from the turn that queues behind the work", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const holding = { preemptible: true, yieldsToMessage: true, holdsMessages: true };
+    const summary = start("summary", holding, hang);
+    const stopped = expect(summary.work).rejects.toMatchObject({ name: "AbortError" });
+    await wait("summary:start");
+    yieldSessionMaintenanceToMessage(sessionKey);
+    await vi.advanceTimersByTimeAsync(HELD_MESSAGE_MAX_MS / 2);
+    yieldSessionMaintenanceToMessage(sessionKey);
+    const admission = foreground();
+    await vi.advanceTimersByTimeAsync(HELD_MESSAGE_MAX_MS / 2 - 1);
+    expect(summary.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(summary.signal.aborted).toBe(true);
+    (await admission)();
+    await stopped;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not blame work that ended in time for other work the turn still waits for", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const holding = { preemptible: true, holdsMessages: true };
+    const summary = start("summary", holding, () => wait("finish"));
+    const other = start("other", {}, () => wait("other:finish"));
+    await wait("summary:start");
+    const admission = foreground();
+    release("finish");
+    await summary.work;
+    await vi.advanceTimersByTimeAsync(HELD_MESSAGE_MAX_MS * 2);
+    release("other:finish");
+    await other.work;
+    (await admission)();
+
+    const next = start("next", holding, () => wait("next:finish"));
+    await wait("next:start");
+    const held = foreground();
+    await drainContinuations();
+    expect(next.signal.aborted).toBe(false);
+    release("next:finish");
+    await next.work;
+    (await held)();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("holds a turn no longer than its limit, and the next turn not at all", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
     const holding = { preemptible: true, holdsMessages: true };
-    const hang = async (current: { signal: AbortSignal; assertCurrent: () => void }) => {
-      await new Promise<void>((resolve) => {
-        current.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      current.assertCurrent();
-    };
     const first = start("first", holding, hang);
     const firstStopped = expect(first.work).rejects.toMatchObject({ name: "AbortError" });
     await wait("first:start");
