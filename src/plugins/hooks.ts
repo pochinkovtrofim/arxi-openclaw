@@ -753,7 +753,9 @@ export function createHookRunner(
             outcome = await measurePrepStage(hookStageName(hookName, label), () =>
               awaitHook(
                 current,
-                selection.invoke(current, () => current.handler(dispatchEvent, handlerContext)),
+                selection.invoke(current, () =>
+                  current.handler(dispatchEvent, projectHookTurnTaint(hookName, handlerContext)),
+                ),
                 modifyingHookTimeoutMsByHook[hookName],
               ),
             );
