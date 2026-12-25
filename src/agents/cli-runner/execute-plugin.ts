@@ -228,10 +228,7 @@ function createPluginUserInputHandler(params: {
     }
 
     const toolName = request.toolName.trim();
-    if (
-      !toolName ||
-      (run.cliToolAvailability && !run.cliToolAvailability.native.includes(toolName))
-    ) {
+    if (!toolName || !isCliNativeToolCallable(run, toolName, params.context.backendResolved)) {
       return cancelUserInput(
         toolName
           ? `OpenClaw cancelled operator input from ${toolName}: it is unavailable to this run.`

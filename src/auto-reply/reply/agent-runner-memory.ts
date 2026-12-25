@@ -158,6 +158,7 @@ export async function runSessionCompactionIfNeeded(
       isHeartbeat: false,
       nearContextBudget: params.nearContextBudget,
       onColdCacheNotDue: params.onColdCacheNotDue,
+      onCompactionStart: params.onCompactionStart,
       abortSignal: params.abortSignal,
       assertActive,
     });

@@ -8,6 +8,8 @@ import type { RunCliAgentParams } from "./types.js";
  * from scratch would rerun the plugins' prompt hooks, which count Owner messages and
  * hand out held observations; this keeps the last person turn's inputs and the
  * system part of its hook results instead, so the silent turn changes nothing else.
+ * After a restart no such process is left; the summary then resumes the native session
+ * with what the stored pause kept of that turn.
  */
 export type CliDaySummaryReplay = {
   params: Partial<RunCliAgentParams>;
@@ -53,6 +55,36 @@ const TURN_ONLY_KEYS = new Set<string>([
   "operatorAuthority",
   "toolAuthorityFingerprint",
 ]);
+
+/**
+ * What a later process needs to continue the conversation. The prompt and the tools stay out:
+ * they only matter to a prompt cache, and that process has none. So does the sender's
+ * authority: a summary calls no tool.
+ */
+const DURABLE_TURN_KEYS = [
+  "agentId",
+  "agentDir",
+  "sessionFile",
+  "storePath",
+  "workspaceDir",
+  "cwd",
+  "provider",
+  "model",
+  "modelProvider",
+  "requesterModel",
+  "nativeModelId",
+  "modelContextWindow",
+  "modelContextTokens",
+  "authProfileId",
+  "thinkLevel",
+  "messageChannel",
+  "messageProvider",
+  "agentAccountId",
+  "chatType",
+] as const satisfies readonly (keyof RunCliAgentParams)[];
+export type DurableCliDayTurn = Partial<
+  Pick<RunCliAgentParams, (typeof DURABLE_TURN_KEYS)[number]>
+>;
 
 const MAX_PLAIN_DEPTH = 4;
 const MAX_REPLAYS = 32;
@@ -121,8 +153,7 @@ export function rememberCliDaySummaryReplay(
       kept[name] = value;
     }
   }
-  replays.delete(key);
-  replays.set(key, {
+  storeCliDaySummaryReplay(key, {
     params: kept as Partial<RunCliAgentParams>,
     // Only the parts that shape the process: the system prompt and the tool list.
     hookResult: {
@@ -137,6 +168,11 @@ export function rememberCliDaySummaryReplay(
       hasPendingNonPromptBuildContext: false,
     },
   });
+}
+
+function storeCliDaySummaryReplay(key: string, replay: CliDaySummaryReplay): void {
+  replays.delete(key);
+  replays.set(key, replay);
   if (replays.size > MAX_REPLAYS) {
     const oldest = replays.keys().next().value;
     if (oldest !== undefined) {
@@ -150,6 +186,34 @@ export function readCliDaySummaryReplay(params: {
 }): CliDaySummaryReplay | undefined {
   const key = replayKey(params);
   return key ? replays.get(key) : undefined;
+}
+
+/** The part of the last person turn that outlives this process, or undefined without one. */
+export function readDurableCliDayTurn(params: {
+  sessionKey?: string;
+}): DurableCliDayTurn | undefined {
+  const turn = readCliDaySummaryReplay(params)?.params;
+  return (
+    turn &&
+    Object.fromEntries(
+      DURABLE_TURN_KEYS.flatMap((name) => (turn[name] === undefined ? [] : [[name, turn[name]]])),
+    )
+  );
+}
+
+/** Lets a summary continue a turn of an earlier process; this process's own turn wins. */
+export function restoreCliDaySummaryReplay(params: {
+  sessionKey: string;
+  turn: DurableCliDayTurn;
+  config: RunCliAgentParams["config"];
+}): void {
+  const { sessionKey, turn, config } = params;
+  if (!readCliDaySummaryReplay({ sessionKey })) {
+    storeCliDaySummaryReplay(sessionKey, {
+      params: { ...turn, sessionKey, trigger: "user", config },
+      hookResult: { hasPendingNonPromptBuildContext: false },
+    });
+  }
 }
 
 /** Test seam. */

@@ -24,13 +24,20 @@ export function resolveCliRuntimeToolsAllow(toolsAllow?: string[]): string[] | u
 /**
  * Whether a native call may run under the run's exact selection. A completion keeps the
  * ordinary native list for a stable prefix, but its requester cap is enforced per MCP
- * call, so a native tool that confers a capability is refused there.
+ * call, so a native tool that confers a capability is refused there. A control operation
+ * lists the turn's tools for the prompt cache and calls none; its MCP grant refuses too.
  */
 export function isCliNativeToolCallable(
-  run: Pick<RunCliAgentParams, "cliToolAvailability" | "trustedInternalHandoff">,
+  run: Pick<
+    RunCliAgentParams,
+    "cliToolAvailability" | "controlOperation" | "trustedInternalHandoff"
+  >,
   toolName: string,
   backend: Pick<ResolvedCliBackend, "projectNativeToolAuthority">,
 ): boolean {
+  if (run.controlOperation) {
+    return false;
+  }
   if (!run.cliToolAvailability) {
     return true;
   }

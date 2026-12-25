@@ -6,7 +6,11 @@ import {
 } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
-import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  isExcludedFromModelReplay,
+  isOpenClawAutomationResultMessage,
+  isTranscriptOnlyOpenClawAssistantMessage,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 import { resolveUserTimezone } from "../date-time.js";
 import type { SessionEntry } from "../sessions/session-manager.js";
 
@@ -48,10 +52,14 @@ export type CliDayTurn = {
   /** An internal trigger (background run), not the Owner's own words. */
   internal: boolean;
   assistantTexts: string[];
+  /** Ro said something in it, so its work gets a note. */
   finished: boolean;
+  /** Its question has an answer. A cut run may have said something and still owe one. */
+  answered: boolean;
 };
 
 export type CliDayCompactionPlan = {
+  /** The Owner day kept verbatim: today, or until its first turn the last day with one. */
   today: string;
   timeZone: string;
   dayStartHour: number;
@@ -67,6 +75,7 @@ export type CliDayCompactionPlan = {
   unnotedTurns: CliDayTurn[];
   /** First entry of today's turns, kept verbatim after the boundary. */
   firstTodayEntryId?: string;
+  /** When this chat's own model last ran: the age of its prompt cache. */
   lastActivityMs?: number;
   due: boolean;
 };
@@ -158,6 +167,11 @@ function entryMs(entry: SessionEntry): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function deliveryMirror(message: unknown): { kind?: unknown; final?: unknown } | undefined {
+  return (message as { openclawDeliveryMirror?: { kind?: unknown; final?: unknown } })
+    .openclawDeliveryMirror;
+}
+
 /**
  * Ro's words as the Owner saw them. A reply sent through the message tool, or a message
  * a background run delivered, exists only as a transcript-only row; other such rows
@@ -167,10 +181,37 @@ function isCliDayVisibleAssistantRow(message: unknown): boolean {
   if (!isTranscriptOnlyOpenClawAssistantMessage(message)) {
     return true;
   }
-  const row = message as { model?: unknown; openclawDeliveryMirror?: { kind?: unknown } };
   return (
-    row.model === "gateway-injected" ||
-    row.openclawDeliveryMirror?.kind === "message-tool-source-reply"
+    (message as { model?: unknown }).model === "gateway-injected" ||
+    deliveryMirror(message)?.kind === "message-tool-source-reply"
+  );
+}
+
+/**
+ * A row another run put into this chat, such as a message Ro sent on her own. This chat's
+ * model did not run for it, so its prompt cache is as old as before.
+ */
+function isCliDayForeignRow(message: unknown): boolean {
+  return (
+    isOpenClawAutomationResultMessage(message) ||
+    (isExcludedFromModelReplay(message) &&
+      deliveryMirror(message)?.kind !== "message-tool-source-reply")
+  );
+}
+
+/**
+ * Whether a visible row answers the question before it. Another run's row, a progress message
+ * and the words of a run that was stopped or failed leave it open: after a restart the same
+ * message comes again, and its run goes on from what the cut one left in the native session.
+ */
+function isCliDayAnswer(message: unknown): boolean {
+  const { stopReason } = message as { stopReason?: unknown };
+  return (
+    !isCliDayForeignRow(message) &&
+    deliveryMirror(message)?.final !== false &&
+    stopReason !== "aborted" &&
+    stopReason !== "error" &&
+    stopReason !== "toolUse"
   );
 }
 
@@ -197,6 +238,7 @@ export function collectCliDayTurns(
         internal: provenance?.kind === "internal_system",
         assistantTexts: [],
         finished: false,
+        answered: false,
       };
       turns.push(current);
       continue;
@@ -216,6 +258,8 @@ export function collectCliDayTurns(
         internal: true,
         assistantTexts: [],
         finished: false,
+        // Nobody asked.
+        answered: true,
       };
       turns.push(current);
     }
@@ -224,6 +268,7 @@ export function collectCliDayTurns(
       current.assistantTexts.push(text);
     }
     current.finished = true;
+    current.answered ||= isCliDayAnswer(entry.message);
   }
   return turns;
 }
@@ -239,7 +284,6 @@ export function planCliDayCompaction(params: {
   const dayStartHour = params.dayStartHour ?? DEFAULT_CLI_DAY_START_HOUR;
   const separateDays = params.separateDays ?? DEFAULT_CLI_SEPARATE_DAYS;
   const { timeZone } = params;
-  const today = resolveOwnerDay(params.nowMs, timeZone, dayStartHour);
   const boundary = params.entries.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
   );
@@ -254,6 +298,11 @@ export function planCliDayCompaction(params: {
     dayStartHour,
     excludeEntryIds: params.excludeEntryIds,
   });
+  const lastTurn = turns.at(-1);
+  const calendarDay = resolveOwnerDay(params.nowMs, timeZone, dayStartHour);
+  // A pause that sleep carried into a new day: the boundary needs a turn to keep, so the
+  // last day stays verbatim until the new one has a turn of its own.
+  const today = lastTurn && lastTurn.day < calendarDay ? lastTurn.day : calendarDay;
   const byDay = new Map<string, CliDayTurn[]>();
   for (const turn of turns) {
     if (turn.day < today) {
@@ -270,9 +319,12 @@ export function planCliDayCompaction(params: {
     ...new Set([...(previous?.days ?? []).map((day) => day.date), ...pastDays.map((d) => d.date)]),
   ].toSorted();
   const overflowDates = allDates.slice(0, Math.max(0, allDates.length - separateDays));
-  const lastTurn = turns.at(-1);
   const lastActivityMs = params.entries.reduce<number | undefined>((latest, entry) => {
-    if (entry.type !== "message" || params.excludeEntryIds?.has(entry.id)) {
+    if (
+      entry.type !== "message" ||
+      params.excludeEntryIds?.has(entry.id) ||
+      isCliDayForeignRow(entry.message)
+    ) {
       return latest;
     }
     const ms = entryMs(entry);
@@ -290,9 +342,10 @@ export function planCliDayCompaction(params: {
     unnotedTurns,
     ...(todayTurns[0] ? { firstTodayEntryId: todayTurns[0].id } : {}),
     ...(lastActivityMs !== undefined ? { lastActivityMs } : {}),
-    // A turn still waiting for its answer is never condensed under it.
+    // A question still waiting for its answer is never condensed under it. One that a later
+    // turn followed is history: it no longer holds the conversation back.
     due:
-      (lastTurn === undefined || lastTurn.finished) &&
+      (lastTurn === undefined || lastTurn.answered) &&
       (pastDays.length > 0 || unnotedTurns.length > 0 || legacySummary !== undefined),
   };
 }
@@ -334,7 +387,7 @@ export function buildCliDaySummaryPrompt(plan: CliDayCompactionPlan): string {
   const lines: string[] = [
     "[Memory upkeep from OpenClaw, not from the Owner. Nobody sees this message or your answer. Do not call any tools and do not address the Owner; answer only with the JSON object described below.]",
     "",
-    `This conversation is about to be condensed. Afterwards today's messages stay word for word; each earlier day is kept only as your summary, and the work inside each of today's turns (tool calls, their results, your reasoning) only as your note. Write in the language you and the Owner use. Days are the Owner's: they run from ${String(plan.dayStartHour).padStart(2, "0")}:00 to ${String(plan.dayStartHour).padStart(2, "0")}:00, time zone ${plan.timeZone}.`,
+    `This conversation is about to be condensed. Afterwards the messages of ${formatOwnerDayLabel(plan.today)} stay word for word, with the work inside each of its turns (tool calls, their results, your reasoning) kept only as your note; each earlier day is kept only as your summary. Write in the language you and the Owner use. Days are the Owner's: they run from ${String(plan.dayStartHour).padStart(2, "0")}:00 to ${String(plan.dayStartHour).padStart(2, "0")}:00, time zone ${plan.timeZone}.`,
   ];
   if (separateDates.length > 0) {
     lines.push(
@@ -360,7 +413,7 @@ export function buildCliDaySummaryPrompt(plan: CliDayCompactionPlan): string {
   if (keys.size > 0) {
     lines.push(
       "",
-      "3. `turns`: for each of today's turns below, one line on the work you did inside it: what you looked up, changed or sent with tools and how it ended, with any file, link or id needed to continue. An empty string when you used no tools.",
+      `3. \`turns\`: for each turn of ${formatOwnerDayLabel(plan.today)} below, one line on the work you did inside it: what you looked up, changed or sent with tools and how it ended, with any file, link or id needed to continue. An empty string when you used no tools.`,
       ...[...keys.entries()].map(
         ([key, turn]) =>
           `- ${key} (${formatLocalTime(turn.startMs, plan.timeZone)}): ${
@@ -499,7 +552,7 @@ export function renderCliDayCompactionSummary(details: CliDayCompactionDetails):
 }
 
 /** Anthropic's long prompt-cache lifetime, the one the CLI conversation is written with. */
-export const CLI_DAY_CACHE_TTL_MS = 60 * 60_000;
+const CLI_DAY_CACHE_TTL_MS = 60 * 60_000;
 // Background day compaction runs this long into a pause, before the cache expires.
 const CLI_DAY_AHEAD_MS = CLI_DAY_CACHE_TTL_MS - 3 * 60_000;
 // The host may sleep a quiet VM after 30 minutes in the Owner's night, 00:00 to 08:00
