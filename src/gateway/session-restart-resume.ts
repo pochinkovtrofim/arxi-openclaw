@@ -49,6 +49,7 @@ import {
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { recordRestartResumeClaim } from "./session-restart-resume-claims.js";
 import {
   hasInterruptedCommittedRequesterSettleInput,
   prepareRestartCompletionCustody,
@@ -67,7 +68,6 @@ import {
   recordUnreachableYieldFailure,
 } from "./session-restart-resume-failure.js";
 import { createRestartResumeSummary } from "./session-restart-resume-log.js";
-import { recordRestartResumeClaim } from "./session-restart-resume-claims.js";
 import { buildGatewayRestartResumeText } from "./session-restart-resume-prompt.js";
 import {
   selectLiveRestartResumeSessions,
@@ -654,14 +654,17 @@ async function resumeRestartStore(
                   assertRecoveryCurrent();
                   requesterSignal?.throwIfAborted();
                 },
-                transcriptOnly: admissionStage !== "session-event",
+                acknowledgeOnly: admissionStage !== "session-event",
               });
             }
             summary.record(agentId, sessionKey, "admission-failed");
             await recordRestartResumeFailure({
               target: { ...target, agentId, sessionKey },
               entry,
-              runId: snapshotEntry.activeWriterRunId ?? snapshotEntry.lifecycleRunId,
+              runId:
+                snapshotEntry.activeWriterRunId ??
+                snapshotEntry.lifecycleRunId ??
+                marker.sourceRunId,
               admissionStage,
               error,
               signal,

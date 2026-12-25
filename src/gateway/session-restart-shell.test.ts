@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -8,7 +9,7 @@ import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js
 import { registerGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 
-it.each(["deliver", "replace-marker", "transcript-only"] as const)(
+it.each(["deliver", "replace-marker", "acknowledge-only"] as const)(
   "guards the original channel, thread and reply before handoff (%s)",
   async (mode) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -86,7 +87,7 @@ it.each(["deliver", "replace-marker", "transcript-only"] as const)(
           marker,
           entry: entry!,
           assertCurrent() {},
-          transcriptOnly: mode === "transcript-only",
+          acknowledgeOnly: mode === "acknowledge-only",
         });
         if (mode !== "replace-marker") {
           await expect(paused).resolves.toBe(true);
@@ -94,6 +95,11 @@ it.each(["deliver", "replace-marker", "transcript-only"] as const)(
           const recovered = await readSessionEntryReadOnlyInWorker(target);
           expect(recovered?.resumeAfterRestart).toBeUndefined();
           expect(recovered?.pendingShellCalls).toBeUndefined();
+          expect(
+            JSON.stringify(loadTranscriptEventsSync({ ...target, sessionId: "window" })).includes(
+              "The Gateway restarted",
+            ),
+          ).toBe(mode === "deliver");
         } else {
           await expect(paused).rejects.toThrow();
           expect(handedOff).toEqual([]);

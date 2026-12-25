@@ -10,8 +10,10 @@ import {
 import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import {
   loadSessionEntry,
+  patchSessionEntryCore,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveMcpLoopbackPolicyTools,
@@ -21,15 +23,22 @@ import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
+import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
+import {
+  buildRunUserTurnIdempotencyKey,
+  createUserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.js";
 import { readTranscriptMessages } from "../../sessions/user-turn-transcript.test-support.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import { runPreparedCliAgent } from "../cli-runner.js";
 import {
   createCliRunnerPrepareFixture,
   createTestCliSessionBinding,
   createTestMcpLoopbackClientGrant,
   createWeatherSkillFixture,
 } from "../cli-runner.test-helpers.js";
+import { applyCliSessionBindingResult } from "../cli-session.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { executePreparedCliRun } from "./execute.js";
 import { prepareCliRunContext } from "./prepare.js";
@@ -420,3 +429,119 @@ it.each([undefined, false])(
   "keeps a stored Claude conversation across the upgrade while excluding native customization (toolSearch=%s)",
   assertStoredConversationSurvivesUpgrade,
 );
+
+/** Accepts a message the way the Gateway does before it starts the run. */
+async function acceptMessage(runId: string, text: string) {
+  const { sessionTarget } = fixture.session;
+  const recorder = createUserTurnTranscriptRecorder({
+    input: { text, idempotencyKey: buildRunUserTurnIdempotencyKey(runId) },
+    target: { ...sessionTarget, sessionEntry: loadSessionEntry(sessionTarget) },
+  });
+  expect(await recorder.stageApproved?.({ runId, assertCurrent: () => {} })).toBe(true);
+  return recorder;
+}
+
+async function ask(runId: string, prompt: string) {
+  const { sessionTarget } = fixture.session;
+  const config: OpenClawConfig = { plugins: { enabled: false }, tools: { allow: ["read"] } };
+  setRuntimeConfigSnapshot(config);
+  const recorder = await acceptMessage(runId, prompt);
+  const sessionEntry = loadSessionEntry(sessionTarget);
+  const context = await fixture.prepare({
+    config,
+    sessionEntry,
+    sessionKey: sessionTarget.sessionKey,
+    storePath: sessionTarget.storePath,
+    cliSessionBinding: getCliSessionBinding(sessionEntry, "claude-cli"),
+    provider: "claude-cli",
+    model: "opus",
+    modelHasVision: false,
+    prompt,
+    runId,
+    timeoutMs: 30_000,
+    skillsSnapshot: { prompt: "", skills: [] },
+    userTurnTranscriptRecorder: recorder,
+    persistAssistantTranscript: true,
+  });
+  const { meta } = await runPreparedCliAgent(context);
+  await patchSessionEntryCore(sessionTarget, (current) => {
+    applyCliSessionBindingResult(current, "claude-cli", meta.agentMeta);
+    return current;
+  });
+}
+
+it.each([
+  { died: "while a tool worked", toolAnswered: false },
+  { died: "after a tool had answered", toolAnswered: true },
+])("asks Claude Code again, once, when its machine died $died", async ({ toolAnswered }) => {
+  const { dir, sessionTarget } = fixture.session;
+  vi.stubEnv("HOME", dir);
+  const nativeProjectDir = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+  fs.mkdirSync(nativeProjectDir, { recursive: true });
+  const writeNative = (role: "user" | "assistant", content: unknown) =>
+    fs.appendFileSync(
+      path.join(nativeProjectDir, `${nativeSessionId}.jsonl`),
+      `${JSON.stringify({ type: role, sessionId: nativeSessionId, message: { role, content } })}\n`,
+    );
+  writeNative("user", "Hello");
+  writeNative("assistant", [{ type: "text", text: "resumed" }]);
+  await ask("external:earlier", "Hello");
+
+  const request = "Find me a hotel in Girona for Friday.";
+  const killed = await acceptMessage("external:cut-short", request);
+  await killed.persistApproved();
+  const told = "Three hotels have rooms, I am comparing prices.";
+  expect(
+    await appendAssistantMessageToSessionTranscript({
+      ...sessionTarget,
+      expectedSessionId: sessionTarget.sessionId,
+      runId: "external:cut-short",
+      idempotencyKey: "external:cut-short:told",
+      text: told,
+    }),
+  ).toMatchObject({ ok: true });
+  // What the next start writes when it cannot go on with the killed run by itself.
+  await recordGatewaySessionRunFailure({
+    target: sessionTarget,
+    runId: "restart-resume:external:cut-short",
+    error: "The run could not resume.",
+  });
+  writeNative("user", request);
+  writeNative("assistant", [{ type: "tool_use", id: "toolu_1", name: "Bash", input: {} }]);
+  if (toolAnswered) {
+    writeNative("user", [{ type: "tool_result", tool_use_id: "toolu_1", content: "3 hotels" }]);
+  }
+  sent.length = 0;
+
+  await ask("external:cut-short", request);
+
+  expect(sent).toHaveLength(1);
+  // Claude cannot continue from a tool call that never got its answer.
+  expect(sent[0]?.useResume).toBe(toolAnswered);
+  expect(sent[0]?.sessionId === nativeSessionId).toBe(toolAnswered);
+  const said = (await readTranscriptMessages(sessionTarget)).map(({ role, content }) => [
+    role,
+    typeof content === "string" ? content : (content as { text: string }[])[0]?.text,
+  ]);
+  expect(said).toEqual([
+    ["user", "Hello"],
+    ["assistant", "resumed"],
+    ["user", request],
+    ["assistant", told],
+    ["assistant", "resumed"],
+  ]);
+  // A fresh conversation has to show what the killed run had already told the person, so the
+  // request stands above it as history and once more as the message to answer.
+  expect(sent[0]?.prompt.split(/(?=User: |Assistant: |<next_user_message>)/u).slice(1)).toEqual(
+    toolAnswered
+      ? []
+      : [
+          expect.stringContaining("User: Hello"),
+          expect.stringContaining("Assistant: resumed"),
+          expect.stringContaining(`User: ${request}`),
+          expect.stringContaining(`Assistant: ${told}`),
+          expect.stringContaining(`<next_user_message>\n${request}`),
+        ],
+  );
+  expect(sent[0]?.prompt).toContain(request);
+});

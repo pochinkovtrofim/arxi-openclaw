@@ -178,13 +178,21 @@ it("keeps system reads cold and resolves synchronous event admission in its crea
   expect(load).not.toHaveBeenCalled();
   withPluginCache(replacement, () => {
     for (let i = 0; i < 2; i++) {
-      expect(system.enqueueSessionEvent("done", { agentId: "main", sessionKey: "main" })).toBe(
-        receipt,
-      );
+      expect(
+        system.enqueueSessionEvent("done", {
+          agentId: "main",
+          sessionKey: "main",
+          sourceRunId: "asked",
+        }),
+      ).toBe(receipt);
     }
   });
   expect(load).toHaveBeenCalledTimes(1);
   expect(enqueueSessionEventForHost).toHaveBeenCalledTimes(2);
+  expect(enqueueSessionEventForHost).toHaveBeenLastCalledWith(
+    "done",
+    expect.objectContaining({ source: "plugin", sourceRunId: "asked" }),
+  );
 });
 
 describe("capability factory registration", () => {

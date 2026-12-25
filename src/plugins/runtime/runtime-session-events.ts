@@ -43,6 +43,8 @@ function enqueueSessionEvent(
     agentId: string;
     sessionKey: string;
     contextKey?: string;
+    /** The run whose work ended; the follow-up names it in its input provenance. */
+    sourceRunId?: string;
     deliveryContext?: DeliveryContext;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
@@ -64,6 +66,7 @@ function enqueueSessionEvent(
     sessionKey: options.sessionKey,
     source: "plugin",
     contextKey: options.contextKey,
+    sourceRunId: options.sourceRunId,
     deliveryContext: options.deliveryContext,
     abortSignal: options.abortSignal,
     expectedTarget,

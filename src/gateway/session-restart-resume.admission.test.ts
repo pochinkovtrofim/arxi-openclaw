@@ -63,9 +63,13 @@ const restartConfig = () => ({
   commands: { ownerAllowFrom: ["discord:111"] },
 });
 
-it.for(["current-writer", undefined] as const)(
-  "logs the interrupted writer (%s), not a historical run, with the refusal notice",
-  (runId) =>
+it.for([
+  { runId: "current-writer", activeWriterRunId: "current-writer" },
+  { runId: "stopped-run", sourceRunId: "stopped-run" },
+  { runId: undefined },
+])(
+  "logs the interrupted run ($runId), not a historical run, with the refusal notice",
+  ({ runId, activeWriterRunId, sourceRunId }) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
@@ -80,9 +84,10 @@ it.for(["current-writer", undefined] as const)(
       });
       replaceSessionEntrySync(target, {
         ...loadExactSessionEntry(target)!.entry,
-        activeWriterRunId: runId,
+        activeWriterRunId,
         lastRunId: "historical-run",
         resumeAfterRestart: {
+          sourceRunId,
           operatorSource: { kind: "unavailable", reason: "no-auth-method" },
         },
       });
@@ -109,7 +114,10 @@ it.for(["current-writer", undefined] as const)(
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
             "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
-          details: { error: refusal },
+          details: {
+            error: refusal,
+            runId: expect.stringMatching(`^restart-resume:${runId ?? "unavailable-source"}`),
+          },
         },
       });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();

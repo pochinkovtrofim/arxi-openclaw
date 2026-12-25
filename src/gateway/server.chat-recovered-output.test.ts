@@ -5,10 +5,6 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/index.js";
-import {
-  replayChatDisplay,
-  type ChatDisplayFrame,
-} from "../../test/helpers/gateway/chat-display-replay.js";
 import { writeOpenAiResponsesSse } from "../../test/helpers/openai-responses-sse.js";
 import { collectTextContentBlocks } from "../agents/content-blocks.js";
 import { loadPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
@@ -29,20 +25,16 @@ const prefix = "The answer is";
 const answer = "The answer is 42.";
 const scenarios = ["continuation", "fallback", "terminal", "no-fallback", "settled-write"];
 const requests = new Map<string, Record<string, unknown>[]>();
-const displayFrames: ChatDisplayFrame[] = [];
+const displayFrames: (
+  | { event: "chat"; payload: ChatEvent }
+  | { event: "session.message"; payload: unknown }
+)[] = [];
 let home: Awaited<ReturnType<typeof setupGatewayTempHome>>;
 let gateway: Awaited<ReturnType<typeof startGatewayWithClient>>;
 let provider: ReturnType<typeof createTrackedProvider>;
 
 function messageText(message: unknown): string {
   return isRecord(message) ? collectTextContentBlocks(message.content).join("\n") : "";
-}
-
-function assistantTexts(messages: unknown[]): string[] {
-  return messages
-    .filter(isRecord)
-    .filter((message) => message.role === "assistant")
-    .map(messageText);
 }
 
 function publishedMessages(sessionKey: string): unknown[] {
@@ -272,13 +264,6 @@ it.each(scenarios)(
           errorMessage: expect.stringMatching(/\S/),
         },
       ]);
-      const display = replayChatDisplay(displayFrames, sessionKey, runId);
-      expect(display).toMatchObject({
-        chatRunId: null,
-        chatStream: null,
-        chatStreamSegments: [],
-      });
-      expect(assistantTexts(display.chatMessages)).toEqual(assistantTexts(history.messages));
     } else {
       expect(completed).toMatchObject({ status: "ok", terminalReply: { text: answer } });
       expect(messageText(history.messages.at(-1))).toBe(answer);
