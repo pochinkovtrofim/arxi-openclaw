@@ -744,7 +744,7 @@ async function startTransport(params: {
       : await raceWithTimeout(initializing, hangMs, () => false);
   const initEndedAt = Date.now();
   context.onStartupStage?.({
-    name: "cli-process-init",
+    name: ready ? "cli-process-init" : "cli-process-init-hung",
     startedAt: initStartedAt,
     endedAt: Math.max(initStartedAt, initEndedAt),
   });

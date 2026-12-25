@@ -1171,7 +1171,10 @@ describe("Claude native stdio boundary", () => {
     expect(detail.turn).toBe(1);
     expect(detail.pid).not.toBe(hungPid);
     await waitForProcessExit([hungPid], signal);
-    expect(stages.filter((name) => name === "cli-process-init")).toHaveLength(2);
+    expect(stages.filter((name) => name.startsWith("cli-process-init"))).toEqual([
+      "cli-process-init-hung",
+      "cli-process-init",
+    ]);
 
     const next = resultDetail(await collect(context, { useResume: true }));
     expect(next).toMatchObject({ pid: detail.pid, turn: 2 });
