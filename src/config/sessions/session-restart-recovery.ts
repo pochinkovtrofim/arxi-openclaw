@@ -150,25 +150,21 @@ export async function recordInterruptedShellNotice(
       prepared.assertCurrent();
     };
     check();
-    // Without a requester to tell, the caller repeats the turn. A notice in the transcript
-    // would stand there as that turn's answer and refuse the repeat.
-    if (params.deliver) {
-      const { appendAssistantMessageToSessionTranscript } = await import("./transcript.js");
-      const saved = await appendAssistantMessageToSessionTranscript({
-        ...target,
-        expectedSessionId: entry.sessionId,
-        expectedLifecycleRevision: entry.lifecycleRevision ?? null,
-        text: params.text,
-        idempotencyKey,
-        assertCurrent: check,
-      });
-      if (!saved.ok) {
-        throw new Error(saved.reason);
-      }
-      const route = resolveInterruptedShellNoticeRoute(pending, marker);
-      if (route) {
-        await params.deliver(route, idempotencyKey, check);
-      }
+    const { appendAssistantMessageToSessionTranscript } = await import("./transcript.js");
+    const saved = await appendAssistantMessageToSessionTranscript({
+      ...target,
+      expectedSessionId: entry.sessionId,
+      expectedLifecycleRevision: entry.lifecycleRevision ?? null,
+      text: params.text,
+      idempotencyKey,
+      assertCurrent: check,
+    });
+    if (!saved.ok) {
+      throw new Error(saved.reason);
+    }
+    const route = resolveInterruptedShellNoticeRoute(pending, marker);
+    if (route) {
+      await params.deliver?.(route, idempotencyKey, check);
     }
     check();
     // Revalidate the exact pending set and marker in the acknowledgement transaction.
