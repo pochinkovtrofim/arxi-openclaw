@@ -28,7 +28,8 @@ afterEach(resetGatewayTestState);
 // the conversation's user-facing activity. No runner or session reader is mocked.
 it(
   "publishes completed and growing scheduled context through sessions.list",
-  { timeout: 120_000 },
+  // It took 58s to 76s on a busy machine and over 120s on a busier one.
+  { timeout: 600_000 },
   async ({ signal }) => {
     await withOpenClawTestState(
       {

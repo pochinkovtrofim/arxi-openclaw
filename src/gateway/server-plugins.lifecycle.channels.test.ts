@@ -33,6 +33,7 @@ import {
   configurePluginGateway,
   observePostReadyStartupMaintenance,
   startPluginGateway,
+  PLUGIN_LIFECYCLE_WAIT_MS,
   reloadPlugin,
   writeJson,
   type PluginServer,
@@ -95,7 +96,7 @@ afterEach(async () => {
 
 it(
   "hot-applies pending installs without restarting a sibling whose package metadata keys were reordered",
-  { timeout: 120_000 },
+  { timeout: 600_000 },
   async () => {
     const bundledRoot = tempDirs.make("openclaw-cold-channel-");
     for (const channel of ["cold-chat", "sibling-chat"]) {
@@ -208,7 +209,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
           expect(reloadSettled).toBe(true);
           return binding;
         },
-        { timeout: 10_000 },
+        { timeout: PLUGIN_LIFECYCLE_WAIT_MS },
       );
     await expect.poll(async () => (await settledProbe("sibling-chat")).starts).toBe(1);
     const sibling = await settledProbe("sibling-chat");
@@ -216,10 +217,15 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     expect(cold).toMatchObject({ captured: null, starts: 0, stops: 0, pid: process.pid });
     for (const label of ["first setup", "edited setup"]) {
       const current = await rpcReq<{ hash: string }>(connected, "config.get", {});
-      const changed = await rpcReq(connected, "config.patch", {
-        raw: JSON.stringify({ channels: { "cold-chat": { enabled: true, label } } }),
-        baseHash: current.payload?.hash,
-      });
+      const changed = await rpcReq(
+        connected,
+        "config.patch",
+        {
+          raw: JSON.stringify({ channels: { "cold-chat": { enabled: true, label } } }),
+          baseHash: current.payload?.hash,
+        },
+        PLUGIN_LIFECYCLE_WAIT_MS,
+      );
       if (changed.ok) {
         expect(changed.payload).toMatchObject({
           sentinel: { payload: { stats: { requiresRestart: false } } },
@@ -235,7 +241,9 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         });
       }
       await expect
-        .poll(async () => (await settledProbe("cold-chat")).captured?.label, { timeout: 10_000 })
+        .poll(async () => (await settledProbe("cold-chat")).captured?.label, {
+          timeout: PLUGIN_LIFECYCLE_WAIT_MS,
+        })
         .toBe(label);
       const replacement = await settledProbe("cold-chat");
       expect(replacement).toMatchObject({ starts: 1, stops: 0, pid: cold.pid });
@@ -271,7 +279,9 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       } satisfies RuntimeConfigWriteApplicationStatus);
     }
     await expect
-      .poll(async () => (await settledProbe("cold-chat")).captured?.label, { timeout: 10_000 })
+      .poll(async () => (await settledProbe("cold-chat")).captured?.label, {
+        timeout: PLUGIN_LIFECYCLE_WAIT_MS,
+      })
       .toBe("installed setup");
     expect(await settledProbe("cold-chat")).toMatchObject({ starts: 1, stops: 0, pid: cold.pid });
     expect(await settledProbe("sibling-chat")).toEqual(sibling);
@@ -303,7 +313,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
 
 it.each([false, true])(
   "hands off webhook accounts while preserving manual stops (cleanup rejects=%s)",
-  { timeout: 120_000 },
+  { timeout: 600_000 },
   async (teardownFails) => {
     releasePending = createDeferredCore();
     const starts = new Map<string, number>();

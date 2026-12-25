@@ -57,9 +57,10 @@ const PNG = createSolidPngBuffer(1, 1, { r: 12, g: 34, b: 56 }).toString("base64
 // Just over the 32,000-character live cap at this fixture's context size.
 const OVERSIZED_TOOL_RESULT_REPEATS = 1_600;
 // On a contended CPU, the first admitted turn took 80s (cold runtime and
-// five tool calls); the remaining ten turns took 15s together.
-const FIRST_TURN_TIMEOUT_MS = 120_000;
-const PROMPT_CACHE_TEST_TIMEOUT_MS = 180_000;
+// five tool calls); the remaining ten turns took 15s together. A busier one
+// took the first variant past 180s, so only a stuck run may reach the limit.
+const FIRST_TURN_TIMEOUT_MS = 300_000;
+const PROMPT_CACHE_TEST_TIMEOUT_MS = 600_000;
 const FAILED_ASSISTANT_TEXT = "partial assistant output before provider error";
 const FAILED_ASSISTANT_REPLAY_TEXT =
   "[This turn failed before it completed. Do not redo its work without confirming with the user first.]";

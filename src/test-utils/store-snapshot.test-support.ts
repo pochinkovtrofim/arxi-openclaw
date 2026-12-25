@@ -18,8 +18,12 @@ function sidecarState(pathname: string, size: bigint): string | undefined {
   return undefined;
 }
 
+/** Locks a running owner renews by modification time alone, on its own timer. */
+const OWNER_LOCK = /^(?:gateway\.state|state\.[0-9a-f]{16})\.lock$/u;
+
 /**
  * Every file under root with its bytes and modification time; WAL sidecars by presence.
+ * An owner lock is compared without that time: its heartbeat may land between two snapshots.
  * `ignoreReadSidecars` drops `-shm` and empty `-wal` files, for code that may read an unheld
  * store (a diagnostic) where only a write is a failure.
  */
@@ -45,7 +49,8 @@ export function snapshotStoreFiles(
       return;
     }
     const bytes = stat.isFile() ? fs.readFileSync(pathname).toString("base64") : "";
-    entries[relative] = `${stat.mtimeNs}:${stat.mode}:${bytes.length}:${bytes}`;
+    const modified = OWNER_LOCK.test(path.basename(pathname)) ? "renewed" : stat.mtimeNs;
+    entries[relative] = `${modified}:${stat.mode}:${bytes.length}:${bytes}`;
   };
   visit(root);
   return entries;

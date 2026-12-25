@@ -21,7 +21,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it(
   "reports SQLite worker code freshness after a canonical file URL reload",
-  { timeout: 120_000 },
+  { timeout: 600_000 },
   async () => {
     const root = tempDirs.make("openclaw-sqlite-reload-");
     const bundled = path.join(root, "bundled");

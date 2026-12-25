@@ -17,6 +17,7 @@ import {
   configurePluginGateway,
   installInstanceBindingConfigIo,
   startPluginGateway,
+  PLUGIN_LIFECYCLE_WAIT_MS,
   reloadPlugin,
   writeJson,
   type PluginSocket,
@@ -46,7 +47,7 @@ const brokenId = "startup-broken";
 
 it.each(["module-load", "entry-open"] as const)(
   "keeps %s startup errors diagnostic while healthy plugins reload and disable",
-  { timeout: 120_000 },
+  { timeout: 600_000 },
   async (failureKind) => {
     const coordinator = installInstanceBindingProbeCoordinator({ reportReloadSettlement: true });
     const bundledRoot = tempDirs.make("openclaw-startup-error-");
@@ -219,10 +220,12 @@ it.each(["module-load", "entry-open"] as const)(
       expectBrokenRetained();
 
       await waitForReloadSettlement();
-      const disabled = await rpcReq(socket, "plugins.setEnabled", {
-        pluginId: probeId,
-        enabled: false,
-      });
+      const disabled = await rpcReq(
+        socket,
+        "plugins.setEnabled",
+        { pluginId: probeId, enabled: false },
+        PLUGIN_LIFECYCLE_WAIT_MS,
+      );
       expect(disabled, disabled.error?.message).toMatchObject({
         ok: true,
         payload: { restartRequired: false },

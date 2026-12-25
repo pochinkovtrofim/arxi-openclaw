@@ -16,6 +16,9 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as storeFiles from "../test-utils/store-snapshot.test-support.js";
 import type { DoctorMaintenancePendingCheck } from "./doctor-maintenance-pending.js";
 
+// Doctor migrates real stores here; a loaded machine takes over a minute for one test.
+vi.setConfig({ testTimeout: 600_000 });
+
 const { mocks } = await import("../flows/doctor-health.test-support.js");
 const pending = vi.hoisted(() => ({
   root: undefined as string | undefined,

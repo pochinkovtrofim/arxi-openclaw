@@ -42,6 +42,7 @@ import * as workerCpu from "../infra/worker-cpu.js";
 import * as logging from "../logging/subsystem.js";
 import { runExec } from "../process/exec.js";
 import * as spawnBroker from "../process/spawn-broker/context.js";
+import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import {
   activateSecretsRuntimeSnapshotWithSource,
   getActiveSecretsRuntimeSnapshot,
@@ -78,7 +79,11 @@ import {
   startTestGatewayServer,
 } from "./test-helpers.server.js";
 
+// The first test pays for every cold module, as in the plugin lifecycle suites.
+vi.setConfig({ testTimeout: 600_000 });
 installGatewayTestHooks();
+// Inspection and preparation run in cold child processes; nothing promises how soon they answer.
+const CHILD_WAIT_MS = 60_000;
 let pendingFixtureCleanup: Promise<void> | undefined;
 afterEach(async () => {
   try {
@@ -95,6 +100,14 @@ afterEach(async () => {
 // the server's idle timer destroy it before the request is read (ECONNRESET).
 function probeGateway(port: number, pathname: "/healthz" | "/readyz") {
   return fetch(`http://127.0.0.1:${port}${pathname}`, { headers: { Connection: "close" } });
+}
+
+// The run loop always closes a Gateway under a cleanup deadline. Without one, saving the
+// running sessions gets a 1 s fallback, which a loaded machine misses.
+function closeGateway(server: Awaited<ReturnType<typeof startTestGatewayServer>>) {
+  return runWithProcessCleanupBudget({ deadline: performance.now() + 60_000, warn: () => {} }, () =>
+    server.close(),
+  );
 }
 
 async function closeDatabases() {
@@ -285,7 +298,7 @@ it.for([
     const agentBytes = fs.readFileSync(agentPath);
     const refusal = () => readAgentDatabaseAdmissionRefusal(agentId, { env });
     const waitForRecovery = () =>
-      vi.waitFor(() => expect(refusal()).toBeUndefined(), { timeout: 10000 });
+      vi.waitFor(() => expect(refusal()).toBeUndefined(), { timeout: CHILD_WAIT_MS });
     const paused = outcome !== "corrupt" && outcome !== "physical-corrupt" && outcome !== "fast";
     const pause = paused
       ? pauseIntegrityInspection({
@@ -423,7 +436,9 @@ it.for([
         await expect(
           withAgentDatabaseStartupAdmission(async () => {
             await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config: cfg });
-            await vi.waitFor(() => expect(fs.existsSync(enteredPath)).toBe(true));
+            await vi.waitFor(() => expect(fs.existsSync(enteredPath)).toBe(true), {
+              timeout: CHILD_WAIT_MS,
+            });
             throw startupFailure;
           }),
         ).rejects.toBe(startupFailure);
@@ -515,10 +530,12 @@ it.for([
           expect(fs.existsSync(enteredPath)).toBe(false);
           const preparationMarker = pause!.preparationEnteredPath;
           await vi.waitFor(() => expect(fs.existsSync(preparationMarker)).toBe(true), {
-            timeout: 10_000,
+            timeout: CHILD_WAIT_MS,
           });
         } else {
-          await vi.waitFor(() => expect(fs.existsSync(enteredPath)).toBe(true));
+          await vi.waitFor(() => expect(fs.existsSync(enteredPath)).toBe(true), {
+            timeout: CHILD_WAIT_MS,
+          });
         }
       }
       if (outcome === "recover") {
@@ -561,7 +578,7 @@ it.for([
         await withinTest(
           awaitGateBeforeSettlement(
             vi.waitFor(() => expect(fs.existsSync(preparationEnteredPath)).toBe(true), {
-              timeout: 10_000,
+              timeout: CHILD_WAIT_MS,
             }),
             inspectionSettled!,
             "startup preparation settled before entering its shutdown gate",
@@ -570,7 +587,7 @@ it.for([
         );
         expect(fs.existsSync(preparationEnteredPath)).toBe(true);
         expect(fs.existsSync(pause!.preparationReleasePath)).toBe(false);
-        await withinTest(server.close(), AbortSignal.timeout(5_000));
+        await withinTest(closeGateway(server), AbortSignal.timeout(5_000));
         await suppliedBroker?.close();
         if (brokerExpected) {
           expect(inspectionAliveAtBrokerClose).toBe(false);
@@ -633,7 +650,7 @@ it.for([
                 code: "agent-database-inspection-failed",
                 reason: expect.stringContaining("model preparation has not published"),
               }),
-            { timeout: 10000 },
+            { timeout: CHILD_WAIT_MS },
           );
           expect(sessionPrepared).toBe(false);
           return;
@@ -686,7 +703,7 @@ it.for([
           expect(hostJournalReads).toBe(0);
         }
       } else if (outcome === "shutdown") {
-        await server.close();
+        await closeGateway(server);
         await suppliedBroker?.close();
         if (brokerExpected) {
           expect(inspectionAliveAtBrokerClose).toBe(false);
@@ -709,7 +726,9 @@ it.for([
           if (chatClient) {
             await closeGatewayTestWebSocket(chatClient);
           }
-          await server?.close();
+          if (server) {
+            await closeGateway(server);
+          }
         } finally {
           try {
             await suppliedBroker?.close();
@@ -901,7 +920,9 @@ it("admits an unsealed fleet including reserved system agents while skipping an 
     for (const release of openingReleases.values()) {
       release.resolve();
     }
-    await server?.close();
+    if (server) {
+      await closeGateway(server);
+    }
   }
 });
 
@@ -945,12 +966,14 @@ it("re-admits a deferred agent after an in-process restart stops its pending ins
         auth: { mode: "none" },
       });
       await server.startupSettled;
-      await vi.waitFor(() => expect(fs.existsSync(pause.enteredPath)).toBe(true));
+      await vi.waitFor(() => expect(fs.existsSync(pause.enteredPath)).toBe(true), {
+        timeout: CHILD_WAIT_MS,
+      });
       const abandoned = readAgentDatabaseAdmissionRefusal("worker", { env });
       expect(abandoned).toMatchObject({ code: "agent-database-inspection-pending" });
 
       // A forced restart closes the Gateway, stopping its admission and inspection.
-      await server.close();
+      await closeGateway(server);
       server = undefined;
       expect(readAgentDatabaseAdmissionRefusal("worker", { env })).toBe(abandoned);
 
@@ -966,13 +989,15 @@ it("re-admits a deferred agent after an in-process restart stops its pending ins
           expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
           expect(readAgentDatabaseAdmissionRefusal("worker", { env })).toBeUndefined();
         },
-        { timeout: 10000 },
+        { timeout: CHILD_WAIT_MS },
       );
       expect((await fetch(`http://127.0.0.1:${secondClaim.port}/readyz`)).status).toBe(200);
     });
   } finally {
     fs.writeFileSync(pause.releasePath, "resume");
-    await server?.close();
+    if (server) {
+      await closeGateway(server);
+    }
   }
 });
 
@@ -1009,7 +1034,7 @@ it("reports history in a skipped unconfigured agent store as not found", async (
     }
   } finally {
     started.ws.close();
-    await started.server.close();
+    await closeGateway(started.server);
     started.envSnapshot.restore();
   }
 });

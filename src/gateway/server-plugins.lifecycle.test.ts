@@ -345,9 +345,7 @@ describe("gateway plugin instance bindings", () => {
     expect(channelInstance?.hasRetainedConsumers).toBe(true);
     // Live monitors retain custody, so they cannot refuse replacement admission.
     expect(() => channelInstance!.reserveReplacement()).not.toThrow();
-    const channelReload = await rpcReq(socket, "plugins.reload", {
-      plugins: [{ pluginId: "instance-binding-channels" }],
-    });
+    const channelReload = await reloadPlugin(socket, "instance-binding-channels");
     expect(channelReload.ok, channelReload.error?.message).toBe(true);
     expect(hotReloadRecovery).not.toHaveBeenCalled();
     expect(getActivePluginRegistry()).not.toBe(registryBeforeChannelReload);
@@ -491,9 +489,7 @@ describe("gateway plugin instance bindings", () => {
       });
 
       const beforeRetryRegistrations = coordinator.runtimes.length;
-      const retry = await rpcReq(socket, "plugins.reload", {
-        plugins: [{ pluginId: "instance-binding-probe" }],
-      });
+      const retry = await reloadPlugin(socket);
       if (serviceStopFailure === "timeout") {
         expect(retry, retry.error?.message).toMatchObject({
           ok: true,

@@ -120,7 +120,12 @@ it.each([false, true])(
       const startup = server.startupSettled
         .catch((error: unknown) => error)
         .finally(startupSettled);
-      await awaitGateBeforeSettlement(reached.promise, startup, "startup bypassed cleanup");
+      // The raw promise, so that a failed startup reports its own error here.
+      await awaitGateBeforeSettlement(
+        reached.promise,
+        server.startupSettled,
+        "startup bypassed cleanup",
+      );
       const closed = vi.fn<() => void>();
       closing = server.close({ reason: "close during activation cleanup" }).then(closed);
       await setImmediate();

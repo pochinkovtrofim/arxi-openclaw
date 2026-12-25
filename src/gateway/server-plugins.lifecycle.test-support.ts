@@ -29,10 +29,17 @@ export type PluginServer = Awaited<ReturnType<typeof startTestGatewayServer>>;
 export const writeJson = (file: string, value: unknown) =>
   fs.writeFile(file, JSON.stringify(value));
 
+/**
+ * A plugin lifecycle reply arrives only after the change is applied, so it takes as long as
+ * cold modules, child processes and the 5 s service stop take. The product gives the CLI ten
+ * minutes for it; the 10 s default for test RPCs is not a promise it makes.
+ */
+export const PLUGIN_LIFECYCLE_WAIT_MS = 60_000;
+
 export const reloadPlugin = (
   socket: PluginSocket,
   pluginId = "instance-binding-probe",
-  timeoutMs?: number,
+  timeoutMs = PLUGIN_LIFECYCLE_WAIT_MS,
 ) => rpcReq(socket, "plugins.reload", { plugins: [{ pluginId }] }, timeoutMs);
 
 export function configurePluginGateway(bundledRoot: string, channels = false) {
@@ -59,6 +66,8 @@ export function configurePluginGateway(bundledRoot: string, channels = false) {
 export async function startPluginGateway(options: Parameters<typeof startTestGatewayServer>[1]) {
   const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
   const server = await startTestGatewayServer(claim, {
+    // Real config IO skips the suite's loopback default, and a container's own needs auth.
+    bind: "loopback",
     auth: { mode: "none" },
     controlUiEnabled: false,
     sidecarStartup: "start",
@@ -180,16 +189,21 @@ export async function patchInstanceBindingTestConfig(socket: PluginSocket) {
   const current = await rpcReq<{ hash?: string }>(socket, "config.get", {});
   expect(current.ok).toBe(true);
   expect(current.payload?.hash).toBeTypeOf("string");
-  return await rpcReq(socket, "config.patch", {
-    raw: JSON.stringify({
-      plugins: {
-        entries: {
-          "instance-binding-probe": { subagent: { allowModelOverride: true } },
+  return await rpcReq(
+    socket,
+    "config.patch",
+    {
+      raw: JSON.stringify({
+        plugins: {
+          entries: {
+            "instance-binding-probe": { subagent: { allowModelOverride: true } },
+          },
         },
-      },
-    }),
-    baseHash: current.payload?.hash,
-  });
+      }),
+      baseHash: current.payload?.hash,
+    },
+    PLUGIN_LIFECYCLE_WAIT_MS,
+  );
 }
 
 export function installInstanceBindingConfigIo() {

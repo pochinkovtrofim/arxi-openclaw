@@ -59,6 +59,8 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
   await fs.writeFile(fixture.configPath, JSON.stringify(config));
   const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
   const server = await startTestGatewayServer(claim, {
+    // Real config IO skips the suite's loopback default, and a container's own needs auth.
+    bind: "loopback",
     auth: { mode: "none" },
     controlUiEnabled: false,
     sidecarStartup: "start",
@@ -205,4 +207,4 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
     clearInstanceBindingProbeCoordinators();
     delete process.env.OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR;
   }
-}, 60_000);
+}, 600_000);
