@@ -633,7 +633,7 @@ function startSessionMaintenance(
                                 return;
                               }
                               if (mode.kind === "near_context_budget") {
-                                await memory.runSessionCompactionIfNeeded({
+                                const condensed = await memory.runSessionCompactionIfNeeded({
                                   ...maintenanceParams(entry),
                                   nearContextBudget: true,
                                   agentHarnessId: request.agentHarnessId,
@@ -642,6 +642,11 @@ function startSessionMaintenance(
                                     return true;
                                   },
                                 });
+                                assertTurnCurrent();
+                                // Condensing ends the native conversation; one that goes on failed.
+                                if (mode.overBudget && usesCliDayMemory(condensed)) {
+                                  owner.heldInVain();
+                                }
                                 return;
                               }
                               const flushed = await flushMemory(entry);

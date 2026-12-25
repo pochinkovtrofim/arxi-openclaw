@@ -333,6 +333,29 @@ it("holds a message until the summary is done when the turn grew past the budget
   });
 });
 
+it("holds the next message no more after a summary that failed", async () => {
+  runCliAgent.mockResolvedValueOnce({
+    payloads: [],
+    meta: { finalAssistantVisibleText: "no summary" },
+  });
+  runCliAgent.mockImplementationOnce(
+    async ({ abortSignal }: RunCliAgentParams) =>
+      await new Promise((_resolve, reject) => {
+        abortSignal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }),
+  );
+  await withClaudeCodeChat(330_000, async ({ endTurn, message, nativeSession, boundaries }) => {
+    endTurn();
+    await waitForSessionMaintenance(sessionKey);
+    expect(nativeSession()).toBe("claude-1");
+    endTurn();
+    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledTimes(2), { timeout: 4_000 });
+    await message(3_000);
+    expect(runCliAgent.mock.calls[1]?.[0].abortSignal.aborted).toBe(true);
+    expect(boundaries()).toBe(0);
+  });
+});
+
 it("does not cut short upkeep that the message's own turn would have to do", async () => {
   await withClaudeCodeChat(200_000, async ({ message }) => {
     // The memory flush and compaction after a turn of any other model.
