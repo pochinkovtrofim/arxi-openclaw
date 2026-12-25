@@ -9,12 +9,12 @@ export async function pauseInterruptedShellTurn(params: {
   entry: InternalSessionEntry;
   marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
   assertCurrent: () => void;
-  transcriptOnly?: boolean;
+  acknowledgeOnly?: boolean;
 }): Promise<boolean> {
   return recordInterruptedShellNotice({
     ...params,
     text: notice,
-    deliver: params.transcriptOnly
+    deliver: params.acknowledgeOnly
       ? undefined
       : async (route, idempotencyKey, check) => {
           const runtime = getGatewayLifecycleRuntime();

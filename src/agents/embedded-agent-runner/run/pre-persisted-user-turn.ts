@@ -73,7 +73,14 @@ type TurnOwner = {
 
 function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (entry.type === "custom_message") {
-    return entry.customType === "openclaw:turn-aborted";
+    // The record that this run ended without a reply leaves its question open for a repeat.
+    const failedRunId =
+      entry.customType === "run-failed-before-reply" && asOptionalRecord(entry.details)?.runId;
+    return (
+      entry.customType === "openclaw:turn-aborted" ||
+      failedRunId === runId ||
+      failedRunId === `restart-resume:${runId}`
+    );
   }
   if (entry.type !== "message") {
     return false;
