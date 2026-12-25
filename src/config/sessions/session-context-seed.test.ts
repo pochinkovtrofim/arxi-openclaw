@@ -8,8 +8,16 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import { readSessionTranscriptContextSeed } from "./session-accessor.sqlite-model-context.js";
+import {
+  resolveSqliteTranscriptScope,
+  toDatabaseOptions,
+} from "./session-accessor.sqlite-scope.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import { prepareSessionHistoryReadOperation } from "./session-history-read-operation.worker.js";
+import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { createTranscriptEventInserter } from "./transcript-payload.js";
 
 it("bounds full payload hydration at the native seed worker operation, not its output", async () => {
   await withSessionState("native-seed-read-boundary", async ({ scope }) => {
@@ -137,5 +145,130 @@ it("preserves full-fidelity seed selection, tool pairs, summary and admitted-tai
         });
       }
     }
+  });
+});
+
+it("handles indexed admitted-key hits, misses, fences, owner collisions, and unindexed duplicate JSON keys", async () => {
+  await withSessionState("native-seed-admitted-key-paths", async ({ scope }) => {
+    const manager = SessionManager.open(scope);
+    manager.appendMessage(makeUserMessage("earlier request", 1));
+    const admittedId = manager.appendMessage({
+      ...makeUserMessage("admitted request \udc00", 2),
+      idempotencyKey: "indexed:user",
+    } as PersistedUserTurnMessage);
+    manager.appendMessage(
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "reply" }] }),
+    );
+
+    // Indexed hit (including lone surrogate content) and miss.
+    const hit = readSessionTranscriptContextSeed(scope, {
+      maxBytes: 32_768,
+      tokenBudget: 8192,
+      admittedKey: "indexed:user",
+      beforeAdmittedUser: true,
+    });
+    expect(hit.seed?.admittedUser).toMatchObject({
+      role: "user",
+      content: "admitted request \udc00",
+      idempotencyKey: "indexed:user",
+    });
+    expect(hit.messages).toHaveLength(1);
+
+    const miss = readSessionTranscriptContextSeed(scope, {
+      maxBytes: 32_768,
+      tokenBudget: 8192,
+      admittedKey: "absent:user",
+      beforeAdmittedUser: true,
+    });
+    expect(miss.seed?.admittedUser).toBeUndefined();
+    expect(miss.messages).toHaveLength(3);
+
+    // Fenced read excludes the admitted turn without falling back to a full scan.
+    const resolved = resolveSqliteTranscriptScope(scope);
+    const fencedAnchor = runOpenClawAgentWriteTransaction(({ db }) => {
+      const row = db
+        .prepare(
+          "SELECT seq FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
+        )
+        .get(scope.sessionId, admittedId) as { seq: number };
+      const wm = db
+        .prepare("SELECT generation FROM transcript_rewrite_watermarks WHERE session_id = ?")
+        .get(scope.sessionId) as { generation: string };
+      return { rawSeq: row.seq, generation: wm.generation };
+    }, toDatabaseOptions(resolved));
+    const fenced = runWithSessionTranscriptReadFence(
+      {
+        ...scope,
+        entryId: admittedId!,
+        rawSeq: fencedAnchor.rawSeq,
+        activeMessagePosition: 1,
+        generation: fencedAnchor.generation,
+        idempotencyKey: "indexed:user",
+        logicalTurnId: "fence-seed",
+        role: "user",
+      },
+      () =>
+        readSessionTranscriptContextSeed(scope, {
+          maxBytes: 32_768,
+          tokenBudget: 8192,
+          admittedKey: "indexed:user",
+          beforeAdmittedUser: true,
+        }),
+    );
+    expect(fenced.seed?.admittedUser).toBeUndefined();
+    expect(fenced.messages).toHaveLength(1);
+
+    // Owner collision: identity table assigns the key to an assistant row while a user row carries it.
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare(
+        "UPDATE transcript_event_identities SET message_idempotency_key = NULL WHERE session_id = ? AND message_idempotency_key = ?",
+      ).run(scope.sessionId, "indexed:user");
+      db.prepare(
+        "UPDATE transcript_event_identities SET message_idempotency_key = ? WHERE session_id = ? AND seq = ?",
+      ).run("indexed:user", scope.sessionId, fencedAnchor.rawSeq + 1);
+    }, toDatabaseOptions(resolved));
+    const collisionHit = readSessionTranscriptContextSeed(scope, {
+      maxBytes: 32_768,
+      tokenBudget: 8192,
+      admittedKey: "indexed:user",
+      beforeAdmittedUser: true,
+    });
+    expect(collisionHit.seed?.admittedUser).toMatchObject({
+      role: "user",
+      idempotencyKey: "indexed:user",
+    });
+
+    // Unindexed prefix + duplicate JSON keys fall back to exact last-member semantics.
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ?").run(
+        scope.sessionId,
+      );
+      const insert = createTranscriptEventInserter(db, scope.sessionId);
+      const nextSeq = (
+        db
+          .prepare(
+            "SELECT COALESCE(MAX(seq), -1) + 1 AS next FROM transcript_events WHERE session_id = ?",
+          )
+          .get(scope.sessionId) as { next: number }
+      ).next;
+      insert({
+        seq: nextSeq,
+        createdAt: 100,
+        eventJson:
+          `{"type":"message","id":"dup-admitted","parentId":"${admittedId}","message":` +
+          '{"role":"assistant","role":"user","content":"dup","idempotencyKey":"wrong","idempotencyKey":"dup:user","timestamp":10}}',
+      });
+    }, toDatabaseOptions(resolved));
+    const dupHit = readSessionTranscriptContextSeed(scope, {
+      maxBytes: 32_768,
+      tokenBudget: 8192,
+      admittedKey: "dup:user",
+      beforeAdmittedUser: true,
+    });
+    expect(dupHit.seed?.admittedUser).toMatchObject({
+      role: "user",
+      content: "dup",
+      idempotencyKey: "dup:user",
+    });
   });
 });

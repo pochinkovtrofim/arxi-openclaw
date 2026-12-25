@@ -527,39 +527,128 @@ function withTranscriptContextSnapshot<T>(
             // Read them inside this same snapshot. Only exceptional JSON needs a full payload
             // fallback, matching the model reader when native field decoding is unavailable.
             if (seed.admittedKey) {
-              const source = transcriptEventNavigationSql(database.db);
-              const native = jsonNativeFieldsValid(database.db, source);
-              const key = jsonLastStringValue(database.db, source, ["message", "idempotencyKey"]);
-              const role = jsonLastStringValue(database.db, source, ["message", "role"]);
-              const bySeq = new Map(entries.map((entry) => [entry.seq, entry]));
-              for (const row of iterateSqliteQuerySync(
-                database.db,
-                base
-                  .select(["seq", native.as("native")])
-                  // General role predicates and SQLite model navigation can select the first
-                  // outer message. Admission instead follows the full reader's final members.
-                  .where((eb) =>
-                    eb.or([
-                      eb.and([eb(key, "=", seed.admittedKey!), eb(role, "=", "user")]),
-                      eb.not(native),
-                    ]),
-                  ),
-              )) {
-                const entry = bySeq.get(row.seq);
-                if (entry?.type === "message") {
-                  const full = row.native
+              let hasMessages = false;
+              let hasUnidentifiedMessage = false;
+              for (const entry of entries) {
+                if (entry.type === "message") {
+                  hasMessages = true;
+                  if (typeof entry.id !== "string" || !entry.id.trim()) {
+                    hasUnidentifiedMessage = true;
+                    break;
+                  }
+                }
+              }
+              if (hasMessages) {
+                const admittedKey = seed.admittedKey;
+                const source = transcriptEventNavigationSql(database.db);
+                const native = jsonNativeFieldsValid(database.db, source);
+                const key = jsonLastStringValue(database.db, source, ["message", "idempotencyKey"]);
+                const role = jsonLastStringValue(database.db, source, ["message", "role"]);
+                const applyAdmittedRow = (
+                  entry: ContextEntry | undefined,
+                  isNative: unknown,
+                ): boolean => {
+                  if (entry?.type !== "message") {
+                    return false;
+                  }
+                  const full = isNative
                     ? undefined
                     : hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
                   if (
-                    row.native ||
+                    isNative ||
                     (full?.type === "message" &&
                       full.message.role === "user" &&
-                      Reflect.get(full.message, "idempotencyKey") === seed.admittedKey)
+                      Reflect.get(full.message, "idempotencyKey") === admittedKey)
                   ) {
                     Object.assign(entry.message, {
                       role: "user",
-                      idempotencyKey: seed.admittedKey,
+                      idempotencyKey: admittedKey,
                     });
+                    return true;
+                  }
+                  return false;
+                };
+                // Indexed sessions resolve admittedKey through idx_agent_transcript_message_idempotency
+                // and verify that single row using last-member JSON semantics. Unindexed prefixes,
+                // untrimmed keys, unidentified messages, or owner collisions fall back to scanning.
+                let resolvedViaIndex = false;
+                if (!hasUnidentifiedMessage && admittedKey.trim() === admittedKey) {
+                  const probe = executeSqliteQueryTakeFirstSync(
+                    database.db,
+                    db.selectNoFrom((eb) => [
+                      eb
+                        .exists(
+                          eb
+                            .selectFrom("transcript_event_identities as identity")
+                            .select("identity.seq")
+                            .where("identity.session_id", "=", resolved.sessionId)
+                            .where(
+                              "identity.seq",
+                              "=",
+                              eb
+                                .selectFrom("transcript_events as first_event")
+                                .select("first_event.seq")
+                                .where("first_event.session_id", "=", resolved.sessionId)
+                                .orderBy("first_event.seq", "asc")
+                                .limit(1),
+                            ),
+                        )
+                        .as("has_indexed_prefix"),
+                      eb
+                        .selectFrom("transcript_event_identities as identity")
+                        .select("identity.seq")
+                        .where("identity.session_id", "=", resolved.sessionId)
+                        .where("identity.message_idempotency_key", "=", admittedKey)
+                        .limit(1)
+                        .as("admitted_seq"),
+                    ]),
+                  );
+                  if (probe?.has_indexed_prefix) {
+                    if (
+                      probe.admitted_seq === null ||
+                      (fence !== undefined && probe.admitted_seq >= fence.beforeRawSeq)
+                    ) {
+                      resolvedViaIndex = true;
+                    } else {
+                      const candidate = entries.findLast(
+                        (entry) => entry.seq === probe.admitted_seq,
+                      );
+                      if (candidate?.type === "message") {
+                        const verified = executeSqliteQueryTakeFirstSync(
+                          database.db,
+                          base
+                            .select(["seq", native.as("native")])
+                            .where("seq", "=", probe.admitted_seq)
+                            .where((eb) =>
+                              eb.or([
+                                eb.and([eb(key, "=", admittedKey), eb(role, "=", "user")]),
+                                eb.not(native),
+                              ]),
+                            ),
+                        );
+                        if (verified && applyAdmittedRow(candidate, verified.native)) {
+                          resolvedViaIndex = true;
+                        }
+                      }
+                    }
+                  }
+                }
+                if (!resolvedViaIndex) {
+                  const bySeq = new Map(entries.map((entry) => [entry.seq, entry]));
+                  for (const row of iterateSqliteQuerySync(
+                    database.db,
+                    base
+                      .select(["seq", native.as("native")])
+                      // General role predicates and SQLite model navigation can select the first
+                      // outer message. Admission instead follows the full reader's final members.
+                      .where((eb) =>
+                        eb.or([
+                          eb.and([eb(key, "=", admittedKey), eb(role, "=", "user")]),
+                          eb.not(native),
+                        ]),
+                      ),
+                  )) {
+                    applyAdmittedRow(bySeq.get(row.seq), row.native);
                   }
                 }
               }

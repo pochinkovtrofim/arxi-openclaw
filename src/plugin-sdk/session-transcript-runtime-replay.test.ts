@@ -390,4 +390,118 @@ describe("canonical transcript replay groups", () => {
       readSessionTranscriptReplayGroups({ ...scope, entryIds: [], maxBytes: 0 }),
     ).rejects.toThrow(RangeError);
   });
+
+  it("batches multi-user replay across long metadata runs, preserves order/dedup, and skips excluded-user carriers", async () => {
+    const scope = await fixture("batched-replay");
+    const first = await appendSessionTranscriptMessageByIdentity({
+      ...scope,
+      message: { role: "user", content: "first" },
+    });
+    // Exceed INITIAL_CARRIER_WINDOW (4) with 6 consecutive metadata entries before the carrier.
+    let parentId = first!.messageId;
+    for (let i = 0; i < 6; i++) {
+      const id = `meta-${i}`;
+      await appendTranscriptEvent(scope, {
+        type: "thinking_level_change",
+        thinkingLevel: i % 2 === 0 ? "low" : "high",
+        id,
+        parentId,
+        timestamp: new Date(1000 + i).toISOString(),
+      });
+      parentId = id;
+    }
+    await appendTranscriptEvent(scope, {
+      type: "custom_message",
+      id: "first-carrier",
+      parentId,
+      customType: "openclaw.runtime-context",
+      content: "after-six-metadata-rows",
+      details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
+      display: false,
+      timestamp: new Date(2000).toISOString(),
+    });
+    const excluded = await appendSessionTranscriptMessageByIdentity({
+      ...scope,
+      parentId: "first-carrier",
+      message: { role: "user", content: "excluded", excludeFromContext: true },
+    });
+    await appendTranscriptEvent(scope, {
+      type: "custom_message",
+      id: "excluded-carrier",
+      parentId: excluded!.messageId,
+      customType: "openclaw.runtime-context",
+      content: "x".repeat(20_000),
+      details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
+      display: false,
+      timestamp: new Date(2100).toISOString(),
+    });
+    const second = await appendSessionTranscriptMessageByIdentity({
+      ...scope,
+      parentId: "excluded-carrier",
+      message: { role: "user", content: "second" },
+    });
+
+    // Excluded user's oversized carrier must not count against maxBytes when the user projects to undefined.
+    const groups = await readSessionTranscriptReplayGroups({
+      ...scope,
+      entryIds: [second!.messageId, excluded!.messageId, first!.messageId, second!.messageId],
+      maxBytes: 4000,
+    });
+    expect(groups).toEqual([
+      expect.objectContaining({
+        entryId: second!.messageId,
+        message: expect.objectContaining({ role: "user", content: "second" }),
+        carriers: [],
+      }),
+      expect.objectContaining({
+        entryId: first!.messageId,
+        message: expect.objectContaining({ role: "user", content: "first" }),
+        carriers: [expect.objectContaining({ content: "after-six-metadata-rows" })],
+      }),
+    ]);
+  });
+
+  it("falls back to active-path boundary scan when identity event_type is NULL", async () => {
+    const scope = await fixture("null-event-type-boundary");
+    const user = await appendSessionTranscriptMessageByIdentity({
+      ...scope,
+      message: { role: "user", content: "Input before untyped compaction" },
+    });
+    await appendTranscriptEvent(scope, {
+      type: "custom_message",
+      id: "retired-prompt-update",
+      parentId: user!.messageId,
+      customType: "openclaw.system-update",
+      content: "old prompt override",
+      details: { kind: "prompt-update", turnScoped: false },
+      display: false,
+      timestamp: new Date(1000).toISOString(),
+    });
+    await appendTranscriptEvent(scope, {
+      type: "compaction",
+      id: "untyped-compaction",
+      parentId: "retired-prompt-update",
+      firstKeptEntryId: user!.messageId,
+      summary: "Summary",
+      tokensBefore: 10,
+      timestamp: new Date(2000).toISOString(),
+    });
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => {
+        const changed = db
+          .prepare(
+            "UPDATE transcript_event_identities SET event_type = NULL WHERE session_id = ? AND event_id = ?",
+          )
+          .run(scope.sessionId, "untyped-compaction");
+        expect(changed.changes).toBe(1);
+      },
+      toDatabaseOptions(resolveSqliteTranscriptReadScope(scope)),
+    );
+    const groups = await readSessionTranscriptReplayGroups({
+      ...scope,
+      entryIds: [user!.messageId],
+    });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.carriers).toEqual([]);
+  });
 });

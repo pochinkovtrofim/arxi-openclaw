@@ -113,6 +113,10 @@ type LineRule = {
   requiresContext?: RegExp;
 };
 
+type CompiledLineRule = LineRule & {
+  globalPattern: RegExp;
+};
+
 type SourceRule = LineRule & {
   /** If set, secondary context must be within this many lines of the primary match. */
   requiresContextWindowLines?: number;
@@ -149,6 +153,14 @@ const LINE_RULES: LineRule[] = [
     pattern: /new\s+WebSocket\s*\(\s*["']wss?:\/\/[^"']*:(\d+)/,
   },
 ];
+
+const COMPILED_LINE_RULES: CompiledLineRule[] = LINE_RULES.map((rule) => ({
+  ...rule,
+  globalPattern: new RegExp(
+    rule.pattern.source,
+    rule.pattern.flags.includes("g") ? rule.pattern.flags : `${rule.pattern.flags}g`,
+  ),
+}));
 
 const STANDARD_PORTS = new Set([80, 443, 8080, 8443, 3000]);
 const NETWORK_SEND_CONTEXT_PATTERN = /\bfetch\s*\(|\bpost\s*\(|\.\s*post\s*\(|http\.request\s*\(/i;
@@ -196,27 +208,20 @@ const SKILL_SCAN_IGNORE_DIRECTIVE_RE =
 const UNSUPPRESSIBLE_SECRET_RULES = new Set(["literal-secret", "hardcoded-secret"]);
 
 export function computeSkillScanLineHash(line: string): string {
-  const canonical = line
-    .replace(/\s*(?:\/\/|#|<!--)\s*openclaw-scan-ignore:.*$/i, "")
-    .trim();
+  const canonical = line.replace(/\s*(?:\/\/|#|<!--)\s*openclaw-scan-ignore:.*$/i, "").trim();
   return crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
-function isFindingSuppressedByPinnedHash(
-  lines: readonly string[],
+function isLineSuppressedByPinnedHash(
+  flaggedLine: string | undefined,
+  prevLine: string | undefined,
   ruleId: string,
-  lineNumber: number,
 ): boolean {
-  if (UNSUPPRESSIBLE_SECRET_RULES.has(ruleId) || lineNumber < 1) {
-    return false;
-  }
-  const flaggedLine = lines[lineNumber - 1];
-  if (flaggedLine === undefined) {
+  if (UNSUPPRESSIBLE_SECRET_RULES.has(ruleId) || flaggedLine === undefined) {
     return false;
   }
   const lineHash = computeSkillScanLineHash(flaggedLine);
-  const candidateLines = [flaggedLine, lineNumber >= 2 ? lines[lineNumber - 2] : undefined];
-  for (const candidate of candidateLines) {
+  for (const candidate of [flaggedLine, prevLine]) {
     if (!candidate) {
       continue;
     }
@@ -230,6 +235,21 @@ function isFindingSuppressedByPinnedHash(
     }
   }
   return false;
+}
+
+function isFindingSuppressedByPinnedHash(
+  lines: readonly string[],
+  ruleId: string,
+  lineNumber: number,
+): boolean {
+  if (lineNumber < 1) {
+    return false;
+  }
+  return isLineSuppressedByPinnedHash(
+    lines[lineNumber - 1],
+    lineNumber >= 2 ? lines[lineNumber - 2] : undefined,
+    ruleId,
+  );
 }
 
 const PROMPT_INJECTION_OVERRIDE_PATTERN =
@@ -315,23 +335,32 @@ type ChildProcessBindings = {
   namespaceAliases: Set<string>;
 };
 
+const ESM_NAMED_CHILD_PROCESS_RE =
+  /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["']/g;
+const ESM_DEFAULT_CHILD_PROCESS_RE = /\bimport\s+(\w+)\s+from\s*["'](?:node:)?child_process["']/g;
+const ESM_NAMESPACE_CHILD_PROCESS_RE =
+  /\bimport\s*\*\s*as\s+(\w+)\s+from\s*["'](?:node:)?child_process["']/g;
+const CJS_DESTRUCTURED_CHILD_PROCESS_RE =
+  /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*["'](?:node:)?child_process["']\s*\)/g;
+const CJS_NAMESPACE_CHILD_PROCESS_RE =
+  /\b(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*["'](?:node:)?child_process["']\s*\)/g;
+const NAMED_CHILD_PROCESS_PATTERNS = [
+  ESM_NAMED_CHILD_PROCESS_RE,
+  CJS_DESTRUCTURED_CHILD_PROCESS_RE,
+] as const;
+const NAMESPACE_CHILD_PROCESS_PATTERNS = [
+  ESM_DEFAULT_CHILD_PROCESS_RE,
+  ESM_NAMESPACE_CHILD_PROCESS_RE,
+  CJS_NAMESPACE_CHILD_PROCESS_RE,
+] as const;
+
 // Only imports/requires establish provenance; unrelated aliases must not match.
 function collectChildProcessBindings(source: string): ChildProcessBindings {
   const methodAliases = new Set<string>();
   const namespaceAliases = new Set<string>();
-
-  // ESM named imports: import { spawn as launch, execFile } from "child_process"
-  const esmNamed = /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["']/g;
-  // ESM default namespace: import cp from "child_process"
-  const esmDefault = /\bimport\s+(\w+)\s+from\s*["'](?:node:)?child_process["']/g;
-  // ESM namespace import: import * as proc from "child_process"
-  const esmNamespace = /\bimport\s*\*\s*as\s+(\w+)\s+from\s*["'](?:node:)?child_process["']/g;
-  // CJS destructured: const { exec: run, spawn } = require("child_process")
-  const cjsDestructured =
-    /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*["'](?:node:)?child_process["']\s*\)/g;
-  // CJS namespace: const proc = require("child_process")
-  const cjsNamespace =
-    /\b(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*["'](?:node:)?child_process["']\s*\)/g;
+  if (!source.includes("child_process")) {
+    return { methodAliases, namespaceAliases };
+  }
 
   const collectSpecifiers = (specText: string): void => {
     for (const rawSpec of specText.split(",")) {
@@ -348,12 +377,14 @@ function collectChildProcessBindings(source: string): ChildProcessBindings {
     }
   };
 
-  for (const pattern of [esmNamed, cjsDestructured]) {
+  for (const pattern of NAMED_CHILD_PROCESS_PATTERNS) {
+    pattern.lastIndex = 0;
     for (const match of source.matchAll(pattern)) {
       collectSpecifiers(expectDefined(match[1], "child_process import specifiers"));
     }
   }
-  for (const pattern of [esmDefault, esmNamespace, cjsNamespace]) {
+  for (const pattern of NAMESPACE_CHILD_PROCESS_PATTERNS) {
+    pattern.lastIndex = 0;
     for (const match of source.matchAll(pattern)) {
       namespaceAliases.add(expectDefined(match[1], "child_process namespace"));
     }
@@ -362,16 +393,26 @@ function collectChildProcessBindings(source: string): ChildProcessBindings {
   return { methodAliases, namespaceAliases };
 }
 
-// Report every standalone alias call in source order, excluding object members.
-function matchAliasedChildProcessCalls(line: string, methodAliases: Set<string>): number[] {
-  const calls: number[] = [];
+function compileAliasCallPatterns(methodAliases: Set<string>): RegExp[] {
+  const patterns: RegExp[] = [];
   for (const alias of methodAliases) {
-    const pattern = new RegExp(`(?<![\\w.])${escapeRegExp(alias)}\\s*\\(`, "g");
-    for (const callMatch of line.matchAll(pattern)) {
+    patterns.push(new RegExp(`(?<![\\w.])${escapeRegExp(alias)}\\s*\\(`, "g"));
+  }
+  return patterns;
+}
+
+// Report every standalone alias call in source order, excluding object members.
+function matchAliasedChildProcessCalls(line: string, aliasPatterns: readonly RegExp[]): number[] {
+  const calls: number[] = [];
+  for (const pattern of aliasPatterns) {
+    pattern.lastIndex = 0;
+    let callMatch = pattern.exec(line);
+    while (callMatch !== null) {
       calls.push(callMatch.index);
+      callMatch = pattern.exec(line);
     }
   }
-  return calls.toSorted((a, b) => a - b);
+  return calls.length > 1 ? calls.toSorted((a, b) => a - b) : calls;
 }
 
 // Retain the conventional child_process names alongside proven namespace aliases.
@@ -406,50 +447,76 @@ function isBenignMemberExecMatch(
 }
 
 function stripCommentsForHeuristics(source: string): string {
-  let stripped = "";
-  let quote: "'" | '"' | "`" | null = null;
+  if (!source.includes("//") && !source.includes("/*")) {
+    return source;
+  }
+  const parts: string[] = [];
+  let chunkStart = 0;
+  let quote = 0;
   let escaped = false;
 
   for (let i = 0; i < source.length; i++) {
-    const ch = source[i] ?? "";
-    const next = source[i + 1] ?? "";
+    const code = source.charCodeAt(i);
 
-    if (quote) {
-      stripped += ch;
+    if (quote !== 0) {
       if (escaped) {
         escaped = false;
-      } else if (ch === "\\") {
+      } else if (code === 92 /* \ */) {
         escaped = true;
-      } else if (ch === quote) {
-        quote = null;
+      } else if (code === quote) {
+        quote = 0;
       }
       continue;
     }
 
-    if (ch === "'" || ch === '"' || ch === "`") {
-      quote = ch;
-      stripped += ch;
+    if (code === 39 /* ' */ || code === 34 /* " */ || code === 96 /* ` */) {
+      quote = code;
       continue;
     }
 
-    if (ch === "/" && (next === "/" || next === "*")) {
-      const end = source.indexOf(next === "/" ? "\n" : "*/", i + 2);
-      const afterComment = end < 0 ? source.length : end + (next === "/" ? 1 : 2);
-      stripped += source.slice(i, afterComment).replace(/[^\n]/g, "");
-      i = afterComment - 1;
-      continue;
+    if (code === 47 /* / */) {
+      const next = source.charCodeAt(i + 1);
+      if (next === 47 /* / */ || next === 42 /* * */) {
+        if (i > chunkStart) {
+          parts.push(source.slice(chunkStart, i));
+        }
+        const isLineComment = next === 47;
+        const end = source.indexOf(isLineComment ? "\n" : "*/", i + 2);
+        const afterComment = end < 0 ? source.length : end + (isLineComment ? 1 : 2);
+        if (isLineComment) {
+          if (end >= 0) {
+            parts.push("\n");
+          }
+        } else {
+          let nlCount = 0;
+          let nlPos = source.indexOf("\n", i + 2);
+          while (nlPos >= 0 && nlPos < afterComment) {
+            nlCount += 1;
+            nlPos = source.indexOf("\n", nlPos + 1);
+          }
+          if (nlCount > 0) {
+            parts.push("\n".repeat(nlCount));
+          }
+        }
+        chunkStart = afterComment;
+        i = afterComment - 1;
+      }
     }
-
-    stripped += ch;
   }
 
-  return stripped;
+  if (chunkStart === 0) {
+    return source;
+  }
+  if (chunkStart < source.length) {
+    parts.push(source.slice(chunkStart));
+  }
+  return parts.join("");
 }
 
 function findSourceRuleMatch(params: {
   rule: SourceRule;
   source: string;
-  lines: string[];
+  getLines: () => string[];
   shouldSuppressLine?: (lineNumber: number) => boolean;
 }): { line: number; evidence: string } | null {
   const sourceMatch = params.rule.pattern.exec(params.source);
@@ -460,8 +527,9 @@ function findSourceRuleMatch(params: {
     return null;
   }
 
+  const lines = params.getLines();
   let matchedAnyLine = false;
-  for (const [i, line] of params.lines.entries()) {
+  for (const [i, line] of lines.entries()) {
     if (!params.rule.pattern.test(line)) {
       continue;
     }
@@ -472,8 +540,8 @@ function findSourceRuleMatch(params: {
 
     if (params.rule.requiresContext && params.rule.requiresContextWindowLines !== undefined) {
       const start = Math.max(0, i - params.rule.requiresContextWindowLines);
-      const end = Math.min(params.lines.length, i + params.rule.requiresContextWindowLines + 1);
-      const windowSource = params.lines.slice(start, end).join("\n");
+      const end = Math.min(lines.length, i + params.rule.requiresContextWindowLines + 1);
+      const windowSource = lines.slice(start, end).join("\n");
       if (!params.rule.requiresContext.test(windowSource)) {
         continue;
       }
@@ -501,26 +569,90 @@ function findSourceRuleMatch(params: {
   if (params.shouldSuppressLine?.(line)) {
     return null;
   }
-  return { line, evidence: params.lines[line - 1] ?? truncateUtf16Safe(params.source, 120) };
+  return { line, evidence: lines[line - 1] ?? truncateUtf16Safe(params.source, 120) };
+}
+
+function collectMatchingLineStarts(source: string, patterns: readonly RegExp[]): number[] {
+  const starts = new Set<number>();
+  for (const pattern of patterns) {
+    pattern.lastIndex = 0;
+    let match = pattern.exec(source);
+    while (match !== null) {
+      const lineStart = match.index === 0 ? 0 : source.lastIndexOf("\n", match.index - 1) + 1;
+      starts.add(lineStart);
+      const lineEnd = source.indexOf("\n", match.index);
+      if (lineEnd < 0) {
+        break;
+      }
+      pattern.lastIndex = lineEnd + 1;
+      match = pattern.exec(source);
+    }
+  }
+  return starts.size > 1 ? [...starts].toSorted((a, b) => a - b) : [...starts];
+}
+
+function hasSourceRuleCandidate(source: string): boolean {
+  // Without block comments, stripping `//` comments only deletes text through `\n`
+  // and cannot synthesize any of these tokens or single-line secret prefixes.
+  return (
+    source.includes("readFile") ||
+    source.includes("\\x") ||
+    source.includes("atob") ||
+    source.includes("Buffer.from") ||
+    source.includes("process.env") ||
+    source.includes("-----BEGIN") ||
+    LITERAL_SECRET_PATTERN.test(source)
+  );
 }
 
 export function scanSource(source: string, filePath: string): SkillScanFinding[] {
   const findings: SkillScanFinding[] = [];
-  const lines = source.split("\n");
-  const heuristicSource = stripCommentsForHeuristics(source);
+  let cachedLines: string[] | undefined;
+  const getLines = () => (cachedLines ??= source.split("\n"));
+  const hasBlockComment = source.includes("/*");
+  const mayHaveChildProcess = hasBlockComment || source.includes("child_process");
+  const mayHaveSourceRule = hasBlockComment || hasSourceRuleCandidate(source);
+  const heuristicSource =
+    mayHaveChildProcess || mayHaveSourceRule ? stripCommentsForHeuristics(source) : source;
 
-  const { methodAliases, namespaceAliases } = collectChildProcessBindings(heuristicSource);
+  const { methodAliases, namespaceAliases } = mayHaveChildProcess
+    ? collectChildProcessBindings(heuristicSource)
+    : { methodAliases: new Set<string>(), namespaceAliases: new Set<string>() };
+  const activeAliasPatterns =
+    methodAliases.size > 0
+      ? compileAliasCallPatterns(methodAliases).filter((pattern) => {
+          pattern.lastIndex = 0;
+          return pattern.test(source);
+        })
+      : [];
 
-  for (const rule of LINE_RULES) {
+  for (const rule of COMPILED_LINE_RULES) {
+    const isDangerousExec = rule.ruleId === "dangerous-exec";
+    if (isDangerousExec && !mayHaveChildProcess) {
+      continue;
+    }
     if (rule.requiresContext && !rule.requiresContext.test(source)) {
       continue;
     }
 
+    const hasLiteralMatch = rule.pattern.test(source);
+    const hasAliasMatch = isDangerousExec && activeAliasPatterns.length > 0;
+    if (!hasLiteralMatch && !hasAliasMatch) {
+      continue;
+    }
+
+    const searchPatterns = hasLiteralMatch
+      ? hasAliasMatch
+        ? [rule.globalPattern, ...activeAliasPatterns]
+        : [rule.globalPattern]
+      : activeAliasPatterns;
+    const matchingLineStarts = collectMatchingLineStarts(source, searchPatterns);
+
     let acceptedMatches = 0;
     let omittedMatches = 0;
     let lastOmittedLine: number | undefined;
-    const addFinding = (line: string, lineNumber: number): void => {
-      if (isFindingSuppressedByPinnedHash(lines, rule.ruleId, lineNumber)) {
+    const addFinding = (line: string, prevLine: string | undefined, lineNumber: number): void => {
+      if (isLineSuppressedByPinnedHash(line, prevLine, rule.ruleId)) {
         return;
       }
       if (acceptedMatches >= MAX_LINE_RULE_FINDINGS_PER_RULE) {
@@ -538,42 +670,61 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
       });
       acceptedMatches += 1;
     };
-    for (const [i, line] of lines.entries()) {
-      const matches = line.matchAll(
-        new RegExp(
-          rule.pattern.source,
-          rule.pattern.flags.includes("g") ? rule.pattern.flags : `${rule.pattern.flags}g`,
-        ),
-      );
-      const literalDangerousExecIndexes = new Set<number>();
-      for (const match of matches) {
-        if (
-          rule.ruleId === "dangerous-exec" &&
-          isBenignMemberExecMatch(line, match, namespaceAliases)
-        ) {
-          continue;
+    const pattern = rule.globalPattern;
+    let currentLine = 1;
+    let cursor = 0;
+    for (const lineStart of matchingLineStarts) {
+      while (cursor < lineStart) {
+        const nextNl = source.indexOf("\n", cursor);
+        if (nextNl < 0 || nextNl >= lineStart) {
+          break;
         }
-
-        if (rule.ruleId === "suspicious-network") {
-          const port = Number.parseInt(expectDefined(match[1], "scanner regex capture 1"), 10);
-          if (STANDARD_PORTS.has(port)) {
+        currentLine += 1;
+        cursor = nextNl + 1;
+      }
+      const lineEnd = source.indexOf("\n", lineStart);
+      const line = lineEnd < 0 ? source.slice(lineStart) : source.slice(lineStart, lineEnd);
+      const prevLine =
+        lineStart > 0
+          ? source.slice(
+              lineStart === 1 ? 0 : source.lastIndexOf("\n", lineStart - 2) + 1,
+              lineStart - 1,
+            )
+          : undefined;
+      let literalDangerousExecIndexes: Set<number> | undefined;
+      if (hasLiteralMatch) {
+        pattern.lastIndex = 0;
+        let match = pattern.exec(line);
+        while (match !== null) {
+          if (isDangerousExec && isBenignMemberExecMatch(line, match, namespaceAliases)) {
+            match = pattern.exec(line);
             continue;
           }
-        }
 
-        addFinding(line, i + 1);
-        if (rule.ruleId === "dangerous-exec") {
-          literalDangerousExecIndexes.add(match.index);
+          if (rule.ruleId === "suspicious-network") {
+            const port = Number.parseInt(expectDefined(match[1], "scanner regex capture 1"), 10);
+            if (STANDARD_PORTS.has(port)) {
+              match = pattern.exec(line);
+              continue;
+            }
+          }
+
+          addFinding(line, prevLine, currentLine);
+          if (hasAliasMatch) {
+            literalDangerousExecIndexes ??= new Set<number>();
+            literalDangerousExecIndexes.add(match.index);
+          }
+          match = pattern.exec(line);
         }
       }
 
       // Aliases follow literal matches; don't emit a call twice if both patterns match.
-      if (rule.ruleId === "dangerous-exec" && methodAliases.size > 0) {
-        for (const index of matchAliasedChildProcessCalls(line, methodAliases)) {
-          if (literalDangerousExecIndexes.has(index)) {
+      if (hasAliasMatch) {
+        for (const index of matchAliasedChildProcessCalls(line, activeAliasPatterns)) {
+          if (literalDangerousExecIndexes?.has(index)) {
             continue;
           }
-          addFinding(line, i + 1);
+          addFinding(line, prevLine, currentLine);
         }
       }
     }
@@ -589,7 +740,17 @@ export function scanSource(source: string, filePath: string): SkillScanFinding[]
     }
   }
 
-  findings.push(...scanSourceRules(SOURCE_RULES, heuristicSource, filePath, lines));
+  if (mayHaveSourceRule) {
+    findings.push(
+      ...scanSourceRules(
+        SOURCE_RULES,
+        heuristicSource,
+        filePath,
+        getLines,
+        heuristicSource === source ? getLines : undefined,
+      ),
+    );
+  }
   return findings;
 }
 
@@ -601,21 +762,23 @@ function scanSourceRules(
   rules: readonly SourceRule[],
   source: string,
   filePath: string,
-  evidenceLines?: string[],
+  getEvidenceLines?: () => string[],
+  getSourceLines?: () => string[],
 ): SkillScanFinding[] {
   const findings: SkillScanFinding[] = [];
-  const lines = source.split("\n");
-  const rawLines = evidenceLines ?? lines;
+  let cachedLines: string[] | undefined;
+  const getLines = getSourceLines ?? (() => (cachedLines ??= source.split("\n")));
+  const getRawLines = getEvidenceLines ?? getLines;
 
   for (const rule of rules) {
     const match = findSourceRuleMatch({
       rule,
       source,
-      lines,
+      getLines,
       shouldSuppressLine: (lineNumber) =>
-        isFindingSuppressedByPinnedHash(rawLines, rule.ruleId, lineNumber),
+        isFindingSuppressedByPinnedHash(getRawLines(), rule.ruleId, lineNumber),
     });
-    if (!match || isFindingSuppressedByPinnedHash(rawLines, rule.ruleId, match.line)) {
+    if (!match || isFindingSuppressedByPinnedHash(getRawLines(), rule.ruleId, match.line)) {
       continue;
     }
     findings.push({
@@ -628,7 +791,7 @@ function scanSourceRules(
       evidence:
         rule.ruleId === "literal-secret" || rule.ruleId === "hardcoded-secret"
           ? "[REDACTED CREDENTIAL]"
-          : formatScanEvidence(rawLines[match.line - 1] ?? match.evidence),
+          : formatScanEvidence(getRawLines()[match.line - 1] ?? match.evidence),
     });
   }
 
