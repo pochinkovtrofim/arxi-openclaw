@@ -1,11 +1,12 @@
 import type { ServerResponse } from "node:http";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { getBundledChannelAccountInspector } from "../channels/plugins/bundled.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import * as hostAccount from "../infra/host-account-name.js";
@@ -49,6 +50,11 @@ const authenticatedOptions = {
   sidecarStartup: "defer",
 } as const;
 let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
+// The first connection's health check inspects Telegram. From source that compiles the channel on
+// the main thread for 15s and more; a build loads it in under 2s. Load it before any request waits.
+beforeAll(() => {
+  expect(getBundledChannelAccountInspector("telegram")).toBeTypeOf("function");
+}, 600_000);
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
