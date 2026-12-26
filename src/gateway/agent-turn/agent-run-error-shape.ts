@@ -11,8 +11,9 @@ import { errorShapeFromError } from "../error-shape.js";
 export function agentRunErrorShapeFromError(
   code: Parameters<typeof errorShapeFromError>[0],
   error: unknown,
+  opts?: Parameters<typeof errorShapeFromError>[2],
 ): ErrorShape {
-  const shape = errorShapeFromError(code, error);
+  const shape = errorShapeFromError(code, error, opts);
   if (shape.details !== undefined) {
     return shape;
   }

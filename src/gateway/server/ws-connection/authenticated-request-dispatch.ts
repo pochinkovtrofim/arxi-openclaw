@@ -28,6 +28,7 @@ import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authorit
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createLazyPromise } from "../../../shared/lazy-runtime.js";
+import { agentRunErrorShapeFromError } from "../../agent-turn/agent-run-error-shape.js";
 import {
   captureGatewayAuthPolicy,
   isGatewayAuthGrantCurrent,
@@ -615,21 +616,26 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             undefined,
             staleInstall?.error ??
               workerOverloadedErrorShape(err, req.method) ??
-              errorShapeFromError(ErrorCodes.UNAVAILABLE, err, {
-                message: formatForLog(err),
-                ...(err instanceof GatewayClientRequestError
-                  ? {
-                      retryable: err.retryable,
-                      retryAfterMs: err.retryAfterMs,
-                      // Clients retry a startup refusal only when it names their request's method.
-                      details: isRetryableGatewayStartupUnavailableError(err)
-                        ? { ...asOptionalRecord(err.details), method: req.method }
-                        : err.details,
-                    }
-                  : startTimedOut
-                    ? { retryable: true, details: { reason: "request-start-timeout" } }
-                    : undefined),
-              }),
+              // An agent turn refused before its admission is named like one refused in it.
+              (req.method === "agent" ? agentRunErrorShapeFromError : errorShapeFromError)(
+                ErrorCodes.UNAVAILABLE,
+                err,
+                {
+                  message: formatForLog(err),
+                  ...(err instanceof GatewayClientRequestError
+                    ? {
+                        retryable: err.retryable,
+                        retryAfterMs: err.retryAfterMs,
+                        // Clients retry a startup refusal only when it names their request's method.
+                        details: isRetryableGatewayStartupUnavailableError(err)
+                          ? { ...asOptionalRecord(err.details), method: req.method }
+                          : err.details,
+                      }
+                    : startTimedOut
+                      ? { retryable: true, details: { reason: "request-start-timeout" } }
+                      : undefined),
+                },
+              ),
           );
         } finally {
           settled.resolve();
