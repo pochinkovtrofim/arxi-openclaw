@@ -545,6 +545,17 @@ export function isCliDayContextNearBudget(entry: StoredSessionEntry): boolean {
   );
 }
 
+/** The last turn grew past the budget, which only a wider native window lets it do. */
+export function isCliDayContextOverBudget(entry: StoredSessionEntry): boolean {
+  const tokens = resolveFreshSessionTotalTokens(entry);
+  return (
+    usesCliDayMemory(entry) &&
+    tokens !== undefined &&
+    entry.contextTokens !== undefined &&
+    tokens > entry.contextTokens
+  );
+}
+
 export function resolveCliDayMemoryTimeZone(cfg: OpenClawConfig): string {
   return resolveUserTimezone(cfg.agents?.defaults?.userTimezone);
 }
