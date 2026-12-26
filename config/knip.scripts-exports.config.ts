@@ -98,8 +98,6 @@ const config = {
     "scripts/lib/docker-e2e-watchdog.mjs": ["exports"],
     // Oxlint consumes this required default export through a JSON config path.
     "scripts/oxlint-boundary-guards.mjs": ["exports"],
-    // Oxlint consumes this required default export through a JSON config path.
-    "tools/solid-lint/index.mjs": ["exports"],
     // Vitest consumes this required default export through the reporter CLI path.
     "scripts/lib/vitest-resource-reporter.mts": ["exports"],
     // Vitest loads this default class through the report owner's CLI and generated merge config.
