@@ -30,7 +30,7 @@ import type {
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { classifyAgentToolSource, getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
   isSubagentSessionKey,
@@ -1351,13 +1351,17 @@ async function prepareCliRunContextWithinReadFence(
     // subagent-completion and channel turns drop them. Their flips still change the system
     // prompt, which restarts a warm process, and a resumed CLI lists the current tools; only
     // the native session and its context must survive.
-    const sessionPromptToolNames = promptTools
-      .map((tool) => tool.name)
-      .filter((name) => !CALLER_SURFACE_TOOL_NAMES.has(name))
-      .toSorted();
-    const promptToolNamesHash = bundleMcpEnabled
-      ? hashCliSessionText(JSON.stringify(sessionPromptToolNames))
-      : undefined;
+    const sessionPromptTools = promptTools.filter(
+      (tool) => !CALLER_SURFACE_TOOL_NAMES.has(tool.name),
+    );
+    const hashToolNames = (tools: typeof sessionPromptTools) =>
+      bundleMcpEnabled
+        ? hashCliSessionText(JSON.stringify(tools.map((tool) => tool.name).toSorted()))
+        : undefined;
+    const promptToolNamesHash = hashToolNames(sessionPromptTools);
+    const ownToolNamesHash = hashToolNames(
+      sessionPromptTools.filter((tool) => classifyAgentToolSource(tool).source !== "mcp"),
+    );
     // `sessionMode: none` may still use a live transport in-process, but neither a
     // returned nor previously stored id is authority for cross-process continuity.
     const ignoreCliSessionCandidate = preparedBackendFinal.backend.sessionMode === "none";
@@ -1379,6 +1383,7 @@ async function prepareCliRunContextWithinReadFence(
               extraSystemPromptHash,
               messageToolPolicyHash,
               promptToolNamesHash,
+              ownToolNamesHash,
               cwdHash,
               mcpConfigHash: preparedBackendFinal.mcpConfigHash,
               mcpResumeHash: preparedBackendFinal.mcpResumeHash,
@@ -1466,6 +1471,10 @@ async function prepareCliRunContextWithinReadFence(
       );
     }
     markStage("native-session-check");
+    if (invalidatedReason) {
+      // The log line stays in the machine; the work trace names the cause as a stage of its own.
+      markStage(`native-session-reset-${invalidatedReason}`);
+    }
     const { openClawReferences, preparedSkills } = await prepareCliPromptSources({
       run: params,
       workspaceDir,
@@ -1757,6 +1766,7 @@ async function prepareCliRunContextWithinReadFence(
       extraSystemPromptHash,
       messageToolPolicyHash,
       promptToolNamesHash,
+      ownToolNamesHash,
       ...(resultContentSourceByToolName.size > 0 ? { resultContentSourceByToolName } : {}),
       cwdHash,
       ...(bundleMcpEnabled ? { mcpDeliveryCapture: true as const } : {}),

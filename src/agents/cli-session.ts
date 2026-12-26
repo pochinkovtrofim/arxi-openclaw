@@ -115,6 +115,7 @@ export function setCliSessionBinding(
     "extraSystemPromptHash",
     "messageToolPolicyHash",
     "promptToolNamesHash",
+    "ownToolNamesHash",
     "cwdHash",
     "mcpConfigHash",
     "mcpResumeHash",
@@ -237,6 +238,7 @@ export function resolveCliSessionReuse(params: {
   extraSystemPromptHash?: string;
   messageToolPolicyHash?: string;
   promptToolNamesHash?: string;
+  ownToolNamesHash?: string;
   cwdHash?: string;
   mcpConfigHash?: string;
   mcpResumeHash?: string;
@@ -257,7 +259,6 @@ export function resolveCliSessionReuse(params: {
   const currentMessageToolPolicyHash = normalizeCliMessageToolPolicyHash(
     params.messageToolPolicyHash,
   );
-  const currentPromptToolNamesHash = normalizeOptionalString(params.promptToolNamesHash);
   const currentCwdHash = normalizeOptionalString(params.cwdHash);
   const currentMcpConfigHash = normalizeOptionalString(params.mcpConfigHash);
   const currentMcpResumeHash = normalizeOptionalString(params.mcpResumeHash);
@@ -285,8 +286,16 @@ export function resolveCliSessionReuse(params: {
     }
   }
 
-  const storedPromptToolNamesHash = normalizeOptionalString(binding?.promptToolNamesHash);
-  if (storedPromptToolNamesHash !== currentPromptToolNamesHash) {
+  // A configured MCP server that is late drops its tools for a turn, and they come back with
+  // it. That restarts a warm process, which resumes the conversation and lists what is there.
+  // A binding of an earlier build holds only the full list.
+  const toolNamesField = normalizeOptionalString(binding?.ownToolNamesHash)
+    ? "ownToolNamesHash"
+    : "promptToolNamesHash";
+  if (
+    normalizeOptionalString(binding?.[toolNamesField]) !==
+    normalizeOptionalString(params[toolNamesField])
+  ) {
     // The loopback bridge cannot notify a resumed CLI to refresh its cached tool catalog.
     return { mode: "invalidate" as const, invalidatedReason: "prompt-tools" as const };
   }
