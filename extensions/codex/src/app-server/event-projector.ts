@@ -47,6 +47,7 @@ const RAW_TOOL_ITEM_PHASE: Record<string, "started" | "completed"> = {
 
 export class CodexAppServerEventProjector extends CodexTurnProjection {
   private readonly compactionProgress = new Map<string, "open" | "closed">();
+  private readonly compactionReports = new Map<string, (stage: string) => void>();
 
   getCompletedTurnStatus(): CodexTurn["status"] | undefined {
     return this.completedTurn?.status;
@@ -399,6 +400,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   private closeCompactionProgress(): void {
     for (const itemId of this.activeCompactionItemIds) {
       this.activeItemIds.delete(itemId);
+      this.reportCompaction(itemId, "native-compaction-cut");
     }
     this.activeCompactionItemIds.clear();
     for (const [itemId, progress] of this.compactionProgress) {
@@ -406,6 +408,18 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
         this.finishCompactionProgress(itemId, this.completedItemIds.has(itemId));
       }
     }
+  }
+
+  private startCompactionReport(itemId: string): void {
+    if (this.options.timeCompaction && !this.compactionReports.has(itemId)) {
+      this.compactionReports.set(itemId, this.options.timeCompaction());
+    }
+  }
+
+  /** Codex may omit a compaction's start; it still counts, with no length. */
+  private reportCompaction(itemId: string, stage: string): void {
+    this.startCompactionReport(itemId);
+    this.compactionReports.get(itemId)?.(stage);
   }
 
   private isCompactionProjectionActive(): boolean {
@@ -438,6 +452,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
         return;
       }
       this.activeCompactionItemIds.add(itemId);
+      this.startCompactionReport(itemId);
       this.usageProjection.beginCompaction();
     }
     await this.reasoningProjection.recordItemStarted(item);
@@ -518,6 +533,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       // Native history is already installed; pending observers cannot undo completion.
       this.activeCompactionItemIds.delete(itemId);
       this.completedCompactionCount += 1;
+      this.reportCompaction(itemId, "native-compaction-done");
       tokensAfter = this.usageProjection.completeCompaction();
     }
     if (!this.asyncDeliveryProjection.allows(item, true)) {

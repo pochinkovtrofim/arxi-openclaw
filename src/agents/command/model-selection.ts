@@ -12,6 +12,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withPreflightPrepStages } from "../../infra/run-prep-stages.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
@@ -631,14 +632,16 @@ export async function resolveEmbeddedModelSelection(params: {
     // Read the admitted observation even when static/configured reasoning is already known.
     const { loadProviderScopedThinkingCatalog } = await import("../model-catalog.runtime.js");
     const runtimeCatalog = normalizeThinkingCatalogProviders(
-      await loadProviderScopedThinkingCatalog({
-        config: params.cfg,
-        provider,
-        model,
-        agentRuntime: thinkingRuntime,
-        ...(params.sessionAgentId ? { agentId: params.sessionAgentId } : {}),
-        ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-      }),
+      await withPreflightPrepStages({ parent: "prepare", sessionKey: params.sessionKey }, () =>
+        loadProviderScopedThinkingCatalog({
+          config: params.cfg,
+          provider,
+          model,
+          agentRuntime: thinkingRuntime,
+          ...(params.sessionAgentId ? { agentId: params.sessionAgentId } : {}),
+          ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
+        }),
+      ),
     );
     const refreshedModel = findModelInCatalog(runtimeCatalog, provider, model);
     if (refreshedModel) {

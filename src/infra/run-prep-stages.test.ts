@@ -11,6 +11,7 @@ import {
   createRunPrepStageReporter,
   measurePrepStage,
   outsidePrepStages,
+  withPreflightPrepStages,
   withPrepStages,
 } from "./run-prep-stages.js";
 
@@ -63,6 +64,20 @@ describe("run preparation stage reporter", () => {
         { name: "native-turn-handoff", startedAt: 130, endedAt: 150 },
       ],
     });
+  });
+
+  it("takes the last checkpoint's name when the work ends", () => {
+    emitted.events.length = 0;
+    const report = createRunPrepStageReporter({
+      tracker: createStageTimingTracker(() => 0),
+      runId: "run-1",
+      runTrace: createDiagnosticTraceContext(),
+      now: () => 0,
+    });
+    report("native-compaction-done");
+    report("native-compaction-cut");
+    expect(emitted.events).toMatchObject([{ stages: [{ name: "native-compaction-done" }] }]);
+    expect(emitted.events).toHaveLength(1);
   });
 
   // The exporter binds stage spans only beneath a span it tracks. The command's
@@ -165,6 +180,39 @@ describe("measured preparation steps", () => {
     });
     await expect(background).resolves.toBe(7);
     expect(tracker.snapshot().stages).toEqual([]);
+  });
+
+  it("reports a step a turn waits for before its run as detail of the open preflight stage", async () => {
+    emitted.events.length = 0;
+    const trace = createDiagnosticTraceContext();
+    const wait = (run: () => Promise<number>) =>
+      withPreflightPrepStages({ parent: "prepare", sessionKey: "agent:main:main" }, run);
+    let release = () => {};
+    let background: Promise<number> | undefined;
+    await runWithDiagnosticTraceContext(trace, () =>
+      wait(async () => {
+        background = measurePrepStage(
+          "codex-list-expired",
+          () =>
+            new Promise<number>((resolve) => {
+              release = () => resolve(1);
+            }),
+        );
+        return await measurePrepStage("codex-list-client", async () => 7);
+      }),
+    );
+    release();
+    await background;
+    await expect(wait(() => measurePrepStage("codex-list-first", async () => 7))).resolves.toBe(7);
+    expect(emitted.events).toMatchObject([
+      {
+        type: "reply.preflight.stage",
+        stage: "prepare.codex_list_client",
+        sessionKey: "agent:main:main",
+        trace: { traceId: trace.traceId, parentSpanId: trace.spanId },
+      },
+    ]);
+    expect(emitted.events).toHaveLength(1);
   });
 
   it("only runs a step outside any preparation", async () => {

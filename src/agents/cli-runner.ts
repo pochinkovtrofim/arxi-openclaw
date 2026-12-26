@@ -738,20 +738,25 @@ async function runPreparedCliAgentOwned(
       params.abortSignal?.throwIfAborted();
       params.assertCurrent?.();
     }
-    const block = await runBeforeAgentRunGate(
-      hookRunner,
-      {
-        prompt: promptForHooks,
-        images: promptImages ?? [],
-        systemPrompt: context.systemPrompt,
-        messages: buildAgentHookConversationMessages({ historyMessages, currentTurnMessages: [] }),
-        channelId: hookContext.channelId,
-        accountId: params.agentAccountId,
-        senderId: params.senderId ?? undefined,
-        senderIsOwner: params.senderIsOwner,
-      },
-      buildAgentHookContext(hookContext),
-    );
+    const runGate = () =>
+      runBeforeAgentRunGate(
+        hookRunner,
+        {
+          prompt: promptForHooks,
+          images: promptImages ?? [],
+          systemPrompt: context.systemPrompt,
+          messages: buildAgentHookConversationMessages({
+            historyMessages,
+            currentTurnMessages: [],
+          }),
+          channelId: hookContext.channelId,
+          accountId: params.agentAccountId,
+          senderId: params.senderId ?? undefined,
+          senderIsOwner: params.senderIsOwner,
+        },
+        buildAgentHookContext(hookContext),
+      );
+    const block = await (prepStages ? prepStages.within(runGate) : runGate());
     prepStages?.mark("before-agent-run-hooks");
     if (block) {
       return finishBlockedRun(block.message, block.blockedBy, block.heldReason);

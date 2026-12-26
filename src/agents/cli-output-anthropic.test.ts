@@ -1,5 +1,14 @@
 import { expect, it } from "vitest";
 import { onAgentEvent } from "../infra/agent-events.js";
+import {
+  onInternalDiagnosticEvent,
+  resetDiagnosticEventsForTest,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createCliJsonlStreamingParser } from "./cli-output-stream.js";
@@ -96,6 +105,50 @@ it("publishes one start and one completion per Claude automatic compaction", asy
     compactionCount: 6,
     compactionTokensBefore: 26_606,
   });
+});
+
+it("times each compaction inside an answer and names how it ended", async () => {
+  const names: string[] = [];
+  const dispose = onInternalDiagnosticEvent((event) => {
+    if (event.type === "context.stages") {
+      names.push(...event.stages.map((stage) => stage.name));
+    }
+  });
+  const open = (controlOperation?: "compact") => {
+    const context = buildContext("claude-compaction-timing");
+    return runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      createCliEventHandlers({
+        context: { ...context, params: { ...context.params, controlOperation } },
+        toolTracking: buildToolTracking(),
+        getRunState: () => ({ failed: false, error: undefined }),
+      }),
+    );
+  };
+  try {
+    const answer = open();
+    answer.emitCliCompaction({ phase: "start" });
+    answer.emitCliCompaction({ phase: "start" });
+    answer.emitCliCompaction({ phase: "end", completed: true });
+    answer.emitCliCompaction({ phase: "start" });
+    answer.emitCliCompaction({ phase: "end", completed: false });
+    answer.emitCliCompaction({ phase: "end", completed: true });
+    answer.emitCliCompaction({ phase: "start" });
+    answer.finalizeParsedTools();
+    answer.finalizeParsedTools();
+    const compact = open("compact");
+    compact.emitCliCompaction({ phase: "start" });
+    compact.emitCliCompaction({ phase: "end", completed: true });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    dispose();
+    resetDiagnosticEventsForTest();
+  }
+  expect(names).toEqual([
+    "native-compaction-done",
+    "native-compaction-failed",
+    "native-compaction-done",
+    "native-compaction-cut",
+  ]);
 });
 
 it("ends each Claude compaction at its boundary and counts it with the reported sizes", async () => {

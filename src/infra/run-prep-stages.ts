@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { createStageTimingTracker, StageTimingSummary } from "../shared/stage-timing.js";
-import { emitTrustedDiagnosticEvent, type DiagnosticContextStage } from "./diagnostic-events.js";
+import {
+  emitTrustedDiagnosticEvent,
+  type DiagnosticContextStage,
+  type REPLY_PREFLIGHT_STAGES,
+} from "./diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -33,7 +37,8 @@ export function placeStageTimings(
  * a run (a retry, a fallback) reports its own. Checkpoint stages are contiguous;
  * a measured stage (bundle-tools, tool-catalog) lies inside the checkpoint after
  * it (tool-preparation), so a sum must skip measured stages. `finalStage` names
- * the last checkpoint, from the previous one to the hand-off.
+ * the last checkpoint, from the previous one to the hand-off; a caller that learns the
+ * name only when the work ends (how a compaction ended) passes it to the report.
  *
  * Stage spans hang off the run's own span, the parent its model calls use. The
  * exporter resolves a parent only among spans it tracks; a trace it never
@@ -50,18 +55,18 @@ export function createRunPrepStageReporter(options: {
   runTrace?: DiagnosticTraceContext;
   finalStage?: string;
   now?: () => number;
-}): () => void {
+}): (finalStage?: string) => void {
   let reported = false;
   const now = options.now ?? Date.now;
   const runTrace = freezeDiagnosticTraceContext(
     options.runTrace ?? getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
   );
-  return () => {
+  return (finalStage) => {
     if (reported) {
       return;
     }
     reported = true;
-    options.tracker.mark(options.finalStage ?? "model-request");
+    options.tracker.mark(finalStage ?? options.finalStage ?? "model-request");
     const stages = placeStageTimings(options.tracker.snapshot(), now());
     emitTrustedDiagnosticEvent({
       type: "context.stages",
@@ -85,6 +90,44 @@ const activePrepStages = new AsyncLocalStorage<PrepStageMeasure>();
  */
 export function withPrepStages<T>(tracker: PrepStageMeasure, run: () => T): T {
   return activePrepStages.run(tracker, run);
+}
+
+/**
+ * Times the measurePrepStage steps of work a turn waits for before its run exists, as
+ * `<parent>.<step>` detail of the open preflight stage. A step that outlives the wait (a
+ * background refresh) is not reported.
+ */
+export async function withPreflightPrepStages<T>(
+  options: { parent: (typeof REPLY_PREFLIGHT_STAGES)[number]; sessionKey?: string },
+  run: () => Promise<T>,
+): Promise<T> {
+  const trace = getActiveDiagnosticTraceContext();
+  if (!trace) {
+    return await run();
+  }
+  let waiting = true;
+  const measure: PrepStageMeasure["measure"] = async (name, step) => {
+    const startedAt = Date.now();
+    try {
+      return await step();
+    } finally {
+      if (waiting) {
+        emitTrustedDiagnosticEvent({
+          type: "reply.preflight.stage",
+          stage: `${options.parent}.${name.replaceAll("-", "_")}`,
+          durationMs: Math.max(0, Date.now() - startedAt),
+          startedAt,
+          ...(options.sessionKey ? { sessionKey: options.sessionKey } : {}),
+          trace: freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(trace)),
+        });
+      }
+    }
+  };
+  try {
+    return await withPrepStages({ measure }, run);
+  } finally {
+    waiting = false;
+  }
 }
 
 /** Work a preparation starts but does not wait for (a re-resolution after the turn) is not its stage. */

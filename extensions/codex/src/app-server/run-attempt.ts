@@ -94,19 +94,24 @@ export async function runCodexAppServerAttempt(
           () => prepareCodexAttemptPrompt(attemptContext),
           { steps: true },
         );
-        const block = await runAgentHarnessBeforeAgentRunGate(
-          attemptContext.hookRunner,
-          {
-            prompt: attemptPrompt.turnState.codexTurnPromptText,
-            images: runtime.runtimeParams.images ?? [],
-            systemPrompt: attemptPrompt.buildRenderedCodexInstructions(),
-            messages: attemptContext.historyState.messages,
-            channelId: attemptContext.hookContext.channelId,
-            accountId: params.agentAccountId,
-            senderId: params.senderId ?? undefined,
-            senderIsOwner: params.senderIsOwner,
-          },
-          attemptContext.hookContext,
+        const block = await preparation.measure(
+          "before-agent-run-hooks",
+          () =>
+            runAgentHarnessBeforeAgentRunGate(
+              attemptContext.hookRunner,
+              {
+                prompt: attemptPrompt.turnState.codexTurnPromptText,
+                images: runtime.runtimeParams.images ?? [],
+                systemPrompt: attemptPrompt.buildRenderedCodexInstructions(),
+                messages: attemptContext.historyState.messages,
+                channelId: attemptContext.hookContext.channelId,
+                accountId: params.agentAccountId,
+                senderId: params.senderId ?? undefined,
+                senderIsOwner: params.senderIsOwner,
+              },
+              attemptContext.hookContext,
+            ),
+          { steps: true },
         );
         if (block) {
           return buildCodexTurnStartFailureResult({
@@ -186,6 +191,7 @@ export async function runCodexAppServerAttempt(
               notifications,
               turnStart,
               turnRequest.codexModelCallDiagnostics.emitResponseObserved,
+              preparation.timeCompaction,
             );
             activeTurnOwnsCleanup = true;
             let finalizedResult: EmbeddedRunAttemptResult | undefined;

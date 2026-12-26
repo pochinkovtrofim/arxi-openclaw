@@ -61,6 +61,7 @@ export function activateCodexAttemptTurn(
   notifications: CodexAttemptNotificationController,
   { turn, upstreamUserText }: CodexStartedTurn,
   onResponseObserved: CodexAppServerEventProjectorOptions["onResponseObserved"],
+  timeCompaction: CodexAppServerEventProjectorOptions["timeCompaction"],
 ) {
   const {
     prompt,
@@ -172,6 +173,7 @@ export function activateCodexAttemptTurn(
       agentHookContext: hookContext,
       codexRuntime: readCodexRuntimeUpdateFacts(resourceState.client),
       onResponseObserved,
+      timeCompaction,
       hasDeliveredFinalSourceReply: () => toolBridge.telemetry.finalSourceReplyDelivered === true,
       initialContextTokens: connection.mutable.startupContextTokens,
       modelCallTrace: connection.codexModelCallTrace,

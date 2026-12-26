@@ -12,8 +12,10 @@ import {
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { createRunPrepStageReporter } from "../../infra/run-prep-stages.js";
 import { projectProgressCardChannelUpdate } from "../../session-cards/progress-card-channel-summary.js";
 import { isAgentPlanProgressToolName } from "../../session-cards/progress-card-input.js";
+import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { projectAgentActivityItem } from "../agent-activity-presentation.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import {
@@ -95,6 +97,18 @@ export function createCliEventHandlers(params: {
   // One owner for native compaction facts: the published end event, the run's count, and its sizes.
   let nativeCompaction: NonNullable<CliOutput["nativeCompaction"]> | undefined;
   let onCompactionActiveChange: (() => void) | undefined;
+  // Only a compaction inside an answer keeps a person waiting; a control run has no answer.
+  const timeCompaction = () =>
+    runTrace && !runParams.controlOperation
+      ? createRunPrepStageReporter({
+          tracker: createStageTimingTracker(),
+          runId: runParams.runId,
+          ...(runParams.sessionKey ? { sessionKey: runParams.sessionKey } : {}),
+          ...(runParams.sessionId ? { sessionId: runParams.sessionId } : {}),
+          runTrace,
+        })
+      : undefined;
+  let reportCompaction: ReturnType<typeof timeCompaction>;
   const signaledPhases = new Set<"tool_execution_started" | "assistant_output_started">();
   const signalExecutionPhase = (phase: "tool_execution_started" | "assistant_output_started") => {
     if (signaledPhases.has(phase)) {
@@ -538,6 +552,15 @@ export function createCliEventHandlers(params: {
     if (event.phase === "start" && compactionActive) {
       return;
     }
+    if (event.phase === "start") {
+      reportCompaction = timeCompaction();
+    } else {
+      // Some completions arrive without a start; they still count, with no length.
+      (reportCompaction ?? timeCompaction())?.(
+        `native-compaction-${event.completed ? "done" : "failed"}`,
+      );
+      reportCompaction = undefined;
+    }
     if (event.phase === "end" && event.completed) {
       nativeCompaction = {
         compactionCount: (nativeCompaction?.compactionCount ?? 0) + 1,
@@ -556,6 +579,8 @@ export function createCliEventHandlers(params: {
     emitLiveEvent("compaction", () => ({ ...event, backend: context.backendResolved.id }));
   };
   const finalizeParsedTools = () => {
+    reportCompaction?.("native-compaction-cut");
+    reportCompaction = undefined;
     for (const [toolCallId, activeTool] of Array.from(activeParsedTools)) {
       emitParsedToolTerminal({
         toolCallId,
