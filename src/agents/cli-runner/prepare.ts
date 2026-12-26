@@ -69,7 +69,11 @@ import {
   cliBackendSupportsExactToolAvailability,
   resolveCliBackendConfig,
 } from "../cli-backends.js";
-import { hashCliSessionText, resolveCliSessionReuse } from "../cli-session.js";
+import {
+  hashCliSessionText,
+  resolveCliSessionAuthMismatch,
+  resolveCliSessionReuse,
+} from "../cli-session.js";
 import {
   claudeCliSessionTranscriptHasContent,
   claudeCliSessionTranscriptHasOrphanedToolUse,
@@ -622,7 +626,7 @@ async function prepareCliRunContextWithinReadFence(
   // Read after the session key is canonical, as the replay was recorded.
   const daySummaryReplay = isDaySummary ? readCliDaySummaryReplay(params) : undefined;
   if (isDaySummary && !daySummaryReplay) {
-    throw new Error("A day summary needs a prior person turn in this process to replay.");
+    throw new Error("A day summary needs a prior person turn to replay.");
   }
   const sessionLabel = params.sessionKey ?? params.sessionId;
   const canonicalWorkspace = resolveUserPath(
@@ -1366,6 +1370,18 @@ async function prepareCliRunContextWithinReadFence(
     const controlOperationCliSessionId = nativeSessionOnly
       ? params.cliSessionBinding?.sessionId?.trim() || params.cliSessionId?.trim()
       : undefined;
+    if (isDaySummary && params.cliSessionBinding?.forceReuse !== true) {
+      // The whole conversation goes out again, so only to the account that holds it.
+      const authMismatch = resolveCliSessionAuthMismatch({
+        binding: params.cliSessionBinding,
+        authProfileId: effectiveAuthProfileId,
+        authEpoch,
+        authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+      });
+      if (authMismatch) {
+        throw new Error(`The native session belongs to another account (${authMismatch}).`);
+      }
+    }
     const reusableCliSessionCandidate: CliReusableSession = ignoreCliSessionCandidate
       ? { mode: "none" }
       : controlOperationCliSessionId
@@ -1798,8 +1814,8 @@ async function prepareCliRunContextWithinReadFence(
     // A day summary also skips the context engine turn and held heartbeat notes.
     if (skipsTurnPreparation || isDaySummary) {
       const preparedParams = await admitFinalParams();
-      // A day summary runs only in the warm process it continues: one whose inputs no
-      // longer match would restart and read the whole conversation uncached.
+      // A day summary runs only in the warm process it continues, while there is one: one whose
+      // inputs no longer match would restart and read the whole conversation uncached.
       const daySummaryGeneration = isDaySummary
         ? getCliLiveSessionGeneration({
             backendId: backendResolved.id,

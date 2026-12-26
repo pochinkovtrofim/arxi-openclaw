@@ -142,7 +142,8 @@ export async function runSessionCompactionIfNeeded(
   const ownsNativeCompaction = followupOwnsNativeCompaction(runtimeParams, runtimeId);
   if (isCli && usesCliDayMemory(entry)) {
     // A Claude Code conversation keeps today verbatim and earlier days as summaries. Only
-    // background maintenance condenses it, so a reply never waits for the summary.
+    // background maintenance condenses it; a reply waits for that only when the last turn
+    // ended above the budget (`holdsMessages`).
     if (!params.coldCacheAhead && !params.nearContextBudget) {
       return entry;
     }
@@ -157,6 +158,7 @@ export async function runSessionCompactionIfNeeded(
       isHeartbeat: false,
       nearContextBudget: params.nearContextBudget,
       onColdCacheNotDue: params.onColdCacheNotDue,
+      onCompactionStart: params.onCompactionStart,
       abortSignal: params.abortSignal,
       assertActive,
     });

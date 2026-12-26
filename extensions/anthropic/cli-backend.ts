@@ -25,6 +25,7 @@ import {
   normalizeClaudeBackendConfig,
   resolveClaudeCliAutoCompactEnv,
   resolveClaudeCliExecutionArgs,
+  resolveClaudeCliNativeWindow,
   resolveClaudeCliThinkingEnv,
 } from "./cli-shared.js";
 import { appendClaudeCliToolNamingGuidance } from "./cli-tool-naming.js";
@@ -493,7 +494,9 @@ export function buildAnthropicCliBackend(
                     : "false",
               }
             : {}),
-          ...resolveClaudeCliAutoCompactEnv(effectiveContextTokenBudget),
+          ...resolveClaudeCliAutoCompactEnv(
+            resolveClaudeCliNativeWindow(effectiveContextTokenBudget, effectiveContextWindow),
+          ),
           ...(effectiveContextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
           ...(resolveClaudeOpusSonnet56ModelIdentity({ id: context.modelId })
             ? undefined

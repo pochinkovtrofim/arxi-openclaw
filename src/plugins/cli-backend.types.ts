@@ -316,6 +316,7 @@ export type CliBackendExecuteContext = {
       | "cli-live-restart-wait"
       | "cli-process-spawn"
       | "cli-process-init"
+      | "cli-process-init-hung"
       | "cli-credential-prepare"
       | "cli-input-accepted";
     startedAt: number;

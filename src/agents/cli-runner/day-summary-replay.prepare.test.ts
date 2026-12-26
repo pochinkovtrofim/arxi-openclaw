@@ -25,7 +25,12 @@ import {
   createTestMcpLoopbackServerConfig,
 } from "../cli-runner.test-helpers.js";
 import { createCliLiveSessionCapability } from "./cli-live-session-registry.js";
-import { readCliDaySummaryReplay, resetCliDaySummaryReplaysForTest } from "./day-summary-replay.js";
+import {
+  readCliDaySummaryReplay,
+  readDurableCliDayTurn,
+  resetCliDaySummaryReplaysForTest,
+  restoreCliDaySummaryReplay,
+} from "./day-summary-replay.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
   buildCliLiveSessionFingerprintParts,
@@ -150,15 +155,9 @@ it("runs the silent day summary in the warm process the person's turn left", asy
   });
 
   const warm = await person(binding);
-  let summary: PreparedCliRunContext | undefined;
-  try {
-    expect(warm.reusableCliSession).toEqual({ mode: "reuse", sessionId: nativeSessionId });
-    await executePreparedCliRun(warm, nativeSessionId);
-    const replay = readCliDaySummaryReplay({ sessionKey: sessionTarget.sessionKey });
-    expect(replay).toBeDefined();
-
-    summary = await fixture.prepare({
-      ...replay!.params,
+  const prepareSummary = (summaryBinding = binding) =>
+    fixture.prepare({
+      ...readCliDaySummaryReplay({ sessionKey: sessionTarget.sessionKey })!.params,
       sessionEntry: loadSessionEntry(sessionTarget),
       sessionKey: sessionTarget.sessionKey,
       provider: "claude-cli",
@@ -166,11 +165,17 @@ it("runs the silent day summary in the warm process the person's turn left", asy
       runId: "day-summary-run",
       trigger: "user",
       controlOperation: "day-summary",
-      cliSessionBinding: binding as never,
+      cliSessionBinding: summaryBinding as never,
       cliSessionId: nativeSessionId,
       persistAssistantTranscript: false,
       timeoutMs: 1_000,
     });
+  let summary: PreparedCliRunContext | undefined;
+  let afterRestart: PreparedCliRunContext | undefined;
+  try {
+    expect(warm.reusableCliSession).toEqual({ mode: "reuse", sessionId: nativeSessionId });
+    await executePreparedCliRun(warm, nativeSessionId);
+    summary = await prepareSummary();
     await executePreparedCliRun(summary, nativeSessionId);
     const [warmTurn, summaryTurn] = [sent[1]!, sent[2]!];
 
@@ -230,8 +235,28 @@ it("runs the silent day summary in the warm process the person's turn left", asy
     } finally {
       warmCapability.remove(handle);
     }
+
+    // A restart leaves neither that process nor its inputs. What the stored pause kept is
+    // enough to resume the same native conversation on the same model.
+    const stored = JSON.stringify(readDurableCliDayTurn({ sessionKey: sessionTarget.sessionKey }));
+    resetCliDaySummaryReplaysForTest();
+    restoreCliDaySummaryReplay({
+      sessionKey: sessionTarget.sessionKey,
+      turn: JSON.parse(stored),
+      config,
+    });
+    afterRestart = await prepareSummary();
+    await executePreparedCliRun(afterRestart, nativeSessionId);
+    const resumed = sent[3]!;
+    expect(flag(resumed.args, "--resume")).toBe(nativeSessionId);
+    expect(flag(resumed.args, "--model")).toBe(flag(warmTurn.args, "--model"));
+    // Signed in to another account meanwhile: the conversation stays with the one that holds it.
+    await expect(prepareSummary({ ...binding, authEpoch: "another-account" })).rejects.toThrow(
+      "another account",
+    );
   } finally {
     await warm.preparedBackend.cleanup?.();
     await summary?.preparedBackend.cleanup?.();
+    await afterRestart?.preparedBackend.cleanup?.();
   }
 });

@@ -2,7 +2,6 @@ import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-contex
 import {
   assembleCliDayCompaction,
   buildCliDaySummaryPrompt,
-  CLI_DAY_CACHE_TTL_MS,
   CLI_DAY_MEMORY_PROVIDER,
   parseCliDaySummaryReply,
   planCliDayCompaction,
@@ -69,17 +68,19 @@ function cliDayWindowLostBoundary(
 
 /**
  * Condenses a Claude Code conversation by day. The summaries come from a silent turn in
- * the conversation's own warm process, so the conversation is read from the prompt cache;
- * OpenClaw then writes the boundary from its own transcript and drops the native session,
- * and the next turn starts a fresh one seeded with the day memory.
+ * the conversation's own native session; OpenClaw then writes the boundary from its own
+ * transcript and drops that session, and the next turn starts a fresh one seeded with the
+ * day memory.
  *
- * Runs only in the background, never before a reply: in a pause, before the cache expires,
- * or right after a turn that left the context near its budget (`nearContextBudget`). When a
- * pause ended without it, the next turn reads the uncondensed conversation, which still fits
- * its window, and the next pause condenses it. That costs no more than condensing first: the
- * summary turn itself would have read the whole conversation past its expired cache. Short of
- * the budget it is not condensed sooner: a fresh native session no longer holds what the tools
- * just returned. Near it Claude Code would drop that anyway, while the next message waits.
+ * Runs only in the background: in a pause, before the prompt cache expires, or right after a
+ * turn that left the context near its budget (`nearContextBudget`). A message stops it, unless
+ * that turn ended above the budget: then the message waits for it, 90 s at most.
+ * Where sleep or a restart took the pause's moment, it runs once Ro is awake again: past the
+ * cache the summary reads the whole conversation at full price, as the next reply would have.
+ * When a pause ended without it, the next turn reads the uncondensed conversation, which still
+ * fits its window, and the next pause condenses it. Short of the budget it is not condensed
+ * sooner: a fresh native session no longer holds what the tools just returned. Near it Claude
+ * Code would drop that anyway, while the next message waits.
  * Returns the entry unchanged when nothing is due or the step fails.
  * Condensing is upkeep: whatever fails in it keeps the conversation, never the turn;
  * only a run that lost its authority (`assertActive`) still throws.
@@ -94,6 +95,8 @@ export async function runCliDayCompactionIfDue(params: {
   isHeartbeat: boolean;
   nearContextBudget?: boolean;
   onColdCacheNotDue?: (delayMs: number) => void;
+  /** The conversation is being asked for its summary. */
+  onCompactionStart?: () => void;
   abortSignal?: AbortSignal;
   assertActive: () => void;
   nowMs?: number;
@@ -116,11 +119,11 @@ async function condenseCliDaysIfDue(
     return entry;
   }
   const nowMs = params.nowMs ?? Date.now();
-  // Only a person turn in this process can be continued silently.
+  // Only a person turn, of this process or restored from its stored pause, can be continued.
   const replay = readCliDaySummaryReplay({ sessionKey });
   const workspaceDir = replay?.params.workspaceDir;
   if (!replay || !workspaceDir) {
-    log.info("cli day compaction skipped: no person turn in this process to continue");
+    log.info("cli day compaction skipped: no person turn to continue");
     return entry;
   }
   const timeZone = resolveCliDayMemoryTimeZone(cfg);
@@ -140,11 +143,9 @@ async function condenseCliDaysIfDue(
     log.warn("cli day compaction kept the conversation: its window lost the latest boundary");
     return entry;
   }
-  // The boundary keeps today from its first turn on. Before today's first turn it has
-  // nothing to keep (and the transcript refuses an empty anchor): the conversation is
-  // condensed after that turn instead.
+  // The boundary keeps its day from the first turn on; the transcript refuses an empty anchor.
   const firstKeptEntryId = plan.firstTodayEntryId;
-  if (!plan.due || !firstKeptEntryId) {
+  if (!firstKeptEntryId) {
     return entry;
   }
   const lastActivityMs = plan.lastActivityMs ?? entry.updatedAt ?? nowMs;
@@ -152,13 +153,11 @@ async function condenseCliDaysIfDue(
   const aheadMs = resolveCliDayCompactionAheadMs(lastActivityMs, timeZone);
   if (idleMs < aheadMs && !params.nearContextBudget) {
     // A guest clock stepped back can make the idle time negative; stay within one lead.
+    // Also for a question without its answer: the run that brings it may start no pause of its own.
     params.onColdCacheNotDue?.(Math.min(aheadMs, Math.max(1, aheadMs - idleMs)));
     return entry;
   }
-  if (idleMs >= CLI_DAY_CACHE_TTL_MS && !params.nearContextBudget) {
-    log.info(
-      "cli day compaction left to the next pause: the background run woke after the cache expired",
-    );
+  if (!plan.due) {
     return entry;
   }
   // The request goes into the Owner's own native conversation and stays there when it is cut,
@@ -181,6 +180,7 @@ async function condenseCliDaysIfDue(
   const runId = `${entry.sessionId}:day-summary:${startedAt}`;
   const admission = prepareSystemAgentRunAdmission(cfg, runId, agentId, "agents.day-summary");
   let replyText: string;
+  params.onCompactionStart?.();
   try {
     const { runCliAgent } = await import("../../agents/cli-runner.runtime.js");
     const result = await runCliAgent({

@@ -14,6 +14,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
@@ -26,6 +27,8 @@ import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 // 15 minutes covers periodic 10-minute background stewards without thrashing
 // right before their next tick; host memory eviction reclaims idle children first.
 const IDLE_TIMEOUT_MS = 15 * 60 * 1_000;
+// A start answers in 0.4 s at the 95th percentile; one that hung took 83 s (2026-12).
+const INITIALIZE_HANG_MS = 15_000;
 
 /** Host-internal, like the forwarded auth credential and not part of the plugin SDK. */
 export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
@@ -648,9 +651,120 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
   return session;
 }
 
+/** Starts and initializes a process; undefined when it did not answer within `hangMs`. */
+async function startTransport(params: {
+  session: ClaudeCliSession;
+  turn: ClaudeCliTurn;
+  context: ClaudeCliExecuteContext;
+  secretInput?: ClaudeCliSecretInput;
+  hangMs?: number;
+}): Promise<Awaited<ReturnType<typeof createClaudeCliTransport>> | undefined> {
+  const { session, turn, context, secretInput, hangMs } = params;
+  const spawnStartedAt = Date.now();
+  const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
+  let abandoned = false;
+  session.transportStartup = createClaudeCliTransport({
+    context,
+    args,
+    secretInput,
+    currentContext: () => session.currentTurn?.context,
+    initialize: {
+      // Replace Claude Code's default prompt rather than appending to it, so the
+      // agent does not run under Claude Code's identity and coding-CLI guidance.
+      systemPrompt: context.systemPrompt,
+      // Native snapshots must not override the host's refreshed prompt on resume.
+      systemPromptSnapshot: false,
+      excludeDynamicSections,
+      hooks: {
+        UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
+        PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+      },
+    },
+    onMessage: async (message, line) => {
+      if (!abandoned) {
+        await acceptMessage(session, message, line);
+      }
+    },
+    onRequest: async (request, signal) => {
+      // No interactive MCP elicitation handler is registered; preserve its declined outcome.
+      if (request.subtype === "elicitation") {
+        return () => ({ action: "decline" });
+      }
+      const admittedTurn = activeTurn(session);
+      const response = await handleRequest(session, request, signal);
+      // The transport invokes this synchronously at its final write, after all awaits.
+      return () => {
+        if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
+          return response;
+        }
+        const message = "The OpenClaw run is no longer active.";
+        if (request.subtype === "can_use_tool") {
+          return { behavior: "deny", message, toolUseID: request.tool_use_id };
+        }
+        return request.callback_id === "PreToolUse"
+          ? {
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: message,
+              },
+            }
+          : {};
+      };
+    },
+    onError: (error) => {
+      if (abandoned) {
+        return;
+      }
+      session.endCause ??= "error";
+      session.handle.close("abort", error);
+    },
+  }).then((created) => {
+    session.transport = created;
+    if (session.closed) {
+      created.close();
+    }
+    return created;
+  });
+  const transport = await session.transportStartup;
+  const spawnEndedAt = Date.now();
+  context.onStartupStage?.({
+    name: "cli-process-spawn",
+    startedAt: spawnStartedAt,
+    endedAt: Math.max(spawnStartedAt, spawnEndedAt),
+  });
+  if (session.closed) {
+    throw turn.error ?? new Error("Claude CLI closed during startup.");
+  }
+  const initStartedAt = Date.now();
+  const initializing = transport.initialize().then(() => true);
+  const ready =
+    hangMs === undefined
+      ? await initializing
+      : await raceWithTimeout(initializing, hangMs, () => false);
+  const initEndedAt = Date.now();
+  context.onStartupStage?.({
+    name: ready ? "cli-process-init" : "cli-process-init-hung",
+    startedAt: initStartedAt,
+    endedAt: Math.max(initStartedAt, initEndedAt),
+  });
+  if (ready) {
+    return transport;
+  }
+  abandoned = true;
+  transport.close();
+  await transport.waitForExit();
+  if (session.closed) {
+    throw turn.error ?? new Error("Claude CLI closed during startup.");
+  }
+  session.transport = undefined;
+  return undefined;
+}
+
 export async function* executeClaudeCli(
   context: ClaudeCliExecuteContext,
   secretInput?: ClaudeCliSecretInput,
+  hangMs = INITIALIZE_HANG_MS,
 ): AsyncIterable<Record<string, unknown>> {
   context.assertCurrent?.();
   context.abortSignal?.throwIfAborted();
@@ -717,82 +831,13 @@ export async function* executeClaudeCli(
       capability?.activate(session.handle);
       let transport = session.transport;
       if (!transport) {
-        const spawnStartedAt = Date.now();
-        const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
-        session.transportStartup = createClaudeCliTransport({
-          context,
-          args,
-          secretInput,
-          currentContext: () => session.currentTurn?.context,
-          initialize: {
-            // Replace Claude Code's default prompt rather than appending to it, so the
-            // agent does not run under Claude Code's identity and coding-CLI guidance.
-            systemPrompt: context.systemPrompt,
-            // Native snapshots must not override the host's refreshed prompt on resume.
-            systemPromptSnapshot: false,
-            excludeDynamicSections,
-            hooks: {
-              UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
-              PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
-            },
-          },
-          onMessage: (message, line) => acceptMessage(session, message, line),
-          onRequest: async (request, signal) => {
-            // No interactive MCP elicitation handler is registered; preserve its declined outcome.
-            if (request.subtype === "elicitation") {
-              return () => ({ action: "decline" });
-            }
-            const admittedTurn = activeTurn(session);
-            const response = await handleRequest(session, request, signal);
-            // The transport invokes this synchronously at its final write, after all awaits.
-            return () => {
-              if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
-                return response;
-              }
-              const message = "The OpenClaw run is no longer active.";
-              if (request.subtype === "can_use_tool") {
-                return { behavior: "deny", message, toolUseID: request.tool_use_id };
-              }
-              return request.callback_id === "PreToolUse"
-                ? {
-                    hookSpecificOutput: {
-                      hookEventName: "PreToolUse",
-                      permissionDecision: "deny",
-                      permissionDecisionReason: message,
-                    },
-                  }
-                : {};
-            };
-          },
-          onError: (error) => {
-            session.endCause ??= "error";
-            session.handle.close("abort", error);
-          },
-        }).then((created) => {
-          session.transport = created;
-          if (session.closed) {
-            created.close();
-          }
-          return created;
-        });
-        transport = await session.transportStartup;
-        const spawnEndedAt = Date.now();
-        context.onStartupStage?.({
-          name: "cli-process-spawn",
-          startedAt: spawnStartedAt,
-          endedAt: Math.max(spawnStartedAt, spawnEndedAt),
-        });
-        if (session.closed) {
-          throw turn.error ?? new Error("Claude CLI closed during startup.");
+        // No prompt was sent yet, so a process that hangs in its start can be replaced once.
+        transport =
+          (await startTransport({ session, turn, context, secretInput, hangMs })) ??
+          (await startTransport({ session, turn, context, secretInput }));
+        if (!transport) {
+          throw new Error("Claude CLI did not start.");
         }
-        const initStartedAt = Date.now();
-        await transport.initialize();
-        const initEndedAt = Date.now();
-        context.onStartupStage?.({
-          name: "cli-process-init",
-          startedAt: initStartedAt,
-          endedAt: Math.max(initStartedAt, initEndedAt),
-        });
       }
       if (context.prepareCredentialUse) {
         const credStartedAt = Date.now();

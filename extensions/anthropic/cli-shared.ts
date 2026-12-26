@@ -59,6 +59,25 @@ export function resolveClaudeCliAutoCompactEnv(
   };
 }
 
+const NATIVE_WINDOW_ENV = "OPENCLAW_CLAUDE_NATIVE_WINDOW_TOKENS";
+
+/**
+ * Where Claude Code compacts by itself. With the variable set, a conversation on the 1M window
+ * may grow past OpenClaw's budget to that size inside one turn; the budget still decides when
+ * OpenClaw condenses it between turns. Read for every run, so it can change while the Gateway runs.
+ */
+export function resolveClaudeCliNativeWindow(
+  contextTokenBudget: number | undefined,
+  contextWindow: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): number | undefined {
+  const wide = Number(env[NATIVE_WINDOW_ENV]);
+  if (contextWindow !== "1m" || contextTokenBudget === undefined || !Number.isSafeInteger(wide)) {
+    return contextTokenBudget;
+  }
+  return Math.max(contextTokenBudget, Math.min(wide, 1_000_000));
+}
+
 /**
  * Map OpenClaw's fixed thinking levels to Claude Code's per-process budget.
  *
