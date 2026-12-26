@@ -20,7 +20,10 @@ export type CliSessionBinding = {
   authEpochVersion?: number;
   extraSystemPromptHash?: string;
   messageToolPolicyHash?: string;
+  /** Every tool the prompt named. Decides reuse only for a binding without `ownToolNamesHash`. */
   promptToolNamesHash?: string;
+  /** The same without the tools of configured MCP servers, which come and go with their server. */
+  ownToolNamesHash?: string;
   cwdHash?: string;
   mcpConfigHash?: string;
   mcpResumeHash?: string;
