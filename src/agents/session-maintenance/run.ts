@@ -46,6 +46,7 @@ import { runInDetachedAsyncContext } from "../../shared/detached-async-context.j
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import {
   isCliDayContextNearBudget,
+  isCliDayContextOverBudget,
   resolveCliDayMemoryAheadMs,
   usesCliDayMemory,
 } from "../cli-runner/day-compaction.js";
@@ -378,7 +379,10 @@ const NEXT_MESSAGE_GRACE_MS = 5_000;
 
 function startSessionMaintenance(
   request: SessionMaintenanceRequest,
-  mode: { kind: "after_turn" } | { kind: "near_context_budget" } | ColdCacheAheadMode,
+  mode:
+    | { kind: "after_turn" }
+    | { kind: "near_context_budget"; overBudget: boolean }
+    | ColdCacheAheadMode,
   afterOwnerSettles?: Promise<boolean>,
 ): Promise<void> {
   const { prepared, followupRun, sourceTarget, sourceIdentities } = request;
@@ -416,6 +420,9 @@ function startSessionMaintenance(
     preemptible: true,
     // A reply never condenses a Claude Code conversation, so it loses nothing to a stopped summary.
     yieldsToMessage: request.cliDayMemory === true,
+    // Above the budget a stopped summary would only let the context grow to Claude Code's own
+    // compaction inside an answer: the next message waits for this one instead.
+    holdsMessages: mode.kind === "near_context_budget" && mode.overBudget,
     abortSignal: AbortSignal.any([interrupted.signal, budget.signal]),
   });
   const assertCurrent = () => {
@@ -626,7 +633,7 @@ function startSessionMaintenance(
                                 return;
                               }
                               if (mode.kind === "near_context_budget") {
-                                await memory.runSessionCompactionIfNeeded({
+                                const condensed = await memory.runSessionCompactionIfNeeded({
                                   ...maintenanceParams(entry),
                                   nearContextBudget: true,
                                   agentHarnessId: request.agentHarnessId,
@@ -635,6 +642,11 @@ function startSessionMaintenance(
                                     return true;
                                   },
                                 });
+                                assertTurnCurrent();
+                                // Condensing ends the native conversation; one that goes on failed.
+                                if (mode.overBudget && usesCliDayMemory(condensed)) {
+                                  owner.heldInVain();
+                                }
                                 return;
                               }
                               const flushed = await flushMemory(entry);
@@ -714,12 +726,15 @@ export function scheduleTurnEndMaintenance(
       isCliDayContextNearBudget(sessionEntry) &&
       !isSubagentSessionKey(request.prepared.sessionKey)
     ) {
-      const quiet = new Promise<boolean>((resolve) => {
-        setTimeout(() => resolve(true), NEXT_MESSAGE_GRACE_MS).unref?.();
-      });
+      const overBudget = isCliDayContextOverBudget(sessionEntry);
+      const quiet = overBudget
+        ? Promise.resolve(true)
+        : new Promise<boolean>((resolve) => {
+            setTimeout(() => resolve(true), NEXT_MESSAGE_GRACE_MS).unref?.();
+          });
       captureDetachedMaintenanceStart()(
         { ...request, startedAt: Date.now() },
-        { kind: "near_context_budget" },
+        { kind: "near_context_budget", overBudget },
         quiet,
       );
     }

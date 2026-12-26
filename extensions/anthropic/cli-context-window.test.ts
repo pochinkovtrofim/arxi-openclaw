@@ -1,7 +1,33 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildAnthropicCliBackend } from "./cli-backend.js";
 
 describe("Claude CLI context-window selection", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("lets Claude Code compact later than the budget, on the 1M window only", () => {
+    const backend = buildAnthropicCliBackend();
+    const window = (contextTokenBudget: number, contextWindow: "200k" | "1m") => {
+      const prepared = backend.prepareExecution?.({
+        workspaceDir: "/tmp/openclaw-claude-cli",
+        provider: "claude-cli",
+        modelId: "claude-opus-5-6",
+        contextWindow,
+        contextTokenBudget,
+      });
+      return (prepared as { env?: Record<string, string> }).env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+    };
+    expect(window(400_000, "1m")).toBe("400000");
+    vi.stubEnv("OPENCLAW_CLAUDE_NATIVE_WINDOW_TOKENS", "600000");
+    expect(window(400_000, "1m")).toBe("600000");
+    expect(window(300_000, "1m")).toBe("600000");
+    expect(window(1_000_000, "1m")).toBe("1000000");
+    expect(window(200_000, "200k")).toBe("200000");
+    vi.stubEnv("OPENCLAW_CLAUDE_NATIVE_WINDOW_TOKENS", "wide");
+    expect(window(400_000, "1m")).toBe("400000");
+  });
+
   it.each(["claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6"])(
     "maps %s selectable windows to native model ids and process env",
     (modelId) => {

@@ -73,8 +73,9 @@ function cliDayWindowLostBoundary(
  * OpenClaw then writes the boundary from its own transcript and drops the native session,
  * and the next turn starts a fresh one seeded with the day memory.
  *
- * Runs only in the background, never before a reply: in a pause, before the cache expires,
- * or right after a turn that left the context near its budget (`nearContextBudget`). When a
+ * Runs only in the background: in a pause, before the cache expires, or right after a turn
+ * that left the context near its budget (`nearContextBudget`). A message stops it, unless that
+ * turn ended above the budget: then the message waits for it, 90 s at most. When a
  * pause ended without it, the next turn reads the uncondensed conversation, which still fits
  * its window, and the next pause condenses it. That costs no more than condensing first: the
  * summary turn itself would have read the whole conversation past its expired cache. Short of
