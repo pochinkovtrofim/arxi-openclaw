@@ -368,6 +368,7 @@ export function createTestCliSessionBinding(
     extraSystemPromptHash: context.extraSystemPromptHash,
     messageToolPolicyHash: context.messageToolPolicyHash,
     promptToolNamesHash: context.promptToolNamesHash,
+    ownToolNamesHash: context.ownToolNamesHash,
     cwdHash: context.cwdHash,
     mcpConfigHash: context.preparedBackend.mcpConfigHash,
     mcpResumeHash: context.preparedBackend.mcpResumeHash,

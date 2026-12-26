@@ -67,6 +67,7 @@ describe("cli-session helpers", () => {
       ...fingerprint,
       messageToolPolicyHash: "message-policy-hash",
       promptToolNamesHash: "prompt-tools-hash",
+      ownToolNamesHash: "own-tools-hash",
       cwdHash: "cwd-hash",
       reseedReceipt: receipt(),
     } satisfies CliSessionBinding;
@@ -204,6 +205,25 @@ describe("cli-session helpers", () => {
       ).toEqual(invalidated("prompt-tools"));
     },
   );
+
+  it("ends the conversation for a change of our own tools, not of an MCP server's", () => {
+    const own = { ...fingerprint, promptToolNamesHash: "own+mcp", ownToolNamesHash: "own" };
+    const reuse = reuseBinding({ sessionId: "cli-session-1", ...own });
+    expect(reuse({ ...own, promptToolNamesHash: "own" })).toEqual({
+      mode: "reuse",
+      sessionId: "cli-session-1",
+    });
+    expect(reuse({ ...own, ownToolNamesHash: "other" })).toEqual(invalidated("prompt-tools"));
+  });
+
+  it("goes on after an update that brings the count of our own tools", () => {
+    const earlier = { ...fingerprint, promptToolNamesHash: "own+mcp" };
+    const reuse = reuseBinding({ sessionId: "cli-session-1", ...earlier });
+    expect(reuse({ ...earlier, ownToolNamesHash: "own" })).toEqual({
+      mode: "reuse",
+      sessionId: "cli-session-1",
+    });
+  });
 
   it("validates a forked binding against the child's account before resuming it", () => {
     const forked = forkCliSessionBindings(

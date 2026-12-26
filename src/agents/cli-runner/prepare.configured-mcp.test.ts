@@ -4,6 +4,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { CliSessionBinding } from "../../config/sessions/cli-session-binding.types.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { mintMcpLoopbackClientGrant as MintMcpLoopbackClientGrant } from "../../gateway/mcp-grant-store.js";
@@ -42,9 +43,14 @@ import { requesterIdentity } from "../mcp-oauth.test-harness.js";
 import { saveMcpOAuthAccessTokenForTest } from "../mcp-oauth.test-support.js";
 import { resolveMcpTransportConfig } from "../mcp-transport-config.js";
 import { getTextContent } from "../test-helpers/agent-tools-fs-helpers.js";
+import { buildCliSessionBinding } from "./cli-run-settlement.js";
+import { buildCliLiveSessionFingerprintParts } from "./live-session-fingerprint.js";
 import { mockCliMcpPreparation } from "./prepare-mcp.test-support.js";
 import { prepareCliRunContext } from "./prepare.js";
-import { resetCliRunnerPrepareTestDeps } from "./prepare.test-support.js";
+import {
+  resetCliRunnerPrepareTestDeps,
+  setCliRunnerPrepareTestDeps,
+} from "./prepare.test-support.js";
 
 const PROBE_SERVER_INSTRUCTIONS =
   "PROBE_GUIDANCE: echo one word per call.\n" +
@@ -149,8 +155,10 @@ async function startProbeServer() {
 describe("configured MCP servers on CLI turns", () => {
   let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
   const mintGrant = vi.fn<typeof MintMcpLoopbackClientGrant>();
+  const stages: string[] = [];
 
   beforeEach(() => {
+    stages.length = 0;
     mintGrant.mockReset().mockImplementation(createTestMcpLoopbackClientGrant);
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupCliBackend: () => undefined,
@@ -163,7 +171,10 @@ describe("configured MCP servers on CLI turns", () => {
     });
     fixture = createCliRunnerPrepareFixture((params) => {
       setRuntimeConfigSnapshot(params.config ?? {});
-      return prepareCliRunContext({ skillsSnapshot: { prompt: "", skills: [] }, ...params });
+      return prepareCliRunContext(
+        { skillsSnapshot: { prompt: "", skills: [] }, ...params },
+        { markStage: (stage) => stages.push(stage) },
+      );
     });
   });
 
@@ -487,6 +498,116 @@ describe("configured MCP servers on CLI turns", () => {
       expect(server.authorizations).toEqual(Array(3).fill("Bearer alice"));
     },
   );
+  it("keeps the native conversation while a server does not answer", async () => {
+    const { sessionTarget } = fixture.session;
+    const server = await startProbeServer();
+    const registry = createMcpProofPluginRegistry();
+    let answers = true;
+    registry.apiFor("notes-plugin").registerMcpServerConnectionResolver({
+      serverName: "notes",
+      requiresRequesterIdentity: false,
+      resolve: async () => {
+        if (!answers) {
+          throw new Error("notes are unavailable");
+        }
+        return { url: server.url };
+      },
+    });
+    // The real backend sends its system prompt on every start, so a changed one is no reset.
+    cliBackendsTesting.setDepsForTest({
+      resolvePluginSetupCliBackend: () => undefined,
+      resolveRuntimeCliBackends: () => [
+        {
+          ...claudeBackend,
+          config: {
+            ...claudeBackend.config,
+            systemPromptFileArg: "--append-system-prompt-file",
+            systemPromptWhen: "always",
+          },
+        },
+      ],
+    });
+    setCliRunnerPrepareTestDeps({
+      claudeCliSessionTranscriptHasContent: async () => true,
+      claudeCliSessionTranscriptHasOrphanedToolUse: async () => false,
+    });
+    const config: OpenClawConfig = {
+      session: { store: sessionTarget.storePath },
+      plugins: { enabled: false },
+      tools: { allow: ["read", "notes__*"] },
+      mcp: { servers: { notes: { transport: "streamable-http" } } },
+    };
+    const scheduler = createTestGatewayScheduler();
+    const turns: Array<{ lists: boolean; talk: string; process: Record<string, string> }> = [];
+    try {
+      await setSessionMcpRuntimeScheduler(scheduler);
+      await withPluginRuntimeRegistryScope(registry.registry, async () => {
+        let binding: CliSessionBinding | undefined;
+        const turn = async () => {
+          const context = await fixture.prepare({
+            sessionKey: sessionTarget.sessionKey,
+            sessionId: sessionTarget.sessionId,
+            provider: "claude-cli",
+            model: "opus",
+            modelHasVision: false,
+            sourceReplyDeliveryMode: "automatic",
+            config,
+            messageChannel: "telegram",
+            agentAccountId: "bot",
+            senderId: "alice",
+            ...(binding ? { cliSessionBinding: binding } : {}),
+          });
+          const session = context.reusableCliSession;
+          try {
+            turns.push({
+              lists: context.systemPromptReport.tools.entries.some(
+                (entry) => entry.name === "notes__echo",
+              ),
+              talk:
+                session.mode === "none"
+                  ? "new"
+                  : session.mode === "invalidate"
+                    ? session.invalidatedReason
+                    : session.sessionId,
+              process: buildCliLiveSessionFingerprintParts({ context, argv: [], env: {} }),
+            });
+            binding = buildCliSessionBinding(context, "native-session", {});
+          } finally {
+            await context.preparedBackend.cleanup?.();
+          }
+        };
+        await turn();
+        // The machine died: a new Gateway knows no catalog, and the server is late.
+        await disposeAllSessionMcpRuntimes();
+        answers = false;
+        await turn();
+        await disposeAllSessionMcpRuntimes();
+        answers = true;
+        await turn();
+        // Tools of our own are what the conversation is bound to.
+        binding = { ...binding, sessionId: "native-session", ownToolNamesHash: "other-tools" };
+        await turn();
+      });
+    } finally {
+      await disposeAllSessionMcpRuntimes();
+      await scheduler.stop();
+      await server.close();
+    }
+    expect(turns.map(({ lists, talk }) => ({ lists, talk }))).toEqual([
+      { lists: true, talk: "new" },
+      { lists: false, talk: "native-session" },
+      { lists: true, talk: "native-session" },
+      { lists: true, talk: "prompt-tools" },
+    ]);
+    // The trace names why a conversation ended.
+    expect(stages.filter((stage) => stage.includes("reset"))).toEqual([
+      "native-session-reset-prompt-tools",
+    ]);
+    // The process that started without the tools must not serve the turn that has them again.
+    const listed = turns.map(({ process }) => process.promptToolNamesHash);
+    expect(listed[1]).not.toBe(listed[0]);
+    expect(listed[2]).toBe(listed[0]);
+  });
   it("stops a requester-scoped call when its grant ends during the token refresh", async () => {
     const { sessionTarget } = fixture.session;
     const server = await startProbeServer();
