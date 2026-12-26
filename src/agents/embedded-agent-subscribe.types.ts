@@ -20,6 +20,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "lifecycleGeneration"
   | "messageChannel"
   | "initialReplayState"
+  | "unsentAnswers"
   | "assistantErrorTranscript"
   | "verboseLevel"
   | "toolResultFormat"

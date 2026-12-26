@@ -8,7 +8,11 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
-import { nameRejoinedMessages, RESUMED_TURN_NOTE } from "../../rejoined-messages.js";
+import {
+  nameRejoinedMessages,
+  RESUMED_TURN_NOTE,
+  RESUMED_TURN_WITH_ANSWERS_NOTE,
+} from "../../rejoined-messages.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -79,6 +83,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
+    | "unsentAnswers"
     | "abortSignal"
   > &
     Partial<Pick<EmbeddedRunAttemptParams, "runId">>;
@@ -387,7 +392,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
     const resumed =
       attempt.rejoinedMessages && attempt.replayCurrentTranscript !== true
         ? buildSystemUpdateMessage(
-            showsJoined ? RESUMED_TURN_NOTE : nameRejoinedMessages(attempt.rejoinedMessages),
+            !showsJoined
+              ? nameRejoinedMessages(attempt.rejoinedMessages)
+              : attempt.unsentAnswers?.length
+                ? RESUMED_TURN_WITH_ANSWERS_NOTE
+                : RESUMED_TURN_NOTE,
             "runtime-context",
             true,
             "append",

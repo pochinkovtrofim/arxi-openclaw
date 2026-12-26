@@ -201,6 +201,7 @@ describe("prepareEmbeddedAttemptStream", () => {
       sessionId: "stream-projection-session",
       lifecycleGeneration: undefined,
       initialReplayState: undefined,
+      unsentAnswers: undefined,
       assistantErrorTranscript: undefined,
       verboseLevel: "full" as const,
       toolResultFormat: "markdown" as const,

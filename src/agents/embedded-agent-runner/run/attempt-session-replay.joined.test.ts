@@ -80,6 +80,44 @@ it.each<[string, Parameters<typeof withInterruptedTurn>[2], boolean?]>([
   );
 });
 
+it("sends an answer it had finished and asks only for the rest", async () => {
+  await withInterruptedTurn(
+    false,
+    async (fixture) => {
+      await withReplaySession(fixture, async (session, submit) => {
+        const asked = await askAgain(session, submit);
+
+        expect(fixture.attempt.unsentAnswers?.map(({ content }) => content)).toEqual([
+          [{ type: "text", text: "Hotel Ciutat" }],
+        ]);
+        expectOnceInOrder(asked, ["Hotel Ciutat", joined, cutShort, "sent to them now"]);
+      });
+    },
+    { finishedReply: "Hotel Ciutat", interruptedTurn: false, joined },
+  );
+});
+
+it("sends no earlier answer when it asks the whole request again", async () => {
+  await withInterruptedTurn(
+    false,
+    async (fixture) => {
+      fixture.attempt.rejoinedMessages = undefined;
+      await withReplaySession(fixture, async (session, submit) => {
+        const asked = await askAgain(session, submit);
+
+        expect(fixture.attempt.unsentAnswers).toBeUndefined();
+        expect(asked.lastIndexOf(fixture.attempt.prompt)).toBeGreaterThan(asked.indexOf(joined));
+      });
+    },
+    {
+      finishedReply: "Hotel Ciutat",
+      interruptedTurn: false,
+      joined,
+      afterJoined: createFailureMessage(testModel, new Error("The model went silent"), false),
+    },
+  );
+});
+
 it("repeats the request after a message of another turn", async () => {
   const other = "A question of another turn";
   await withInterruptedTurn(
@@ -89,6 +127,7 @@ it("repeats the request after a message of another turn", async () => {
         const asked = await askAgain(session, submit);
 
         const { prompt } = fixture.attempt;
+        expect(fixture.attempt.unsentAnswers).toBeUndefined();
         expectOnceInOrder(asked, [joined, other, cutShort]);
         expect(asked.lastIndexOf(prompt)).toBeGreaterThan(asked.indexOf(other));
         const said = await readUserMessages(fixture.target);
@@ -96,6 +135,7 @@ it("repeats the request after a message of another turn", async () => {
       });
     },
     {
+      finishedReply: "Hotel Ciutat",
       interruptedTurn: false,
       joined,
       afterJoined: { role: "user", content: other, timestamp: 6 },

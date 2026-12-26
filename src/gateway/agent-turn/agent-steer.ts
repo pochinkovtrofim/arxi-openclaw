@@ -23,7 +23,10 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import { steerSessionControllerOperation } from "../../sessions/session-controller.steer.js";
-import { isVisibleAssistantResultEventForRun } from "../../sessions/transcript-visible-record.js";
+import {
+  isFinalToolReplyMessage,
+  isFinishedReplyEventForRun,
+} from "../../sessions/transcript-visible-record.js";
 import {
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
@@ -33,7 +36,6 @@ import {
   readRunOfUserTurnKey,
 } from "../../sessions/user-turn-transcript.metadata.js";
 import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
-import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { expirePluginApprovalsForOwnerInput } from "../server-methods/approval-run-cancellation.js";
@@ -202,8 +204,7 @@ async function readUnansweredSteers(scope: PendingInputScope, runId: string) {
     if (message.idempotencyKey === opening) {
       repliedWithTool = false;
     }
-    // The copy of a reply sent to an outside channel does not name its run.
-    repliedWithTool ||= isFinalToolReply(message);
+    repliedWithTool ||= isFinalToolReplyMessage(message);
     if (matchCliTranscriptRun(message, runId) === "steer") {
       const key = readRunOfUserTurnKey(message.idempotencyKey);
       const text = extractFirstTextBlock(message)?.trim();
@@ -212,17 +213,10 @@ async function readUnansweredSteers(scope: PendingInputScope, runId: string) {
         answered = false;
       }
     } else {
-      answered ||= isFinishedReply(event, runId);
+      answered ||= isFinishedReplyEventForRun(event, runId);
     }
   }
   return answered || repliedWithTool ? [] : steers;
-}
-
-function isFinalToolReply(message: Record<string, unknown>): boolean {
-  const delivery = isOpenClawDeliveryMirrorAssistantMessage(message)
-    ? asOptionalRecord(message.openclawDeliveryMirror)
-    : undefined;
-  return delivery?.kind === "message-tool-source-reply" && delivery.final !== false;
 }
 
 /** Nothing vouches for a reply that never reached the queue or whose delivery failed. */
@@ -239,15 +233,6 @@ function readReplyDelivery(
 
 function lastStartedRun(entry: InternalSessionEntry): string | undefined {
   return entry.lifecycleRunId ?? entry.lastRunId;
-}
-
-function isFinishedReply(event: unknown, runId: string): boolean {
-  const stopReason = asOptionalRecord(asOptionalRecord(event)?.message)?.stopReason;
-  return (
-    stopReason !== "error" &&
-    stopReason !== "aborted" &&
-    isVisibleAssistantResultEventForRun(event, runId)
-  );
 }
 
 async function findFinishedAnswer({
@@ -286,7 +271,7 @@ async function findFinishedAnswer({
     readOnly: true,
   });
   const answered = tail.events.some(
-    ({ event, seq }) => seq > joinedSeq && isFinishedReply(event, runId),
+    ({ event, seq }) => seq > joinedSeq && isFinishedReplyEventForRun(event, runId),
   );
   if (!answered) {
     return undefined;

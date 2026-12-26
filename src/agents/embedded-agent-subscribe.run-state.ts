@@ -284,6 +284,7 @@ export class EmbeddedAgentSubscribeState {
       | "onBeforeTerminalDelivery"
       | "deferTerminalDelivery"
       | "initialReplayState"
+      | "unsentAnswers"
     >,
   ) {
     const reasoningMode = params.reasoningMode ?? "off";
@@ -303,6 +304,18 @@ export class EmbeddedAgentSubscribeState {
       typeof params.onBeforeTerminalDelivery === "function" &&
       params.deferTerminalDelivery !== false;
     this.replayState = createEmbeddedRunReplayState(params.initialReplayState);
+    const unsentAnswers = params.unsentAnswers ?? [];
+    for (const [index, lastAssistant] of unsentAnswers.entries()) {
+      // Before this attempt's messages, each in a place of its own: two equal answers are two.
+      const place = index - unsentAnswers.length;
+      this.answerSegments.push({
+        textEnd: 0,
+        messageEnd: place,
+        finalMessageStart: place,
+        lastAssistant,
+        sourceReplyDeliveryState: "missing",
+      });
+    }
     this.pendingToolMediaUrls = initialPendingToolMedia.mediaUrls;
     this.pendingToolMediaAttachments = initialPendingToolMedia.attachments;
     this.pendingToolMediaTrustByUrl = initialPendingToolMedia.trustByUrl;

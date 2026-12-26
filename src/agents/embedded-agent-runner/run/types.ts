@@ -121,6 +121,8 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   replayCurrentTranscript?: true;
   /** Set only by prompt admission after validating an already-delivered input. */
   inputAlreadyDelivered?: true;
+  /** Answers an earlier attempt of this run finished and never sent. This attempt sends them first. */
+  unsentAnswers?: readonly AssistantHistoryMessage[];
   /** Transport hooks follow the current endpoint without changing admitted request policy. */
   transportConfig?: RunEmbeddedAgentParams["config"];
   modelCallSequence?: { value: number };

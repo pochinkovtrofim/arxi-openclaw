@@ -45,6 +45,24 @@ export function isVisibleAssistantResultEventForRun(event: unknown, runId: strin
   return Boolean(text?.trim()) && !isSilentAssistantTranscriptMessage(event.message);
 }
 
+/** A reply the run wrote to its end, whether or not it has reached the person yet. */
+export function isFinishedReplyEventForRun(event: unknown, runId: string): boolean {
+  const stopReason = asOptionalRecord(asOptionalRecord(event)?.message)?.stopReason;
+  return (
+    stopReason !== "error" &&
+    stopReason !== "aborted" &&
+    isVisibleAssistantResultEventForRun(event, runId)
+  );
+}
+
+/** The copy of a final reply that the message tool sent. In an outside channel it does not name its run. */
+export function isFinalToolReplyMessage(message: object): boolean {
+  const delivery = isOpenClawDeliveryMirrorAssistantMessage(message)
+    ? asOptionalRecord(Reflect.get(message, "openclawDeliveryMirror"))
+    : undefined;
+  return delivery?.kind === "message-tool-source-reply" && delivery.final !== false;
+}
+
 /** Matches newest-first without resurrecting unsent output after an explicit silent final. */
 export function createVisibleAssistantResultEventMatcher(
   runId: string,

@@ -71,6 +71,7 @@ import {
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
+import { readUnsentAnswers } from "./unsent-answers.js";
 
 export async function prepareEmbeddedAttemptAgentSession(input: {
   attempt: EmbeddedRunAttemptParams;
@@ -564,6 +565,13 @@ export async function prepareEmbeddedAttemptSessionManager(
         }
       : undefined;
   attempt.inputAlreadyDelivered = preparedReplay === "already-delivered" ? true : undefined;
+  // A request that is asked anew gets a new answer to all of it.
+  const asksAnew =
+    preparedUserTurnMessage !== undefined && prepareInitialUserTurnReplay === undefined;
+  attempt.unsentAnswers =
+    attempt.inputAlreadyDelivered || asksAnew
+      ? undefined
+      : readUnsentAnswers(unguardedSessionManager.getBranch(), attempt.runId);
   const sessionManager = guardSessionManager(unguardedSessionManager, {
     agentId: input.sessionAgentId,
     runId: attempt.runId,

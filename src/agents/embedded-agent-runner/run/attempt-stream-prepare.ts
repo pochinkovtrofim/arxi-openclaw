@@ -332,6 +332,7 @@ function prepareStream(
     sessionKey: attempt.sessionKey,
     lifecycleGeneration: attempt.lifecycleGeneration,
     initialReplayState: attempt.initialReplayState,
+    unsentAnswers: attempt.unsentAnswers,
     assistantErrorTranscript: attempt.assistantErrorTranscript,
     verboseLevel: attempt.verboseLevel,
     toolResultFormat: attempt.toolResultFormat,

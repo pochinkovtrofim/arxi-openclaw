@@ -269,7 +269,10 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.acceptedSessionSpawns.length > 0 ||
       state.visibleBlockReplyCount > 0;
     assistantTexts.length = 0;
-    state.answerSegments.length = 0;
+    // The retry goes on after the last joined message. Earlier answers are still to be sent.
+    for (const segment of state.answerSegments) {
+      segment.textEnd = 0;
+    }
     state.inputAnswer = undefined;
     state.keptAnswer = undefined;
     state.lastAssistant = undefined;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { createFinalDispatchPayloadDedupeKey } from "../auto-reply/reply/dispatch-from-config.payloads.js";
 import type { AssistantMessage } from "../llm/types.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
 import {
@@ -129,7 +130,10 @@ function expectNoReplies(h: ReturnType<typeof setup>) {
   expect([h.replies(), h.partials(), h.assistantEvents()]).toEqual([[], [], []]);
 }
 
-function payloads(subscription: ReturnType<typeof setup>["subscription"]) {
+function payloads(
+  subscription: ReturnType<typeof setup>["subscription"],
+  sentByTool: Partial<Parameters<typeof buildEmbeddedRunPayloads>[0]> = {},
+) {
   const currentAssistant = subscription.getCurrentAttemptAssistant();
   return buildEmbeddedRunPayloads({
     assistantTexts: subscription.assistantTexts,
@@ -138,6 +142,7 @@ function payloads(subscription: ReturnType<typeof setup>["subscription"]) {
     lastAssistant: currentAssistant,
     currentAssistant: currentAssistant ?? null,
     sessionKey: "steered-answers",
+    ...sentByTool,
   });
 }
 
@@ -351,6 +356,47 @@ it.each(["read", "skipped"] as const)(
     expect(h.subscription.answerSegments).toHaveLength(1);
   },
 );
+
+it("keeps the answer to an earlier message when the history is compacted after it", async () => {
+  const h = setup({ onBlockReply: undefined });
+  const first = answer("A1");
+  const final = answer("A2");
+  h.message(first);
+  h.turn(first);
+  h.rawMessage(user("Next question"));
+  h.emit({
+    type: "compaction_end",
+    reason: "overflow",
+    outcome: { status: "completed", tokensBefore: 100, tokensAfter: 50, willRetry: true },
+  });
+  h.message(final);
+  h.turn(final);
+  await h.finish([final]);
+  expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(["A1", "A2"]);
+});
+
+it("sends each answer a cut run had finished, though all read the same", async () => {
+  const again = answer("Yes.");
+  const h = setup({ unsentAnswers: [answer("Yes."), answer("Yes.")] });
+  h.message(again);
+  h.turn(again);
+  await h.finish([again]);
+  const replies = payloads(h.subscription);
+  expect(replies.map((payload) => payload.text)).toEqual(["Yes.", "Yes.", "Yes."]);
+  expect(new Set(replies.map(createFinalDispatchPayloadDedupeKey)).size).toBe(3);
+});
+
+it("sends an answer a cut run had finished beside a reply of the message tool", async () => {
+  const h = setup({ unsentAnswers: [answer("A1")] });
+  await h.finish();
+  const replies = payloads(h.subscription, {
+    sourceReplyDeliveryMode: "automatic",
+    sourceReplyDeliveryState: "delivered",
+    didDeliverSourceReplyViaMessageTool: true,
+    messagingToolSourceReplyPayloads: [{ text: "A2", sourceReplyFinal: true }],
+  });
+  expect(replies.map((payload) => payload.text).toSorted()).toEqual(["A1", "A2"]);
+});
 
 it("preserves the undelivered prefix when a deferred answer extends it", async () => {
   const h = setup({ deferred: true, blockReplyBreak: "text_end" });

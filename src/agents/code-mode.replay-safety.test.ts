@@ -8,7 +8,8 @@ import { fakeTool } from "./test-helpers/fake-tool.js";
 
 afterEach(resetCodeModeTestState);
 
-it.each(["node", "quickjs"] as const)(
+// extensions/code-mode-quickjs is pruned in this fork; Ro runs code mode on "node" only.
+it.each(["node"] as const)(
   "%s only replays cells consisting of verified reads",
   async (executor) => {
     const harness = createSubscribedCodeModeHarness({ name: "read-replay", executor });
