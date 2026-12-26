@@ -1,5 +1,6 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
+import { createCliDayPauseSweep } from "../agents/session-maintenance/cli-day-pause-sweep.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
@@ -478,6 +479,8 @@ export function startGatewayMaintenanceTimers(params: {
       params.logHealth.error(`SQLite snapshot cleanup failed: ${formatError(error)}`);
     }
   });
+
+  schedulePeriodic("cli-day-memory", 60_000, createCliDayPauseSweep(params.resolveGatewayContext));
 
   schedulePeriodic("dedupe", 60_000, async () => {
     const AGENT_RUN_SEQ_MAX = 10_000;

@@ -26,7 +26,13 @@ function at(iso: string) {
   vi.setSystemTime(new Date(iso));
 }
 
-function say(manager: SessionManager, iso: string, role: "user" | "assistant", text: string) {
+function say(
+  manager: SessionManager,
+  iso: string,
+  role: "user" | "assistant",
+  text: string,
+  stopReason = "stop",
+) {
   at(iso);
   return manager.appendMessage(
     role === "user"
@@ -37,26 +43,45 @@ function say(manager: SessionManager, iso: string, role: "user" | "assistant", t
           api: "cli",
           provider: "claude-cli",
           model: "claude-opus-5-5",
-          stopReason: "stop",
+          stopReason,
           usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
           timestamp: Date.parse(iso),
         } as never),
   );
 }
 
-function mirror(manager: SessionManager, iso: string, kind: string, text: string) {
+/** A row OpenClaw wrote itself, not the chat's model. */
+function note(
+  manager: SessionManager,
+  iso: string,
+  model: string,
+  text: string,
+  extra: Record<string, unknown> = {},
+) {
   at(iso);
   return manager.appendMessage({
     role: "assistant",
     content: [{ type: "text", text }],
     api: "openclaw-transcript",
     provider: "openclaw",
-    model: "delivery-mirror",
+    model,
     stopReason: "stop",
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-    openclawDeliveryMirror: { kind },
+    ...extra,
     timestamp: Date.parse(iso),
   } as never);
+}
+
+function mirror(
+  manager: SessionManager,
+  iso: string,
+  kind: string,
+  text: string,
+  marker: { final?: boolean } = {},
+) {
+  return note(manager, iso, "delivery-mirror", text, {
+    openclawDeliveryMirror: { kind, ...marker },
+  });
 }
 
 function plan(manager: SessionManager, nowIso: string): CliDayCompactionPlan {
@@ -145,12 +170,127 @@ describe("planCliDayCompaction", () => {
     expect(result.due).toBe(true);
   });
 
+  it("counts the pause from the chat's own turns, not from what Ro sent into it meanwhile", () => {
+    const manager = SessionManager.inMemory();
+    say(manager, "2026-11-18T10:00:00Z", "user", "good morning");
+    say(manager, "2026-11-18T10:01:00Z", "assistant", "morning!");
+    // A reply sent with the message tool belongs to the turn itself.
+    mirror(manager, "2026-11-18T10:02:00Z", "message-tool-source-reply", "and one more thing");
+    const lastTurn = Date.parse("2026-11-18T10:02:00Z");
+    expect(plan(manager, "2026-11-18T10:30:00Z").lastActivityMs).toBe(lastTurn);
+    mirror(manager, "2026-11-18T10:40:00Z", "cron-direct-delivery-context", "your parcel is here");
+    note(manager, "2026-11-18T10:45:00Z", "gateway-injected", "the shop closes soon");
+    note(manager, "2026-11-18T10:46:00Z", "automation-result", "checked the shop");
+    expect(plan(manager, "2026-11-18T10:59:00Z").lastActivityMs).toBe(lastTurn);
+  });
+
+  it("keeps the last day while the new one has no turn", () => {
+    const manager = SessionManager.inMemory();
+    say(manager, "2026-11-16T10:00:00Z", "user", "buy milk");
+    say(manager, "2026-11-16T10:01:00Z", "assistant", "added");
+    const evening = say(manager, "2026-11-17T20:30:00Z", "user", "book the train");
+    say(manager, "2026-11-17T20:31:00Z", "assistant", "booked");
+    const asleep = plan(manager, "2026-11-18T08:00:00Z");
+    expect(asleep).toMatchObject({ today: "2026-11-17", firstTodayEntryId: evening, due: true });
+    expect(asleep.pastDays.map((day) => day.date)).toEqual(["2026-11-16"]);
+    expect(buildCliDaySummaryPrompt(asleep)).toContain(
+      "the messages of 2026-11-17, Tuesday stay word for word",
+    );
+    const { details } = assembleCliDayCompaction(asleep, {
+      days: [{ date: "2026-11-16", summary: "Milk." }],
+      notes: { [evening]: "booked the 9:40" },
+    });
+    at("2026-11-18T08:01:00Z");
+    manager.appendCompaction("memory", evening, 1000, details);
+    expect(plan(manager, "2026-11-18T09:00:00Z").due).toBe(false);
+    say(manager, "2026-11-18T10:00:00Z", "user", "good morning");
+    say(manager, "2026-11-18T10:01:00Z", "assistant", "morning!");
+    const next = plan(manager, "2026-11-18T11:00:00Z");
+    expect(next).toMatchObject({ today: "2026-11-18", due: true });
+    expect(next.pastDays.map((day) => day.date)).toEqual(["2026-11-17"]);
+  });
+
   it("waits while the last turn has no answer yet", () => {
     const manager = SessionManager.inMemory();
     say(manager, "2026-11-17T10:00:00Z", "user", "yesterday");
     say(manager, "2026-11-17T10:01:00Z", "assistant", "ok");
     say(manager, "2026-11-18T10:00:00Z", "user", "still thinking?");
     expect(plan(manager, "2026-11-18T10:05:00Z").due).toBe(false);
+  });
+
+  // The question came at 10:00; the row at 10:05 is all that followed it.
+  it.each<[string, (manager: SessionManager, iso: string) => unknown, string]>([
+    [
+      "the words of a run a restart stopped",
+      (manager, iso) => say(manager, iso, "assistant", "two hotels so far", "aborted"),
+      "10:05",
+    ],
+    [
+      "the words of a run that failed",
+      (manager, iso) => say(manager, iso, "assistant", "two hotels so far", "error"),
+      "10:05",
+    ],
+    [
+      "a progress message",
+      (manager, iso) =>
+        mirror(manager, iso, "message-tool-source-reply", "comparing prices", { final: false }),
+      "10:05",
+    ],
+    [
+      "a message Ro sent on her own",
+      (manager, iso) => note(manager, iso, "gateway-injected", "your parcel is here"),
+      "10:00",
+    ],
+    [
+      "a background result",
+      (manager, iso) => note(manager, iso, "automation-result", "checked the shop"),
+      "10:00",
+    ],
+    [
+      "the record of a run that ended without a reply",
+      (manager, iso) => {
+        at(iso);
+        return manager.appendCustomMessageEntry(
+          "run-failed-before-reply",
+          "The run could not resume.",
+          true,
+          { runId: "restart-resume:external:cut-short" },
+        );
+      },
+      "10:00",
+    ],
+  ])("does not take %s for the answer", (_row, append, lastRun) => {
+    const manager = SessionManager.inMemory();
+    say(manager, "2026-11-17T10:00:00Z", "user", "yesterday");
+    say(manager, "2026-11-17T10:01:00Z", "assistant", "ok");
+    say(manager, "2026-11-18T10:00:00Z", "user", "find me a hotel");
+    append(manager, "2026-11-18T10:05:00Z");
+    expect(plan(manager, "2026-11-18T14:00:00Z")).toMatchObject({
+      due: false,
+      lastActivityMs: Date.parse(`2026-11-18T${lastRun}:00Z`),
+    });
+    say(manager, "2026-11-18T14:01:00Z", "assistant", "the Girona one, booked");
+    expect(plan(manager, "2026-11-18T15:00:00Z")).toMatchObject({
+      due: true,
+      lastActivityMs: Date.parse("2026-11-18T14:01:00Z"),
+    });
+  });
+
+  it("notes the work of a cut turn once a later one followed it", () => {
+    const manager = SessionManager.inMemory();
+    const cut = say(manager, "2026-11-18T10:00:00Z", "user", "find me a hotel");
+    say(manager, "2026-11-18T10:05:00Z", "assistant", "two hotels so far", "aborted");
+    const next = say(manager, "2026-11-18T10:06:00Z", "user", "never mind, a flat");
+    say(manager, "2026-11-18T10:07:00Z", "assistant", "found one");
+    const result = plan(manager, "2026-11-18T11:05:00Z");
+    expect(result.due).toBe(true);
+    expect(result.unnotedTurns.map((turn) => turn.id)).toEqual([cut, next]);
+  });
+
+  it("waits for no answer to a message Ro sent before anyone asked", () => {
+    const manager = SessionManager.inMemory();
+    note(manager, "2026-11-17T10:00:00Z", "gateway-injected", "your parcel is here");
+    expect(plan(manager, "2026-11-17T11:00:00Z").due).toBe(true);
   });
 
   it("is not due again once today's turns have notes and no day has passed", () => {
@@ -194,6 +334,8 @@ describe("planCliDayCompaction", () => {
       })),
       turnNotes: { [kept]: "" },
     });
+    const morning = say(manager, "2026-11-18T09:00:00Z", "user", "good morning");
+    say(manager, "2026-11-18T09:01:00Z", "assistant", "morning!");
     const result = plan(manager, "2026-11-18T10:00:00Z");
     expect(result.pastDays.map((day) => day.date)).toEqual(["2026-11-17"]);
     expect(result.overflowDates).toEqual(["2026-11-10"]);
@@ -222,7 +364,7 @@ describe("planCliDayCompaction", () => {
       "2026-11-17",
     ]);
     expect(details.earlier).toBe("Older times and day 10.");
-    expect(details.turnNotes).toEqual({});
+    expect(details.turnNotes).toEqual({ [morning]: "" });
     expect(summary).toContain("Before 2026-11-11, Wednesday:\nOlder times and day 10.");
     expect(summary).toContain("2026-11-17, Tuesday:\nGreetings.");
   });

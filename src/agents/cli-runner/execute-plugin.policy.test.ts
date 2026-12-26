@@ -1017,6 +1017,15 @@ it("permits admitted schema discovery with exec denied, without enabling executi
   expect(mockCallGatewayTool).not.toHaveBeenCalled();
 });
 
+it("refuses every native tool of a silent day summary, which only lists them", async () => {
+  const { context } = await createExecution({ nativeTools: ["Bash", "Write", "WebFetch"] });
+  expect((await decideNativeTool(context, "Bash"))?.behavior).toBe("allow");
+  context.params.controlOperation = "day-summary";
+  for (const toolName of ["Bash", "Write", "WebFetch"]) {
+    expect((await decideNativeTool(context, toolName))?.behavior).toBe("deny");
+  }
+});
+
 it("refuses capability-conferring native tools only on completion turns", async () => {
   const decide = async (completion: boolean) => {
     const { context } = await createExecution({ nativeTools: ["Agent", "WebSearch"] });

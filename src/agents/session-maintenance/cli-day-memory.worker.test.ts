@@ -7,7 +7,10 @@ import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-
 import { captureRuntimeConfigAsyncReader } from "../../config/io.js";
 import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import type { CliSessionBinding } from "../../config/sessions/cli-session-binding.types.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import { prepareSessionStoreCandidatesInWorker } from "../../config/sessions/session-transcript-worker-resources.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
@@ -17,11 +20,14 @@ import { prepareAgentRequestPreflight } from "../../gateway/agent-turn/agent-req
 import { createAgentTurnTestContext } from "../../gateway/agent-turn/agent-run-dispatch.test-support.js";
 import { registerAgentTurnSourceAdmission } from "../../gateway/agent-turn/agent-turn-source-admission.js";
 import type { registerChatAbortController } from "../../gateway/chat-abort.js";
+import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { getActiveGatewayRootWorkHolders } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { resetGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -31,7 +37,13 @@ import {
 } from "../cli-runner/day-summary-replay.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { SessionManager } from "../sessions/session-manager.js";
-import { createSessionMaintenanceOwner, waitForSessionMaintenance } from "./coordinator.js";
+import { readCliDayPauses } from "./cli-day-pause-store.js";
+import { createCliDayPauseSweep } from "./cli-day-pause-sweep.js";
+import {
+  beginForegroundSessionMaintenance,
+  createSessionMaintenanceOwner,
+  waitForSessionMaintenance,
+} from "./coordinator.js";
 import { scheduleTurnEndMaintenance } from "./run.js";
 
 // Real scheduling, Gateway message admission, store, transcript and day compaction; only
@@ -43,16 +55,25 @@ const BUDGET = 300_000;
 // Claude Code compacts inside the request that crosses this line, before its first byte.
 const NATIVE_COMPACTION_LINE = BUDGET - 33_000;
 const FRESH_SESSION_TOKENS = 60_000;
-const SUMMARY_MS = 5_000;
+const SUMMARY_MS = 30_000;
+/** What a summary near the budget leaves to a quick next message. */
+const NEXT_MESSAGE_GRACE_MS = 5_000;
+/** Only a summary that never starts or ends takes this long; a loaded machine is slow. */
+const STARTED = { timeout: 30_000 };
+const MINUTE = 60_000;
 const sessionKey = "agent:main:telegram:direct:1";
 const sessionId = "near-budget";
-const cfg: OpenClawConfig = {
+const claudeCfg: OpenClawConfig = {
   agents: {
     defaults: {
+      userTimezone: "UTC",
       model: { primary: "anthropic/claude-opus-5-5" },
       models: { "anthropic/claude-opus-5-5": { agentRuntime: { id: "claude-cli" } } },
     },
   },
+};
+const fallbackCfg: OpenClawConfig = {
+  agents: { defaults: { userTimezone: "UTC", model: { primary: "anthropic/claude-opus-5-5" } } },
 };
 const summaryReply = {
   payloads: [],
@@ -62,27 +83,71 @@ const summaryReply = {
   },
 };
 
+const summaryInASecond = () =>
+  new Promise((resolve) => {
+    setTimeout(() => resolve(summaryReply), 1_000);
+  });
+
+/** Everything a process that ends takes with it; the state database stays. */
+async function restart() {
+  resetCliDaySummaryReplaysForTest();
+  await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.cliDayPauses"));
+  await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.sessionMaintenance"));
+}
+
 beforeEach(() => {
   setActivePluginRegistry(createEmptyPluginRegistry());
+  // Noon, so a pause of some hours stays inside the Owner's day.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date().setUTCHours(12, 0, 0, 0) });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  vi.useRealTimers();
   resetPluginRuntimeStateForTest();
-  resetCliDaySummaryReplaysForTest();
+  await restart();
   runCliAgent.mockReset();
 });
+
+/** What a person's turn leaves in its process for a later summary. */
+function rememberTurn(workspaceDir: string) {
+  rememberCliDaySummaryReplay(
+    {
+      trigger: "user",
+      provider: "claude-cli",
+      agentId: "main",
+      sessionKey,
+      sessionId,
+      sessionFile: sessionKey,
+      workspaceDir,
+      prompt: "and the one after it",
+      runId: "owner-run",
+      model: "claude-opus-5-5",
+    } as RunCliAgentParams,
+    undefined,
+  );
+}
 
 async function withClaudeCodeChat(
   totalTokens: number,
   run: (chat: {
     endTurn: () => void;
+    /** The chat's own model answers: a run nobody waited on, or the question before it. */
+    answer: () => void;
+    /** A person's question whose run was stopped after a few words. */
+    cutQuestion: () => void;
     message: (tokens: number) => Promise<string[]>;
     nativeSession: () => string | undefined;
     /** What the last message's own turn resumed from. */
     resumedFrom: () => CliSessionBinding | undefined;
     boundaries: () => number;
+    /** The last answer waits for its delivery, or has arrived. */
+    answerOnItsWay: (waits: boolean) => void;
+    workspaceDir: string;
   }) => Promise<void>,
+  /** The Claude Code turn stood in for the session's own runtime, which the config still names. */
+  asFallback = false,
 ) {
+  const cfg = asFallback ? fallbackCfg : claudeCfg;
   await withOpenClawTestState({ label: "near-budget" }, async (state) => {
     await state.writeConfig(cfg);
     await captureRuntimeConfigAsyncReader()();
@@ -95,6 +160,7 @@ async function withClaudeCodeChat(
       totalTokensFresh: true,
       totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       contextTokens: BUDGET,
+      ...(asFallback ? { agentHarnessId: "openclaw" } : {}),
       cliSessionBindings: {
         "claude-cli": { sessionId: "claude-1", resumeCheckpointId: "last-answer" },
       },
@@ -103,15 +169,14 @@ async function withClaudeCodeChat(
     const storePath = path.join(state.sessionsDir("main"), "sessions.json");
     const target = { agentId: "main", sessionId, sessionKey, storePath };
     const manager = SessionManager.open(target, state.workspaceDir);
-    for (const text of ["when is the train", "and the one after it"]) {
-      manager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
-      manager.appendMessage({
+    const answer = (chat: SessionManager, stopReason: "stop" | "aborted" = "stop") =>
+      chat.appendMessage({
         role: "assistant",
         content: [{ type: "text", text: "looked it up" }],
         api: "cli",
         provider: "claude-cli",
         model: "claude-opus-5-5",
-        stopReason: "stop",
+        stopReason,
         usage: {
           input: 0,
           output: 0,
@@ -122,23 +187,12 @@ async function withClaudeCodeChat(
         },
         timestamp: Date.now(),
       });
+    for (const text of ["when is the train", "and the one after it"]) {
+      manager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+      answer(manager);
     }
     await closeOpenClawAgentDatabaseByPathAsync(database.path);
-    rememberCliDaySummaryReplay(
-      {
-        trigger: "user",
-        provider: "claude-cli",
-        agentId: "main",
-        sessionKey,
-        sessionId,
-        sessionFile: sessionKey,
-        workspaceDir: state.workspaceDir,
-        prompt: "and the one after it",
-        runId: "owner-run",
-        model: "claude-opus-5-5",
-      } as RunCliAgentParams,
-      undefined,
-    );
+    rememberTurn(state.workspaceDir);
     const sourceTarget = captureSessionTranscriptTargetBinding({ ...target, env: state.env });
     const { write } = await prepareSessionStoreCandidatesInWorker({
       write: { storePath: sourceTarget.storePath },
@@ -172,6 +226,7 @@ async function withClaudeCodeChat(
               lifecycleRevision: entry.lifecycleRevision,
               lifecycleGeneration: getAgentEventLifecycleGeneration(),
               startedAt: Date.now(),
+              agentHarnessId: "claude-cli",
               cliDayMemory: true,
             },
             stored(),
@@ -232,26 +287,70 @@ async function withClaudeCodeChat(
     try {
       await run({
         endTurn,
+        answer: () => {
+          answer(SessionManager.open(target, state.workspaceDir));
+        },
+        cutQuestion: () => {
+          const chat = SessionManager.open(target, state.workspaceDir);
+          chat.appendMessage({ role: "user", content: "find me a hotel", timestamp: Date.now() });
+          answer(chat, "aborted");
+        },
         message,
         nativeSession,
         resumedFrom: () => resumedFrom,
         boundaries,
+        answerOnItsWay: (waits) => {
+          const { pendingFinalDelivery: _settled, ...current } = expectDefined(stored(), "entry");
+          replaceSessionEntrySync(target, {
+            ...current,
+            ...(waits
+              ? { pendingFinalDelivery: { kind: "transport-only", createdAt: Date.now() } }
+              : {}),
+          });
+        },
+        workspaceDir: state.workspaceDir,
       });
     } finally {
-      const timers = (globalThis as Record<PropertyKey, unknown>)[
-        Symbol.for("openclaw.coldCacheAheadMaintenance")
-      ] as Map<string, ReturnType<typeof setTimeout>> | undefined;
-      clearTimeout(timers?.get(sessionKey));
-      timers?.delete(sessionKey);
+      // A test that failed must not leave its summary to the next ones.
+      await restart();
       await waitForSessionMaintenance(sessionKey);
     }
   });
 }
 
+/** Whether the summary after this turn first leaves a moment to a quick next message. */
+function leavesGrace(endTurn: () => void): boolean {
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    endTurn();
+    return timers.mock.calls.some(([, delayMs]) => delayMs === NEXT_MESSAGE_GRACE_MS);
+  } finally {
+    timers.mockRestore();
+  }
+}
+
+/** A Gateway's minute checks; each comes `gapMs` after the one before. */
+function gatewayChecks() {
+  const context: Partial<GatewayRequestContext> = {};
+  context.resolveGatewayContext = () => context as GatewayRequestContext;
+  const check = createCliDayPauseSweep(context.resolveGatewayContext);
+  return (gapMs = MINUTE) => {
+    vi.setSystemTime(Date.now() + gapMs);
+    check();
+  };
+}
+
+async function checksDone() {
+  await vi.waitFor(
+    () => expect(getActiveGatewayRootWorkHolders()).not.toContain("cli-day-memory"),
+    STARTED,
+  );
+}
+
 it("condenses after a turn that ends near the budget, so the next message gets its first byte at once", async () => {
   runCliAgent.mockResolvedValue(summaryReply);
   await withClaudeCodeChat(255_000, async ({ endTurn, message, nativeSession, boundaries }) => {
-    endTurn();
+    expect(leavesGrace(endTurn)).toBe(true);
     await waitForSessionMaintenance(sessionKey);
     expect(await message(15_000)).toEqual(["first byte"]);
     expect(runCliAgent).toHaveBeenCalledOnce();
@@ -296,7 +395,7 @@ it("yields to a message that arrives during the summary, and condenses once afte
   await withClaudeCodeChat(255_000, async (chat) => {
     const { endTurn, message, nativeSession, resumedFrom, boundaries } = chat;
     endTurn();
-    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledOnce(), { timeout: 15_000 });
+    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledOnce(), STARTED);
 
     expect(await message(3_000)).toEqual(["first byte"]);
     expect(runCliAgent.mock.calls[0]?.[0].abortSignal.aborted).toBe(true);
@@ -318,13 +417,11 @@ it("yields to a message that arrives during the summary, and condenses once afte
 });
 
 it("holds a message until the summary is done when the turn grew past the budget", async () => {
-  runCliAgent.mockImplementationOnce(
-    async () => await new Promise((resolve) => setTimeout(() => resolve(summaryReply), 1_000)),
-  );
+  runCliAgent.mockImplementationOnce(summaryInASecond);
   await withClaudeCodeChat(330_000, async (chat) => {
     const { endTurn, message, nativeSession, resumedFrom, boundaries } = chat;
-    endTurn();
-    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledOnce(), { timeout: 4_000 });
+    expect(leavesGrace(endTurn)).toBe(false);
+    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledOnce(), STARTED);
     expect(await message(3_000)).toEqual(["first byte"]);
     expect(runCliAgent.mock.calls[0]?.[0].abortSignal.aborted).toBe(false);
     expect(resumedFrom()).toBeUndefined();
@@ -349,10 +446,32 @@ it("holds the next message no more after a summary that failed", async () => {
     await waitForSessionMaintenance(sessionKey);
     expect(nativeSession()).toBe("claude-1");
     endTurn();
-    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledTimes(2), { timeout: 4_000 });
+    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledTimes(2), STARTED);
     await message(3_000);
     expect(runCliAgent.mock.calls[1]?.[0].abortSignal.aborted).toBe(true);
     expect(boundaries()).toBe(0);
+  });
+});
+
+it("still holds a message after a run that found nothing to condense", async () => {
+  runCliAgent.mockImplementationOnce(summaryInASecond);
+  await withClaudeCodeChat(330_000, async (chat) => {
+    const { endTurn, answer, cutQuestion, message, nativeSession, boundaries } = chat;
+    // The next message's turn already waits behind this one, and is stopped.
+    const endNext = await beginForegroundSessionMaintenance(sessionKey);
+    endTurn();
+    cutQuestion();
+    endNext();
+    await waitForSessionMaintenance(sessionKey);
+    expect(runCliAgent).not.toHaveBeenCalled();
+    expect(nativeSession()).toBe("claude-1");
+
+    answer();
+    endTurn();
+    await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledOnce(), STARTED);
+    expect(await message(3_000)).toEqual(["first byte"]);
+    expect(runCliAgent.mock.calls[0]?.[0].abortSignal.aborted).toBe(false);
+    expect(boundaries()).toBe(1);
   });
 });
 
@@ -367,5 +486,184 @@ it("does not cut short upkeep that the message's own turn would have to do", asy
     working.resolve();
     expect(cut).toBe(false);
     await finished;
+  });
+});
+
+it("condenses a pause that sleep and a restart cut, once awake and only once", async () => {
+  runCliAgent.mockResolvedValue(summaryReply);
+  await withClaudeCodeChat(200_000, async ({ endTurn, nativeSession, boundaries }) => {
+    endTurn();
+    await restart();
+    const check = gatewayChecks();
+    // Just woken, the next morning: a message that woke her is about to arrive.
+    check(20 * 60 * MINUTE);
+    await checksDone();
+    expect(runCliAgent).not.toHaveBeenCalled();
+    check();
+    await checksDone();
+    expect(boundaries()).toBe(1);
+    expect(runCliAgent.mock.calls[0]?.[0]).toMatchObject({
+      controlOperation: "day-summary",
+      cliSessionId: "claude-1",
+      model: "claude-opus-5-5",
+      sessionKey,
+    });
+    expect(nativeSession()).toBeUndefined();
+    await restart();
+    check();
+    await checksDone();
+    expect((await readCliDayPauses()).size).toBe(0);
+    expect(runCliAgent).toHaveBeenCalledOnce();
+  });
+});
+
+it("condenses after a restart by the runtime that answered, not the one it stood in for", async () => {
+  runCliAgent.mockResolvedValue(summaryReply);
+  await withClaudeCodeChat(
+    200_000,
+    async ({ endTurn, boundaries }) => {
+      endTurn();
+      await restart();
+      const check = gatewayChecks();
+      check(3 * 60 * MINUTE);
+      check();
+      await checksDone();
+      expect(runCliAgent).toHaveBeenCalledOnce();
+      expect(boundaries()).toBe(1);
+    },
+    true,
+  );
+});
+
+it("leaves the pause to the message that woke her, and starts a new one after its answer", async () => {
+  await withClaudeCodeChat(200_000, async ({ endTurn, message, resumedFrom, workspaceDir }) => {
+    endTurn();
+    await restart();
+    const check = gatewayChecks();
+    check(3 * 60 * MINUTE);
+    expect(await message(3_000)).toEqual(["first byte"]);
+    expect(resumedFrom()).toEqual({ sessionId: "claude-1", resumeCheckpointId: "last-answer" });
+    rememberTurn(workspaceDir);
+    endTurn();
+    check();
+    await checksDone();
+    expect(runCliAgent).not.toHaveBeenCalled();
+  });
+});
+
+it("leaves a question a restart cut to its repeat, and condenses in the pause after that", async () => {
+  runCliAgent.mockResolvedValue(summaryReply);
+  await withClaudeCodeChat(200_000, async (chat) => {
+    const { endTurn, answer, cutQuestion, message, nativeSession, resumedFrom, boundaries } = chat;
+    endTurn();
+    vi.setSystemTime(Date.now() + 20 * MINUTE);
+    cutQuestion();
+    await restart();
+    const check = gatewayChecks();
+    // Awake for some minutes, hours later, and the message has not come again yet.
+    check(3 * 60 * MINUTE);
+    for (let minute = 0; minute < 3; minute += 1) {
+      check();
+      await checksDone();
+    }
+    expect(runCliAgent).not.toHaveBeenCalled();
+    expect(boundaries()).toBe(0);
+    expect(nativeSession()).toBe("claude-1");
+
+    expect(await message(3_000)).toEqual(["first byte"]);
+    expect(resumedFrom()).toEqual({ sessionId: "claude-1", resumeCheckpointId: "last-answer" });
+    answer();
+    rememberTurn(chat.workspaceDir);
+    endTurn();
+    check();
+    await checksDone();
+    expect(runCliAgent).not.toHaveBeenCalled();
+    check(57 * MINUTE);
+    check();
+    await checksDone();
+    expect(runCliAgent).toHaveBeenCalledOnce();
+    expect(boundaries()).toBe(1);
+  });
+});
+
+it("condenses after the Gateway itself went on with a cut question", async () => {
+  runCliAgent.mockResolvedValue(summaryReply);
+  await withClaudeCodeChat(200_000, async ({ endTurn, answer, cutQuestion, boundaries }) => {
+    endTurn();
+    vi.setSystemTime(Date.now() + 56 * MINUTE);
+    cutQuestion();
+    await restart();
+    const check = gatewayChecks();
+    check();
+    check();
+    await checksDone();
+    // That run is no person's turn, so it starts no pause: the stored one has to stay.
+    answer();
+    check(57 * MINUTE);
+    check();
+    await checksDone();
+    expect(runCliAgent).toHaveBeenCalledOnce();
+    expect(boundaries()).toBe(1);
+  });
+});
+
+it("keeps the pause while the last answer still waits for its delivery", async () => {
+  runCliAgent.mockResolvedValue(summaryReply);
+  await withClaudeCodeChat(200_000, async ({ endTurn, answerOnItsWay, boundaries }) => {
+    endTurn();
+    const check = gatewayChecks();
+    answerOnItsWay(true);
+    check(60 * MINUTE);
+    check();
+    await checksDone();
+    expect(runCliAgent).not.toHaveBeenCalled();
+    answerOnItsWay(false);
+    check(10 * MINUTE);
+    check();
+    await checksDone();
+    expect(boundaries()).toBe(1);
+  });
+});
+
+it("moves the pause after a later run in the chat", async () => {
+  runCliAgent.mockResolvedValue(summaryReply);
+  await withClaudeCodeChat(200_000, async ({ endTurn, answer, boundaries }) => {
+    endTurn();
+    vi.setSystemTime(Date.now() + 50 * MINUTE);
+    answer();
+    const check = gatewayChecks();
+    check(8 * MINUTE);
+    check();
+    await checksDone();
+    expect(runCliAgent).not.toHaveBeenCalled();
+    check(47 * MINUTE);
+    check();
+    await checksDone();
+    expect(boundaries()).toBe(1);
+  });
+});
+
+it("gives up on a pause whose summary was stopped three times", async () => {
+  runCliAgent.mockImplementation(
+    async ({ abortSignal }: RunCliAgentParams) =>
+      await new Promise((_resolve, reject) => {
+        abortSignal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }),
+  );
+  await withClaudeCodeChat(200_000, async ({ endTurn, message }) => {
+    endTurn();
+    const check = gatewayChecks();
+    for (const started of [1, 2, 3]) {
+      check(60 * MINUTE);
+      check();
+      await vi.waitFor(() => expect(runCliAgent).toHaveBeenCalledTimes(started), STARTED);
+      await message(3_000);
+      await checksDone();
+    }
+    check(60 * MINUTE);
+    check();
+    await checksDone();
+    expect((await readCliDayPauses()).size).toBe(0);
+    expect(runCliAgent).toHaveBeenCalledTimes(3);
   });
 });

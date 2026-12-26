@@ -47,22 +47,9 @@ vi.mock("../command/runtime-loaders.js", () => ({
 const MINUTE = 60_000;
 // The early run starts three minutes before the 1 h prompt cache expires.
 const AHEAD_MS = 57 * MINUTE;
-// Claude Code day memory arms earlier when the Owner's VM may sleep for the night
-// (00:00-08:00 local). These are daytime cases: an Owner zone where it is noon now.
-const daytimeZone = (() => {
-  const hour = new Date(Date.now() + 30 * MINUTE).getUTCHours();
-  let offset = 12 - hour;
-  if (offset < -12) {
-    offset += 24;
-  } else if (offset > 14) {
-    offset -= 24;
-  }
-  return offset === 0 ? "UTC" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`;
-})();
 const cfg: OpenClawConfig = {
   agents: {
     defaults: {
-      userTimezone: daytimeZone,
       model: { primary: "anthropic/claude-opus-5-5" },
       models: { "anthropic/claude-opus-5-5": { params: { cacheRetention: "long" } } },
     },
@@ -328,31 +315,6 @@ it("yields to a turn that arrives during the early compaction", async () => {
   });
 });
 
-it("arms only the day compaction after a Claude Code turn, ahead of the next turn", async () => {
-  await withIdleSession(
-    async ({ sessionKey, endTurn }) => {
-      await endTurn({ cliDayMemory: true });
-      await waitForSessionMaintenance(sessionKey);
-      // Its day compaction is the only step, and it waits for a pause: no after-turn run.
-      expect(memory.runSessionCompactionIfNeeded).not.toHaveBeenCalled();
-      expect(memory.runMemoryFlushIfNeeded).not.toHaveBeenCalled();
-      // Five minutes before the Owner's night sleep, otherwise three before the cache expires.
-      await vi.advanceTimersByTimeAsync(25 * MINUTE - 1);
-      await waitForSessionMaintenance(sessionKey);
-      expect(memory.runSessionCompactionIfNeeded).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(AHEAD_MS - 25 * MINUTE + 1);
-      await waitForSessionMaintenance(sessionKey);
-      expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledOnce();
-      expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledWith(
-        expect.objectContaining({ coldCacheAhead: true }),
-      );
-      expect(memory.runMemoryFlushIfNeeded).not.toHaveBeenCalled();
-    },
-    // A small conversation: Claude Code condenses by day whatever its size.
-    { totalTokens: 20_000, cliSessionBindings: { "claude-cli": { sessionId: "claude-code" } } },
-  );
-});
-
 const nearBudgetSession = {
   totalTokens: 250_000,
   contextTokens: 300_000,
@@ -375,12 +337,12 @@ it("condenses near the budget outside the finished turn's trace", async () => {
 });
 
 it.each([
-  ["a person's turn", "agent:main:cold-cache-ahead", true, 1, 1],
-  ["a background turn in a person's chat", "agent:main:cold-cache-ahead", false, 1, 0],
-  ["a finished subagent", "agent:main:subagent:cold-cache-ahead", false, 0, 0],
+  ["a person's turn", "agent:main:cold-cache-ahead", true, 1],
+  ["a background turn in a person's chat", "agent:main:cold-cache-ahead", false, 1],
+  ["a finished subagent", "agent:main:subagent:cold-cache-ahead", false, 0],
 ] as const)(
   "condenses near the budget right after %s",
-  async (_case, chat, personWaiting, condensed, timers) => {
+  async (_case, chat, personWaiting, condensed) => {
     await withIdleSession(
       async ({ sessionKey, endTurn }) => {
         await endTurn({ cliDayMemory: true }, personWaiting);
@@ -393,8 +355,6 @@ it.each([
           );
         }
         expect(memory.runMemoryFlushIfNeeded).not.toHaveBeenCalled();
-        // A person's next pause still condenses what this run could not.
-        expect(coldCacheAheadTimers()?.size ?? 0).toBe(timers);
       },
       nearBudgetSession,
       chat,
