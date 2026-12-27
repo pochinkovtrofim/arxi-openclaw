@@ -688,10 +688,10 @@ describe("prepared model catalog worker boundary", () => {
 
     expect(await refreshProfile(fixture.snapshot)).toMatchObject({ access: "v1:B" });
 
-    const catalog = await fixture.snapshot.loadFullModelCatalog?.({ refresh: true });
-    expect(catalog?.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
-    expect(catalog?.entries).not.toContainEqual(catalogEntry("plugin-generation-v2"));
-    expect(profileFrom(getPreparedModelFullCatalogAuth(catalog!))).toMatchObject({
+    const catalog = await loadCompletedFullCatalog(fixture.snapshot, { refresh: true });
+    expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
+    expect(catalog.entries).not.toContainEqual(catalogEntry("plugin-generation-v2"));
+    expect(profileFrom(getPreparedModelFullCatalogAuth(catalog))).toMatchObject({
       access: "v1:B",
     });
 
@@ -812,7 +812,7 @@ describe("prepared model catalog worker boundary", () => {
     expect((await catalog).entries).toContainEqual(catalogEntry("plugin-generation-v1"));
     fs.writeFileSync(fixture.externalAuthPath, "B", "utf8");
     expect(await refreshProfile(fixture.snapshot)).toMatchObject({ access: "v1:B" });
-    const refreshedCatalog = await fixture.snapshot.loadFullModelCatalog!({ refresh: true });
+    const refreshedCatalog = await loadCompletedFullCatalog(fixture.snapshot, { refresh: true });
     expect(refreshedCatalog.entries).toContainEqual(proofEntry(2));
   });
 
