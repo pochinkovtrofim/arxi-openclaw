@@ -118,7 +118,8 @@ export function parseCronRunLogEntryObject(
       suppression === "empty" ||
       suppression === "silent" ||
       suppression === "heartbeat" ||
-      suppression === "channel_transform"
+      suppression === "channel_transform" ||
+      suppression === "adapter_returned_no_send"
         ? suppression
         : undefined,
     failureNotificationDelivery:

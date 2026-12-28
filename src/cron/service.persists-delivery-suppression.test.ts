@@ -10,9 +10,13 @@ import { cronStoreKey } from "./store/key.js";
 const { logger, makeStorePath } = setupCronServiceSuite();
 
 describe("CronService persists delivery suppression", () => {
-  it.each(["scheduled", "manual"] as const)(
-    "persists %s delivery suppression in job state, history, and the finished event",
-    async (mode) => {
+  it.each([
+    ["scheduled", "channel_transform"],
+    ["manual", "channel_transform"],
+    ["scheduled", "adapter_returned_no_send"],
+  ] as const)(
+    "persists %s suppression by %s in job state, history, and the finished event",
+    async (mode, reason) => {
       const { storePath } = await makeStorePath();
       const events: CronEvent[] = [];
       const finished = createFinishedBarrier();
@@ -21,7 +25,7 @@ describe("CronService persists delivery suppression", () => {
         status: "ok",
         delivered: false,
         deliveryAttempted: true,
-        deliverySuppressionReason: "channel_transform",
+        deliverySuppressionReason: reason,
       });
       const cron = new CronService({
         scheduler: createTestGatewayScheduler("fake-timers"),
@@ -62,20 +66,17 @@ describe("CronService persists delivery suppression", () => {
           lastRunStatus: "ok",
           lastDelivered: false,
           lastDeliveryStatus: "not-delivered",
-          deliverySuppressionReason: "channel_transform",
+          deliverySuppressionReason: reason,
           consecutiveErrors: 0,
         });
         expect.soft(persisted?.state.lastDeliveryError).toBeUndefined();
-        expect
-          .soft(events)
-          .toEqual([expect.objectContaining({ deliverySuppressionReason: "channel_transform" })]);
+        const suppressed = expect.objectContaining({ deliverySuppressionReason: reason });
+        expect.soft(events).toEqual([suppressed]);
         const history = readCronRunHistoryPageForTests({
           storeKey: cronStoreKey(storePath),
           jobId: job.id,
         });
-        expect
-          .soft(history.entries)
-          .toEqual([expect.objectContaining({ deliverySuppressionReason: "channel_transform" })]);
+        expect.soft(history.entries).toEqual([suppressed]);
 
         runIsolatedAgentJob.mockResolvedValue({ status: "ok", delivered: true });
         vi.setSystemTime(Date.now() + 1);
