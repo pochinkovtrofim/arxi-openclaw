@@ -4,7 +4,7 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
-import { captureRuntimeConfigAsyncReader } from "../../config/io.js";
+import { captureRuntimeConfigAsyncReader, clearRuntimeConfigSnapshot } from "../../config/io.js";
 import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import type { CliSessionBinding } from "../../config/sessions/cli-session-binding.types.js";
 import {
@@ -22,6 +22,8 @@ import { registerAgentTurnSourceAdmission } from "../../gateway/agent-turn/agent
 import type { registerChatAbortController } from "../../gateway/chat-abort.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { preparePluginDoctorContractModules } from "../../plugins/doctor-contract-preparation.js";
+import { applyPluginDoctorCompatibilityMigrations } from "../../plugins/doctor-contract-registry.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -63,6 +65,7 @@ const STARTED = { timeout: 30_000 };
 const MINUTE = 60_000;
 const sessionKey = "agent:main:telegram:direct:1";
 const sessionId = "near-budget";
+type Defaults = NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>;
 const claudeCfg: OpenClawConfig = {
   agents: {
     defaults: {
@@ -140,6 +143,8 @@ async function withClaudeCodeChat(
     /** What the last message's own turn resumed from. */
     resumedFrom: () => CliSessionBinding | undefined;
     boundaries: () => number;
+    /** The settings the next process starts with. */
+    startWith: (settings: OpenClawConfig) => Promise<void>;
     /** The last answer waits for its delivery, or has arrived. */
     answerOnItsWay: (waits: boolean) => void;
     workspaceDir: string;
@@ -299,6 +304,11 @@ async function withClaudeCodeChat(
         nativeSession,
         resumedFrom: () => resumedFrom,
         boundaries,
+        startWith: async (settings) => {
+          await state.writeConfig(settings);
+          clearRuntimeConfigSnapshot();
+          await captureRuntimeConfigAsyncReader()();
+        },
         answerOnItsWay: (waits) => {
           const { pendingFinalDelivery: _settled, ...current } = expectDefined(stored(), "entry");
           replaceSessionEntrySync(target, {
@@ -516,6 +526,55 @@ it("condenses a pause that sleep and a restart cut, once awake and only once", a
     expect(runCliAgent).toHaveBeenCalledOnce();
   });
 });
+
+/** The chat's settings with another choice. */
+const settings = (primary: string, models: NonNullable<Defaults["models"]>): OpenClawConfig => ({
+  agents: { defaults: { ...claudeCfg.agents?.defaults, model: { primary }, models } },
+});
+
+it.each([
+  {
+    // An engine's first start repairs the settings, its next one does not.
+    now: "the settings from before the repair",
+    next: claudeCfg,
+    summaries: 1,
+  },
+  {
+    now: "another model",
+    next: settings("anthropic/claude-sonnet-5-5", {
+      ...claudeCfg.agents?.defaults?.models,
+      "anthropic/claude-sonnet-5-5": { agentRuntime: { id: "claude-cli" } },
+    }),
+    summaries: 0,
+  },
+  {
+    now: "the same model through another runtime",
+    next: settings("anthropic/claude-opus-5-5", {}),
+    summaries: 0,
+  },
+])(
+  "after a turn on repaired settings, a restart with $now condenses $summaries times",
+  async ({ next, summaries }) => {
+    runCliAgent.mockResolvedValue(summaryReply);
+    await withClaudeCodeChat(200_000, async ({ endTurn, boundaries, startWith }) => {
+      const anthropic = { config: claudeCfg, pluginIds: ["anthropic"] };
+      await preparePluginDoctorContractModules({ ...anthropic, surfaces: ["configRepair"] });
+      const { config: repaired } = applyPluginDoctorCompatibilityMigrations(claudeCfg, anthropic);
+      expect(repaired.agents?.defaults?.models).toHaveProperty(["anthropic/*"]);
+      await startWith(repaired);
+      endTurn();
+      await restart();
+      await startWith(next);
+      const check = gatewayChecks();
+      check(3 * 60 * MINUTE);
+      check();
+      await checksDone();
+      expect(runCliAgent).toHaveBeenCalledTimes(summaries);
+      expect(boundaries()).toBe(summaries);
+      expect((await readCliDayPauses()).size).toBe(0);
+    });
+  },
+);
 
 it("condenses after a restart by the runtime that answered, not the one it stood in for", async () => {
   runCliAgent.mockResolvedValue(summaryReply);

@@ -1,4 +1,5 @@
 import { isMainThread } from "node:worker_threads";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { CapturedSessionEntryCurrentRead } from "../../config/sessions/session-entry-current.types.js";
@@ -58,6 +59,9 @@ import {
   loadSessionStoreRuntime,
 } from "../command/runtime-loaders.js";
 import { resolveColdCacheCompaction } from "../embedded-agent-runner/cold-cache-compaction.js";
+import { resolveAgentHarnessPolicy } from "../harness/policy.js";
+import { resolveDefaultModelForAgent } from "../model-selection-config.js";
+import { resolvePersistedOverrideModelRef } from "../model-selection-persisted.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import type { CompactionRequestBudget } from "../sessions/compaction/preparation.types.js";
 import { putCliDayPause } from "./cli-day-pause-store.js";
@@ -246,15 +250,34 @@ type ColdCacheAheadMode = {
   notDue: (delayMs: number) => void;
 };
 
-/** What decides the model and credential a session's next turn starts with. Content-free. */
+/**
+ * What decides the model and credential a session's next turn starts with. Content-free.
+ * The model list counts only by what it resolves to: a Gateway may start with a repaired
+ * config, the next one without the repair, while the owner chose nothing new.
+ */
 function captureModelSelectionInputs(
   cfg: OpenClawConfig,
   agentId: string,
   entry: SessionEntry,
 ): string {
-  return JSON.stringify([
+  const configured = resolveDefaultModelForAgent({ cfg, agentId });
+  const selected =
+    resolvePersistedOverrideModelRef({
+      defaultProvider: configured?.provider,
+      overrideProvider: entry.providerOverride,
+      overrideModel: entry.modelOverride,
+      routeResolution: entry.modelOverrideRouteResolution,
+    }) ?? configured;
+  return stableStringify([
+    selected,
+    selected &&
+      resolveAgentHarnessPolicy({
+        provider: selected.provider,
+        modelId: selected.model,
+        config: cfg,
+        agentId,
+      }).runtime,
     cfg.agents?.defaults?.model,
-    cfg.agents?.defaults?.models,
     cfg.agents?.entries?.[agentId]?.model,
     cfg.channels?.modelByChannel,
     entry.providerOverride,

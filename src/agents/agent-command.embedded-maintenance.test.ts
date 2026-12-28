@@ -18,9 +18,15 @@ import {
   COMPACTION_ERROR,
   GATEWAY_INGRESS_ARGS,
 } from "./agent-command.compaction.test-support.js";
+import {
+  rememberCliDaySummaryReplay,
+  resetCliDaySummaryReplaysForTest,
+} from "./cli-runner/day-summary-replay.js";
+import type { RunCliAgentParams } from "./cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "./embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import { dropCliDayPause, readCliDayPauses } from "./session-maintenance/cli-day-pause-store.js";
 import { waitForSessionMaintenance } from "./session-maintenance/coordinator.js";
 
 const {
@@ -817,7 +823,7 @@ describe("agentCommand embedded maintenance", () => {
     expect(readLifecyclePhases()).not.toContain("error");
   });
 
-  it("arms a Claude Code conversation's day compaction ahead of its next turn", async () => {
+  it("keeps the pause after a Claude Code answer and runs nothing right after it", async () => {
     const storePath = requireStorePath();
     const sessionId = "claude-code-day-memory";
     const sessionKey = `agent:main:explicit:${sessionId}`;
@@ -829,14 +835,14 @@ describe("agentCommand embedded maintenance", () => {
         cliSessionBindings: { "claude-cli": { sessionId: "claude-code-session" } },
       },
     );
-    state.runAgentAttemptMock.mockImplementationOnce(async () =>
-      makeResult({ sessionId, text: "claude code answer", runner: "cli" }),
-    );
-    // The early-run timers, created with the first one.
-    const timers = () =>
-      (globalThis as Record<PropertyKey, unknown>)[
-        Symbol.for("openclaw.coldCacheAheadMaintenance")
-      ] as Map<string, ReturnType<typeof setTimeout>> | undefined;
+    state.runAgentAttemptMock.mockImplementationOnce(async () => {
+      // What the Claude Code run leaves for the summary.
+      rememberCliDaySummaryReplay(
+        { trigger: "user", provider: "claude-cli", sessionId, sessionKey } as RunCliAgentParams,
+        undefined,
+      );
+      return makeResult({ sessionId, text: "claude code answer", runner: "cli" });
+    });
     try {
       await agentCommand({ message: "hello", sessionId, sessionKey, json: true, deliver: false });
       await waitForSessionMaintenance(sessionKey);
@@ -844,10 +850,10 @@ describe("agentCommand embedded maintenance", () => {
       // Nothing runs after the turn; the next turn after a pause finds its days condensed.
       expect(state.runSessionCompactionIfNeededMock).not.toHaveBeenCalled();
       expect(state.runMemoryFlushIfNeededMock).not.toHaveBeenCalled();
-      expect(timers()?.has(sessionKey)).toBe(true);
+      expect((await readCliDayPauses()).get(sessionKey)).toMatchObject({ sessionId, attempts: 0 });
     } finally {
-      clearTimeout(timers()?.get(sessionKey));
-      timers()?.delete(sessionKey);
+      await dropCliDayPause(sessionKey);
+      resetCliDaySummaryReplaysForTest();
     }
   });
 
