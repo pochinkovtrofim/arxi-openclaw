@@ -285,6 +285,9 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
         runWithWorkAdmission: vi.fn(
           async (_params, run) => await run(new AbortController().signal),
         ) as PluginRuntime["agent"]["session"]["runWithWorkAdmission"],
+        eraseSessionContent: vi
+          .fn<PluginRuntime["agent"]["session"]["eraseSessionContent"]>()
+          .mockResolvedValue({ erasedResults: 0, erasedTexts: 0, archives: 0, busySessions: 0 }),
         updateSessionStoreEntry: vi
           .fn<PluginRuntime["agent"]["session"]["updateSessionStoreEntry"]>()
           .mockResolvedValue(null),

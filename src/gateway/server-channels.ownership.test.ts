@@ -22,7 +22,7 @@ async function start(cfg: OpenClawConfig) {
   const registry = createEmptyPluginRegistry();
   let manager: ChannelManager | undefined;
   onTestFinished(async () => {
-    await manager?.stopChannel("discord");
+    await manager?.stopChannel("telegram");
     manager = undefined;
     vi.useRealTimers();
     setActivePluginRegistry(previousRegistry ?? createEmptyPluginRegistry());
@@ -30,16 +30,20 @@ async function start(cfg: OpenClawConfig) {
   });
   const started = vi.fn<(accountId: string, ownerAgentId: string) => void>();
   const startAccount = vi.fn(async (ctx: ChannelGatewayContext) => {
-    const route = resolveAgentRoute({ cfg: ctx.cfg, channel: "discord", accountId: ctx.accountId });
+    const route = resolveAgentRoute({
+      cfg: ctx.cfg,
+      channel: "telegram",
+      accountId: ctx.accountId,
+    });
     started(ctx.accountId, route.agentId);
     ctx.setStatus(channelReadyPatch({ accountId: ctx.accountId }));
     await waitForAbort(ctx.abortSignal);
   });
   const plugin: ChannelPlugin = {
     ...createChannelTestPluginBase({
-      id: "discord",
+      id: "telegram",
       config: {
-        listAccountIds: createAccountListHelpers("discord").listAccountIds,
+        listAccountIds: createAccountListHelpers("telegram").listAccountIds,
         isConfigured: () => true,
       },
     }),
@@ -63,8 +67,8 @@ async function start(cfg: OpenClawConfig) {
 it("blocks an unowned account without retrying while its bound sibling stays online", async () => {
   const { manager, started, startAccount } = await start({
     agents: { ownership: "explicit", entries: { main: {}, patricia: {} } },
-    channels: { discord: { enabled: true, accounts: { default: {}, patricia: {} } } },
-    bindings: [{ agentId: "patricia", match: { channel: "discord", accountId: "patricia" } }],
+    channels: { telegram: { enabled: true, accounts: { default: {}, patricia: {} } } },
+    bindings: [{ agentId: "patricia", match: { channel: "telegram", accountId: "patricia" } }],
   });
   const healthMonitor = startChannelHealthMonitor({
     scheduler: createTestGatewayScheduler("fake-timers"),
@@ -72,7 +76,7 @@ it("blocks an unowned account without retrying while its bound sibling stays onl
   });
   try {
     await vi.advanceTimersByTimeAsync(18 * 60_000);
-    const accounts = manager.getRuntimeSnapshot().channelAccounts.discord;
+    const accounts = manager.getRuntimeSnapshot().channelAccounts.telegram;
     expect(startAccount, JSON.stringify(accounts)).toHaveBeenCalledTimes(2);
     expect(accounts).toMatchObject({
       default: {
@@ -81,15 +85,17 @@ it("blocks an unowned account without retrying while its bound sibling stays onl
         terminalDisconnect: true,
         restartPending: false,
         reconnectAttempts: 0,
-        lastError: expect.stringContaining("discord account default routing has no explicit owner"),
+        lastError: expect.stringContaining(
+          "telegram account default routing has no explicit owner",
+        ),
       },
       patricia: { running: true, connected: true, lifecycle: "ready" },
     });
     expect(accounts?.default?.lastError).toContain(
-      '{"agentId":"<agentId>","match":{"channel":"discord","accountId":"default"}}',
+      '{"agentId":"<agentId>","match":{"channel":"telegram","accountId":"default"}}',
     );
     expect(accounts?.default?.lastError).toContain("then restart the Gateway");
-    expect(manager.isAutoRestartScheduled("discord", "default")).toBe(false);
+    expect(manager.isAutoRestartScheduled("telegram", "default")).toBe(false);
     expect(started).toHaveBeenCalledExactlyOnceWith("patricia", "patricia");
   } finally {
     healthMonitor.stop();
@@ -105,11 +111,11 @@ it.each([
   async ({ authored, owner, sibling }) => {
     const raw = {
       agents: { list: [{ id: authored }, { id: sibling }] },
-      channels: { discord: { enabled: true } },
+      channels: { telegram: { enabled: true } },
     };
     const repaired = applyLegacyDoctorMigrations(raw, { sourceConfigBeforeMigrations: raw });
     const { manager, started } = await start(repaired.next as OpenClawConfig);
-    expect(manager.getRuntimeSnapshot().channelAccounts.discord?.default).toMatchObject({
+    expect(manager.getRuntimeSnapshot().channelAccounts.telegram?.default).toMatchObject({
       running: true,
       connected: true,
       lifecycle: "ready",
@@ -118,7 +124,7 @@ it.each([
     expect(started).toHaveBeenCalledExactlyOnceWith("default", owner);
     expect(repaired.next?.bindings).toContainEqual({
       agentId: owner,
-      match: { channel: "discord", accountId: "default" },
+      match: { channel: "telegram", accountId: "default" },
     });
   },
 );

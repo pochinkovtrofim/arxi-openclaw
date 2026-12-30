@@ -425,6 +425,52 @@ async function loadAgentArchivePruningOperations() {
   } satisfies Handlers;
 }
 
+async function loadAgentContentErasureOperations() {
+  const kernel = await import("../config/sessions/session-content-erasure.worker.js");
+  return {
+    "session.contentErasure.list": (_input: undefined, { open }) =>
+      kernel.listSessionErasureTargetsInDatabase(open()),
+    "session.contentErasure.readArchive": (
+      input: Parameters<typeof kernel.readSessionErasureArchiveInDatabase>[1],
+      { open },
+    ) => kernel.readSessionErasureArchiveInDatabase(open(), input),
+    "session.contentErasure.replaceArchive": (
+      input: Parameters<typeof kernel.prepareSessionErasureArchive>[1] & {
+        archiveDirectory: string;
+      },
+      { open, writeTransaction, admit },
+    ) => {
+      const prepared = kernel.prepareSessionErasureArchive(open(), input);
+      return writeTransaction(
+        "session.contentErasure.archive",
+        "Session content erasure",
+        (current) =>
+          kernel.replaceSessionErasureArchiveInTransaction(
+            current,
+            prepared,
+            input.archiveDirectory,
+            () => admit("commit"),
+          ),
+      );
+    },
+    "session.contentErasure.removeColdFiles": (_input: undefined, { open }) =>
+      kernel.removeUnreferencedColdFilesInDatabase(open()),
+    "session.contentErasure.deleteTrajectories": (
+      input: Parameters<typeof kernel.deleteSessionErasureTrajectoriesInTransaction>[1],
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction(
+        "session.contentErasure.trajectories",
+        "Session content erasure",
+        (current) => {
+          const deleted = kernel.deleteSessionErasureTrajectoriesInTransaction(current, input);
+          admit("commit");
+          return deleted;
+        },
+      ),
+  } satisfies Handlers;
+}
+
 async function loadConversationDeliveryOperations() {
   const kernel = await import("../config/sessions/conversation-delivery-store.kernel.js");
   return {
@@ -579,6 +625,11 @@ export function createAgentWorkerOperationLoaders(
     "session.archivePruning.pruneRetention": loadAgentArchivePruningOperations,
     "session.archivePruning.removeLegacy": loadAgentArchivePruningOperations,
     "session.archivePruning.reclaimPages": loadAgentArchivePruningOperations,
+    "session.contentErasure.list": loadAgentContentErasureOperations,
+    "session.contentErasure.readArchive": loadAgentContentErasureOperations,
+    "session.contentErasure.replaceArchive": loadAgentContentErasureOperations,
+    "session.contentErasure.removeColdFiles": loadAgentContentErasureOperations,
+    "session.contentErasure.deleteTrajectories": loadAgentContentErasureOperations,
     "session.maintenance.prepare": loadMaintenanceOperations,
     "session.maintenance.metadata": loadMaintenanceOperations,
     "toolUsage.prune": loadAgentToolUsageOperations,

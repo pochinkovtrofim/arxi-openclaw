@@ -564,6 +564,8 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
                 return await session.updateSessionStoreEntry({ ...params, update });
               });
             },
+            eraseSessionContent: (scope, erasure, signal) =>
+              runWithCurrentPluginScope(() => session.eraseSessionContent(scope, erasure, signal)),
           } satisfies PluginRuntime["agent"]["session"];
           const runEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] = async (params) => {
             const runParams = { ...params };

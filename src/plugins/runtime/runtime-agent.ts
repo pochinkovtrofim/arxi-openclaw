@@ -398,6 +398,12 @@ export function createRuntimeAgent(
         .finally(admission.release);
     },
     updateSessionStoreEntry,
+    eraseSessionContent: async (scope, erasure, signal) =>
+      (await import("./runtime-agent-session-erasure.js")).eraseRuntimeSessionContent(
+        scope,
+        erasure,
+        signal,
+      ),
   }));
 
   return agentRuntime as PluginRuntime["agent"];

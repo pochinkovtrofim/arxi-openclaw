@@ -75,6 +75,19 @@ function workerDatabaseOptions(options: OpenClawAgentDatabaseOptions) {
   };
 }
 
+/** Archival publishes its file before the row that names it; both run inside this queue. */
+export function runWithoutSessionColdArchival<T>(
+  options: OpenClawAgentDatabaseOptions,
+  run: () => Promise<T>,
+): Promise<T> {
+  return runQueuedStoreWrite({
+    queues: operations,
+    storePath: resolveOpenClawAgentSqlitePath(options),
+    label: "session.cold.cleanup",
+    fn: run,
+  });
+}
+
 async function archiveSessionColdBatch(
   options: SessionColdBatchOptions,
 ): Promise<SessionColdBatchResult> {

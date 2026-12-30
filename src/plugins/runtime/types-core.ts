@@ -338,6 +338,12 @@ export type PluginRuntimeCore = {
         takeCacheOwnership?: boolean;
         requireWriteSuccess?: boolean;
       }) => Promise<RuntimeSessionEntry | null>;
+      /**
+       * Erase recorded tool results and prompt text from every stored transcript of an agent,
+       * archives included. Changed sessions start their native Codex or CLI conversation anew.
+       * Sessions with a running turn are counted as busy and left as they are.
+       */
+      eraseSessionContent: typeof import("./runtime-agent-session-erasure.js").eraseRuntimeSessionContent;
     };
   };
   hooks: {
