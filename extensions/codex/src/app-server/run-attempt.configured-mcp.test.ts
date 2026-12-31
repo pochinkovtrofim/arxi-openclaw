@@ -59,6 +59,22 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
+  it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
+    const params = createMcpParams();
+    params.trigger = "cron";
+    params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+    const exactToolGrant = { mode: "exact" as const, allow: ["fake__show"] };
+    const scheduled = { ...params, exactToolGrant };
+    const { finish } = await startMcpAttempt(scheduled);
+    try {
+      expect(mcpMocks.requesterCalls).toBe(0);
+      expect(mcpMocks.staticCalls[0]).not.toHaveProperty("requestInteractiveCodexApproval");
+      expect(mcpMocks.staticCalls[0]).toMatchObject({ toolsAllow: exactToolGrant.allow });
+    } finally {
+      await finish();
+    }
+  });
+
   it.each([
     { name: "MCP-only", appTools: [], needsAppRecovery: false },
     { name: "Codex app", appTools: ["codex_apps.notion.fetch"], needsAppRecovery: true },
@@ -293,7 +309,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
 
-    expect(harness.requests.map((request) => request.method)).toContain("thread/start");
     expect(harness.requests.map((request) => request.method)).not.toContain("thread/resume");
     const turnStart = harness.requests.find((request) => request.method === "turn/start");
     const inputText =
@@ -403,7 +418,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       ]);
       expect(requestApproval).toHaveBeenCalledTimes(testCase.delegate ? 1 : 0);
       expect(waitForApproval).toHaveBeenCalledTimes(testCase.delegate ? 1 : 0);
-      // Codex drops decline meta, so the remedy must reach the operator via the card.
       if (testCase.delegate) {
         expect(requestApproval.mock.calls[0]?.[0]?.description).toContain(
           `openclaw mcp configure ${testCase.source === "bundle" ? "bundled" : "fake"} --approval approve`,
@@ -431,9 +445,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         "mcpServerStatus/list",
       );
       expect(mcpMocks.staticCalls).toHaveLength(0);
-      expect(mcpMocks.requesterParams[0]?.manifestRegistry).toBe(
-        params.preparedModelRuntime?.metadataSnapshot.manifestRegistry,
-      );
       expect(mcpMocks.captureCalls).toHaveLength(1);
       expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
     },

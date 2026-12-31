@@ -62,7 +62,6 @@ async function readLocalComputerStatus(
       };
 }
 
-/** Loads host and node inventory only when an ordinary computer tool can reach the model. */
 export async function loadPairedComputerUseAvailabilityForSurface(params: {
   computerAllowed: boolean;
   modelHasVision?: boolean;
@@ -131,13 +130,11 @@ export async function loadPairedComputerUseAvailabilityForSurface(params: {
     prepared: {
       actions: COMPUTER_USE_V2_ACTION_NAMES.filter((action) => advertised.has(action)),
       gateway,
-      // Per-provider guidance is only exact when there is one possible target.
       guidanceCapabilities: capabilities.length === 1 ? capabilities[0] : undefined,
     },
   };
 }
 
-/** A paired target must support both observation and input to enter the computer tool pool. */
 export function isEligibleComputerNode(node: NodeListNode): boolean {
   const commands = Array.isArray(node.commands) ? node.commands : [];
   return (

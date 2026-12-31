@@ -22,10 +22,7 @@ import { resolveDefaultTelegramAccountId, resolveTelegramAccountConfig } from ".
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { normalizeAllowFrom, resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
 import { resolveTelegramInboundBody } from "./bot-message-context.body.js";
-import {
-  buildTelegramInboundContextPayload,
-  loadTelegramMessageContextSessionRuntime,
-} from "./bot-message-context.session.js";
+import { buildTelegramInboundContextPayload } from "./bot-message-context.session.js";
 import type {
   BuildTelegramMessageContextParams,
   TelegramMessageContextOptions,
@@ -155,7 +152,7 @@ export const buildTelegramMessageContext = async ({
   const replyThreadId = threadSpec.id;
   const dmThreadId = threadSpec.scope === "dm" ? threadSpec.id : undefined;
   const resolveTopicMetadata = async (threadId: number, direct = false) => {
-    const topicRuntime = await loadTelegramMessageContextSessionRuntime(sessionRuntime);
+    const topicRuntime = sessionRuntime;
     let scope = topicRuntime.resolveStorePath(cfg.session?.store, {
       agentId:
         ownerAgentId?.trim() ||
@@ -229,7 +226,8 @@ export const buildTelegramMessageContext = async ({
   const hasGroupAllowOverride = groupAllowOverride !== undefined;
   const senderUsername = msg.from?.username ?? "";
   const commandAuthorizedByConfig = await resolveTelegramNativeCommandAdmission({
-    msg,
+    // A joined forward burst drops forward_origin; its originals still carry it.
+    msg: options?.bufferedMessages?.find((m) => m.forward_origin) ?? msg,
     nativeCommandNames,
     botUsername: primaryCtx.me?.username,
     cfg,
@@ -307,8 +305,6 @@ export const buildTelegramMessageContext = async ({
     return null;
   }
 
-  // Private bot forums use message_thread_id/is_topic_message. They are direct
-  // conversations, not group forums or channel Direct Messages topics.
   if (
     !isGroup &&
     threadSpec.scope === "dm" &&
@@ -340,8 +336,6 @@ export const buildTelegramMessageContext = async ({
     cfg,
   });
   const baseRequireMention = resolveGroupRequireMention(chatId, cfg);
-  // Persisted session activation intentionally interleaves topic and group config.
-  // ScopeTree resolves config only, so this precedence remains session-owned here.
   const configuredGroupRequireMention = firstDefined(
     topicConfig?.requireMention,
     activationOverride,

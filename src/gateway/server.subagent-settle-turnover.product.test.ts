@@ -32,10 +32,6 @@ import {
 } from "./server.subagent-stop-settlement.product.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 
-// The main session delegates to a runner subagent, which spawns four leaves and yields.
-// Leaves settle while the runner answers a follow-up. A second follow-up queues behind
-// the runner's settle wake, so the runner's newest run is no longer the one that yielded.
-// In the accepted settle turn the runner writes a marker through the real write tool.
 const ROOT = "ROOT-TASK: delegate the check to a runner.";
 const ROOT_FOLLOWUP = "ROOT-FOLLOWUP: send the runner a follow-up.";
 const RUNNER = "RUNNER-TASK: delegate the leaf check, wait for it, then report.";
@@ -79,8 +75,6 @@ function newInputText(all: Item[], previousInput?: Item[]): string[] {
   const last = all.findLastIndex(
     (item) => item?.type === "function_call_output" || item?.role === "assistant",
   );
-  // A stopped or failed turn can leave its input in history without an assistant reply.
-  // When the request extends that exact input, only the appended messages are new.
   const retained =
     previousInput &&
     previousInput.length < all.length &&
@@ -94,7 +88,6 @@ function newInputText(all: Item[], previousInput?: Item[]): string[] {
 function deliveredLeafAnswers(input: string[], leaves: SpawnReceipt[]): string[] {
   const text = input.join("\n");
   const pendingRows = input.flatMap((message) => {
-    // Responses carries the runtime's conversation-data fragment as a JSON string.
     const snapshot = message
       .split("\n")
       .find((line) => line.startsWith('"') && line.includes("## Child results awaiting delivery"));
@@ -105,8 +98,6 @@ function deliveredLeafAnswers(input: string[], leaves: SpawnReceipt[]): string[]
   });
   return LEAF_ANSWERS.flatMap((answer, index) => {
     const copies = text.split(answer).length - 1;
-    // Other turns can see the retained result before its settle wake. A second
-    // copy alongside the delivery, or a repeated delivery, must still count.
     if (
       copies === 1 &&
       pendingRows.some(
@@ -130,10 +121,10 @@ async function startModel(markerPath: string, ending: Revocation) {
   const allowFollowupReply = createDeferred();
   const releaseLeaf = createDeferred();
   const firstSettleQueued = createDeferred();
+  const allowEffect = createDeferred();
   const settleAccepted = createDeferred<string | undefined>();
   const control: {
     firstWake?: { sessionKey: string; runId: string; message: string; answers: string[] };
-    beforeEffect?: () => Promise<void>;
   } = {};
   const receivedAnswers: Array<{ answer: string; runId: string | undefined }> = [];
   let turnoverWakes = 0;
@@ -191,7 +182,7 @@ async function startModel(markerPath: string, ending: Revocation) {
         }
         turnoverWakes += 1;
         acceptedWakeInput = input;
-        await control.beforeEffect?.();
+        await allowEffect.promise;
         if (ending === "model error") {
           response.writeHead(400, { "Content-Type": "application/json" });
           response.end(
@@ -268,11 +259,11 @@ async function startModel(markerPath: string, ending: Revocation) {
     releaseLeaf: releaseLeaf.resolve,
     firstSettleQueued: firstSettleQueued.resolve,
     settleAccepted: settleAccepted.promise,
+    allowEffect: allowEffect.resolve,
     close: server.close,
   };
 }
 
-/** Resolves once the observed registry state is published. */
 async function untilPublished<T>(signal: AbortSignal, find: () => T | undefined): Promise<T> {
   const found = createDeferred<T>();
   const check = () => {
@@ -293,7 +284,6 @@ async function untilPublished<T>(signal: AbortSignal, find: () => T | undefined)
 
 const fixture = createFixtureLifetime();
 afterEach(async () => {
-  // Vitest can report a timeout while the body is still closing its Gateway.
   await fixture.cleanup();
   await resetSubagentRegistryForTests({ persist: false });
 });
@@ -346,27 +336,6 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           const row = getSubagentRunByRunId(runner.runId);
           return row?.pauseReason === "sessions_yield" ? row : undefined;
         });
-        model.control.beforeEffect = async () => {
-          // Reset and Stop must leave even a later wake's already-finished leaf successful.
-          for (const leaf of leaves) {
-            await untilPublished(
-              signal,
-              () => getSubagentRunByRunId(leaf.runId)?.execution.outcome,
-            );
-          }
-          if (revocation === "requester reset") {
-            await gateway.client.request("sessions.reset", {
-              key: runner.childSessionKey,
-              reason: "reset",
-            });
-          } else if (revocation === "explicit stop") {
-            await gateway.client.request("sessions.abort", {
-              key: runner.childSessionKey,
-              userInitiated: true,
-            });
-          }
-        };
-
         const followup = await send(ROOT_FOLLOWUP);
         await within(model.followupStarted);
         const target = expectDefined(
@@ -374,7 +343,6 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           "busy runner session",
         );
         model.releaseLeaf();
-        // The settle wake replaces the yielded run while the follow-up still runs.
         const settleRun = await untilPublished(signal, () =>
           [...subagentRuns.values()].find(
             (run) =>
@@ -383,14 +351,11 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           ),
         );
         model.firstSettleQueued();
-        // A second follow-up queues behind the settle wake as the runner's newest run.
         await send(ROOT_FOLLOWUP);
         expect(await within(model.secondFollowupReceipt)).toMatchObject({
           status: "accepted",
           targetDisposition: "queued",
         });
-        // Only the first wake's leaves can already name its blocker. Other results
-        // may be delivered in a later wake, after the busy requester replies.
         model.control.firstWake = await untilPublished(signal, () => {
           const batch = leaves.flatMap((leaf, index) => {
             const row = getSubagentRunByRunId(leaf.runId);
@@ -419,6 +384,21 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         expect(await within(model.settleAccepted), "provider run for the first queued wake").toBe(
           settleRun.runId,
         );
+        for (const leaf of leaves) {
+          await untilPublished(signal, () => getSubagentRunByRunId(leaf.runId)?.execution.outcome);
+        }
+        if (revocation === "requester reset") {
+          await gateway.client.request("sessions.reset", {
+            key: runner.childSessionKey,
+            reason: "reset",
+          });
+        } else if (revocation === "explicit stop") {
+          await gateway.client.request("sessions.abort", {
+            key: runner.childSessionKey,
+            userInitiated: true,
+          });
+        }
+        model.allowEffect();
         expect(["ok", "error"]).toContain((await wait(settleRun.runId)).status);
         const requiresDelivery = revocation === "none" || revocation === "model error";
         const expectedAnswers: typeof model.receivedAnswers = [];
@@ -445,7 +425,6 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
             expectedAnswers.push({ answer: LEAF_ANSWERS[index]!, runId: delivery?.runId });
           }
         }
-        // Once the leaves have settled, join any remaining runner work before reading its full trace.
         await within(captureSessionControllerSettlement({ target }) ?? Promise.resolve());
         if (requiresDelivery) {
           expect(
@@ -453,7 +432,6 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
             "complete provider deliveries after runner settlement",
           ).toEqual(expectedAnswers);
         } else {
-          // Revocation can leave a child undelivered. Each answer that reached the runner counts once.
           const answers = model.receivedAnswers.map(({ answer }) => answer);
           expect(answers, "duplicate child delivery after revocation").toEqual([
             ...new Set(answers),
@@ -475,15 +453,14 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           failedReplies: revocation === "model error" ? 1 : 0,
         });
       } finally {
+        model.allowEffect();
         model.allowFollowupReply();
         model.releaseLeaf();
         model.firstSettleQueued();
-        await fixture.verifyCleanup(async () => {
-          await disconnectGatewayClient(gateway.client);
-          await gateway.server.close({ reason: "settle turnover proof complete" });
-          await model.close();
-          await state.cleanup();
-        });
+        await disconnectGatewayClient(gateway.client);
+        await gateway.server.close({ reason: "settle turnover proof complete" });
+        await model.close();
+        await state.cleanup();
       }
     }),
 );

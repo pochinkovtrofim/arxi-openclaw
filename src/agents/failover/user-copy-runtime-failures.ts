@@ -1,5 +1,6 @@
 // User copy for Codex app-server, CLI backend timeout and auth-profile failover failures.
 import { renderUserMessage, resolveUserMessage } from "../../shared/user-message.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import type { CliTimeoutContext } from "./error.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -99,7 +100,7 @@ const AUTH_PROFILE_COOLDOWN_COPY = {
   auth_permanent: (provider: string) => `${provider} isn't accepting your saved login anymore.`,
   format: authProfileUnavailableCopy,
   rate_limit: (provider: string) =>
-    `${provider} is asking us to slow down. Please wait a moment before trying again.`,
+    `${provider} is limiting requests. Wait a moment and try again.`,
   overloaded: (provider: string) =>
     `${provider} is overloaded right now. Please wait a moment before trying again.`,
   billing: (provider: string) =>
@@ -145,11 +146,10 @@ export function renderAuthProfileFailoverCopy(params: AuthProfileFailureCopyPara
   if (copy !== undefined) {
     return copy;
   }
+  const provider = resolveProviderDisplayName(params.provider);
   const description = params.allInCooldown
-    ? AUTH_PROFILE_COOLDOWN_COPY[params.reason](params.provider)
-    : AUTH_PROFILE_DIRECT_COPY[params.reason]?.(params.provider);
+    ? AUTH_PROFILE_COOLDOWN_COPY[params.reason](provider)
+    : AUTH_PROFILE_DIRECT_COPY[params.reason]?.(provider);
   const hint = AUTH_PROFILE_RECOVERY_REASONS.has(params.reason) ? params.recoveryHint : null;
-  return [description ?? authProfileUnavailableCopy(params.provider), hint]
-    .filter(Boolean)
-    .join(" ");
+  return [description ?? authProfileUnavailableCopy(provider), hint].filter(Boolean).join(" ");
 }

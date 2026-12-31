@@ -2,11 +2,8 @@ import { createServer } from "node:http";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as preparedModelCatalog from "../../agents/prepared-model-catalog.js";
 import * as tmpDirOwner from "../../infra/tmp-openclaw-dir.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
@@ -28,9 +25,7 @@ const modelRow = (provider: string, id: string) => expect.objectContaining({ pro
 const coordinatorRoots = createSuiteTempRootTracker({ prefix: "native-catalog-coordinator-" });
 beforeAll(() => coordinatorRoots.setup());
 beforeEach(async () => {
-  // Test RPC demand independently of the advisory default-model startup warmup.
   vi.spyOn(preparedModelCatalog, "prewarmDefaultNativeModelCatalog").mockResolvedValue(undefined);
-  // Auth refresh writes config; its handoff lease must not use the operator's coordinator.
   vi.spyOn(tmpDirOwner, "resolvePreferredOpenClawTmpDir").mockReturnValue(
     await coordinatorRoots.make("coordinator"),
   );
@@ -252,7 +247,6 @@ it.for([false, true])(
           await withinTest(providerRequested.promise, signal);
         }
         const beforeReads = requests.length;
-        // Ordinary and prepared-only reads return saved rows while discovery is held.
         const pending = [...firstReads, ...(await Promise.all([preparedList(), preparedList()]))];
         expect.soft(nativeRequests()).toHaveLength(1);
         expect(requests).toHaveLength(beforeReads);
@@ -265,8 +259,7 @@ it.for([false, true])(
         await published((result) => available(result) === true);
         expect((await list()).models).toContainEqual(model("harness-host-row"));
         if (!withProviderCredentials) {
-          // Native readiness can clear pendingProviders before full discovery publishes.
-          const firstPublication = createDeferred();
+          const firstPublication = createTestCheckpoint();
           const discovery = published((result) => {
             firstPublication.resolve();
             return (
@@ -275,12 +268,9 @@ it.for([false, true])(
               ) === true
             );
           });
-          await withinTest(
-            awaitGateBeforeSettlement(
-              firstPublication.promise,
-              discovery,
-              "Catalog publication settled before its first read",
-            ),
+          await firstPublication.waitBefore(
+            discovery,
+            "Catalog publication settled before its first read",
             signal,
           );
           providerReleased.resolve();
@@ -289,8 +279,6 @@ it.for([false, true])(
             status: "unavailable",
           });
           expect(requests.toSorted()).toEqual(["/native/models", "/provider/models"]);
-          // Provider publication can clear pending before native discovery starts.
-          // Join this refresh's request before accepting its terminal publication.
           const refresh = async () => {
             nativeRequested = createDeferred();
             await request({ view: "all", refresh: true });
@@ -304,6 +292,26 @@ it.for([false, true])(
           failedProviderCatalog = false;
           await refresh();
           expect((await list()).models).toContainEqual(model("provider-account"));
+          const ref = `${provider}/static-model`;
+          const alias = "renamed";
+          const config = await client.request<{ hash: string }>("config.get", {});
+          await client.request("config.patch", {
+            baseHash: config.hash,
+            raw: JSON.stringify({ agents: { defaults: { models: { [ref]: { alias } } } } }),
+          });
+          await expect
+            .poll(
+              () =>
+                preparedModelCatalog.getPreparedModelCatalogOwnerSnapshot({ agentId: "main" })
+                  ?.config.agents?.defaults?.models?.[ref]?.alias,
+            )
+            .toBe(alias);
+          const renamed = await preparedList();
+          expect(renamed.models).toContainEqual(
+            expect.objectContaining({ id: "static-model", alias }),
+          );
+          expect(renamed.models).toContainEqual(model("provider-account"));
+          expect(renamed.models).toContainEqual(model(nativeModelId));
           const beforeOpaqueReload = requests.length;
           nativeReleased = createDeferred();
           nativeRequested = createDeferred();
@@ -393,12 +401,7 @@ it("models.list discovers credential-free providers at startup and explicitly re
   const endpoint = createServer((_request, response) => {
     requests += 1;
     response.setHeader("Content-Type", "application/json");
-    response.end(
-      JSON.stringify([
-        // Each response identifies the discovery that published it.
-        catalogModel(`public-model-${requests}`, "Public model"),
-      ]),
-    );
+    response.end(JSON.stringify([catalogModel(`public-model-${requests}`, "Public model")]));
   });
   await using listening = await serveModelsEndpoint(endpoint, true);
   const { baseUrl } = listening;
@@ -439,10 +442,8 @@ it("models.list discovers credential-free providers at startup and explicitly re
   const published = (modelId: string) => (result: ModelsListResult) =>
     !result.pendingProviders?.includes(provider) &&
     result.models.some((row) => row.provider === provider && row.id === modelId);
-  // Cold startup runs the full discovery a refresh would, without an operator request.
   await waitForCatalogPublication({ signal, read: list, ready: published("public-model-1") });
   expect(requests).toBe(1);
-  // An explicit refresh acquires fresh responses instead of reusing startup discovery.
   const refreshed = await waitForCatalogPublication({
     signal,
     start: () => list(true),

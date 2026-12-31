@@ -1,7 +1,7 @@
-// Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
-import { planLegacyConfigForUpdateChannel } from "../commands/doctor/legacy-config-repair.js";
+import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
+import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
   normalizeConfigIoDeps,
@@ -19,6 +19,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
@@ -31,18 +32,11 @@ export type CheckReleaseResult = {
   ok: boolean;
   reason?: string;
   surfaces: ReleaseSurface[];
-  // Older releases do not include warnings in their result.
   warnings?: { code: string; message: string }[];
 };
 
-/** The upgrade inventory owns schema and recovery admission before the old Gateway stops. */
-export async function checkRelease(
-  options: {
-    env?: NodeJS.ProcessEnv;
-    configPath?: string;
-  } = {},
-): Promise<CheckReleaseResult> {
-  const env = { ...(options.env ?? process.env) };
+export async function checkRelease(): Promise<CheckReleaseResult> {
+  const env = { ...process.env };
   const surfaces: ReleaseSurface[] = [];
   const warnings: NonNullable<CheckReleaseResult["warnings"]> = [];
   const refuse = (reason: string): CheckReleaseResult => ({
@@ -62,7 +56,7 @@ export async function checkRelease(
     }
   }
   try {
-    const deps = normalizeConfigIoDeps({ env, configPath: options.configPath, observe: false });
+    const deps = normalizeConfigIoDeps({ env, observe: false });
     const configPath = resolveConfigPathForDeps(deps);
     const parsed = parseConfigJson5(readConfigFileIfPresent(deps, configPath) ?? "{}");
     if (!parsed.ok) {
@@ -83,11 +77,17 @@ export async function checkRelease(
       }).readConfigFileSnapshotForWrite();
       const projected = await withArtifactPreservingStateReads(async () => {
         if (!snapshot.includedPaths?.length) {
-          const { projectLegacyConfigForUpdateAdmission } =
-            await import("../commands/doctor-automatic-heartbeat-repair.js");
           return projectLegacyConfigForUpdateAdmission(snapshot, env, false);
         }
-        const plan = planLegacyConfigForUpdateChannel(snapshot, writeOptions);
+        const plan = planLegacyConfigWithPluginContracts(
+          await readPluginDoctorContracts({
+            config: snapshot.sourceConfig,
+            env,
+            surface: "configRepair",
+          }),
+          snapshot,
+          writeOptions,
+        );
         if (!plan?.changes.length) {
           return undefined;
         }

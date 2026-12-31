@@ -5,6 +5,7 @@ import {
 } from "./session-catalog-index-cursor.js";
 import type { CodexCatalogField, CodexCatalogStatus } from "./session-catalog-index-field.js";
 import {
+  catalogTitleMask,
   compareCodexCatalogRows,
   type CodexCatalogOrderKey,
   type CodexCatalogOrderedRow,
@@ -18,7 +19,6 @@ import type {
   CodexSessionCatalogPageParams,
 } from "./session-catalog-types.js";
 
-/** Keyset pagination remains valid when the anchor row is archived or deleted. */
 export function prepareCodexCatalogQuery(
   params: CodexSessionCatalogPageParams,
   prepared: CodexResidentCatalogCursor,
@@ -26,6 +26,7 @@ export function prepareCodexCatalogQuery(
   const limit = Math.min(normalizeLimit(params.limit, "limit"), 64);
   const cwd = params.cwd?.trim();
   const search = params.searchTerm?.trim().toLocaleLowerCase().normalize("NFC");
+  const searchMask = search ? catalogTitleMask(search) : 0;
   const { queryId, anchor } = prepared;
   const cursor = (row: CodexCatalogOrderKey, backwards: boolean) =>
     encodeCodexResidentCursor(queryId, row, backwards);
@@ -48,13 +49,16 @@ export function prepareCodexCatalogQuery(
       return undefined;
     }
     function* candidates() {
-      for (const { row, searchText } of ordered) {
+      for (const entry of ordered) {
+        const { row } = entry;
         if (!complete && frontier && compareCodexCatalogRows(row, frontier) > 0) {
           break;
         }
         if (
-          (!cwd || (liveSettings.get(row.threadId)?.cwd ?? row.page.sessions[0]!.cwd) === cwd) &&
-          (!search || searchText.includes(search))
+          (!search ||
+            ((entry.searchMask & searchMask) === searchMask &&
+              entry.searchText.includes(search))) &&
+          (!cwd || (liveSettings.get(row.threadId)?.cwd ?? row.page.sessions[0]!.cwd) === cwd)
         ) {
           yield row;
         }
@@ -87,7 +91,6 @@ export function prepareCodexCatalogQuery(
       page.push(row);
     }
     if (anchor?.backwards && !page.length) {
-      // The preceding page disappeared; keep navigation at the current head.
       hasPrevious = false;
       for (const row of candidates()) {
         page.push(row);

@@ -4,6 +4,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { parentRowFactsFromEntry } from "../cron/execution-context-admission.js";
 import { classifyScheduledParent, resolveScheduledPrincipal } from "../cron/execution-context.js";
 import { resolveCronRunSessionKeys } from "../cron/isolated-agent/session-key.js";
+import { cronTestJob } from "../cron/service.fixture-builders.test-support.js";
 import type { CronStoredJob } from "../cron/types.js";
 import {
   expectSessionAutomationSource,
@@ -75,7 +76,6 @@ async function maintain(jobs: CronStoredJob[] | "not-loaded", overrides: Partial
   return store;
 }
 
-/** The occurrence admission classification that pauses a job whose parent was archived. */
 function nextOccurrenceParentState(job: CronStoredJob, entry: SessionEntry | undefined) {
   const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: "main" });
   if ("error" in principal || principal.kind !== "parent") {
@@ -86,13 +86,11 @@ function nextOccurrenceParentState(job: CronStoredJob, entry: SessionEntry | und
 }
 
 afterEach(() => {
-  // Registration settles any pending load before the next test.
   registerJobs([]);
   registerSessionAutomationSource(null);
 });
 
 describe.each(phases)("%s maintenance", (_phase, overrides, archiveReason) => {
-  // Under maxEntries a protected chat still counts toward the cap, like a pinned chat.
   it("keeps an idle chat whose enabled automation it created, so the job keeps running", async () => {
     const job = parentJob(true);
     const store = await maintain([job], overrides);
@@ -118,7 +116,6 @@ describe.each(phases)("%s maintenance before cron loads", (_phase, overrides, ar
     expect(pending[chatKey]?.archivedAt).toBeUndefined();
     expect(pending[otherKey]?.archivedAt).toBeUndefined();
     if (overrides.pruneAfterMs !== undefined) {
-      // Disposable runtime rows are still pruned; only archiving waits.
       expect(pending[subagentKey]).toBeUndefined();
     }
 
@@ -146,7 +143,6 @@ it("keeps archiving deferred while a hot-reloaded cron service replaces a regist
   const jobs = [parentJob(true)];
   const predecessor = { getJobs: () => jobs, getDefaultAgentId: () => "main" };
   registerSessionAutomationSource(predecessor);
-  // The replacement is built while the predecessor still serves, then the predecessor stops.
   expectSessionAutomationSource();
   unregisterSessionAutomationSource(predecessor);
   const reloading = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
@@ -170,12 +166,12 @@ it("a hot reload to disabled cron releases the deferral left by an unloaded enab
 });
 
 function namedTargetJob(enabled: boolean): CronStoredJob {
-  return {
+  return cronTestJob({
     id: "interest-watch",
     enabled,
     agentId: "main",
     sessionTarget: "session:arxi-interest-watch-abc",
-  } as CronStoredJob;
+  });
 }
 
 describe.each(phases.filter(([phase]) => phase !== "stale-dashboard"))(

@@ -91,7 +91,11 @@ export function createTuiCommandHandlersHarness(params?: {
   activeChatRunId?: string | null;
   pendingSubmit?: TuiPendingSubmit | null;
   activityStatus?: string;
-  opts?: Pick<TuiOptions, "local" | "timeoutMs">;
+  opts?: Pick<TuiOptions, "local" | "timeoutMs" | "message">;
+  takePendingAttachments?: Parameters<typeof createCommandHandlers>[0]["takePendingAttachments"];
+  restorePendingAttachments?: Parameters<
+    typeof createCommandHandlers
+  >[0]["restorePendingAttachments"];
   currentSessionId?: string | null;
   sessionGeneration?: number;
   currentAgentId?: string;
@@ -203,11 +207,13 @@ export function createTuiCommandHandlersHarness(params?: {
   const {
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
     openSessionSelector,
   } = createCommandHandlers({
+    returnTextToEditor: vi.fn(),
     client: client as never,
     chatLog: {
       addUser,
@@ -242,6 +248,8 @@ export function createTuiCommandHandlersHarness(params?: {
     runAuthFlow,
     localCli: params?.localCli,
     requestExit,
+    takePendingAttachments: params?.takePendingAttachments,
+    restorePendingAttachments: params?.restorePendingAttachments,
     reopenQuestion: params?.reopenQuestion,
   });
 
@@ -249,6 +257,7 @@ export function createTuiCommandHandlersHarness(params?: {
     client,
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,

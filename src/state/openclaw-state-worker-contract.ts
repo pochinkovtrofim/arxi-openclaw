@@ -22,10 +22,9 @@ import type { OpenClawStateLeaseLifecycleOperations } from "./openclaw-state-lea
 import type { StateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 import type { RegisteredStateWorkerOperations } from "./openclaw-state-worker-registry.js";
 
-/** Commands share one physical shared-state actor; bindings belong to commands, not open input. */
 export type OpenClawStateWorkerOperations = Omit<
   RegisteredStateWorkerOperations,
-  keyof SandboxRegistryCleanupOperations
+  "sandboxRegistry.finishRemoval"
 > &
   GitHubPublicationSourceOperations &
   RestartLifecycleWorkerOperations &
@@ -59,7 +58,6 @@ export type OpenClawStateWorkerOperations = Omit<
     };
   };
 
-/** Retiring owners dispatch only exact, physically bound cleanup receipts. */
 export type OpenClawStateWorkerCleanupOperations = Pick<
   OpenClawStateLeaseLifecycleOperations,
   "stateLease.release"
@@ -78,7 +76,6 @@ export type OpenClawStateWorkerBackend = SqliteWorkerPreparedBackend<
   OpenClawStateWorkerOperations & OpenClawStateWorkerCleanupOperations
 >;
 
-/** Host-only admission options; never serialized with a worker command. */
 export type OpenClawStateWorkerOperationOptions = {
   existingOnly?: boolean;
   signal?: AbortSignal;

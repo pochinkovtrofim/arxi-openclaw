@@ -6,7 +6,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
-import { readSessionDelegatedParticipation } from "../gateway/session-delegated-operator-source.js";
+import { readSessionDelegatedParticipation } from "../gateway/session-principal-run-authority.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -217,7 +217,6 @@ test.skipIf(process.platform === "win32")(
       "paste",
       "kill",
       "clear",
-      "remove",
     ]) {
       expect(
         (
@@ -383,7 +382,7 @@ test.skipIf(process.platform === "win32")(
           expect(JSON.stringify(denied)).not.toContain("SENSITIVE_");
         }
       }
-      for (const action of ["write", "send-keys", "submit", "paste", "kill", "clear", "remove"]) {
+      for (const action of ["write", "send-keys", "submit", "paste", "kill", "clear"]) {
         const denied = await participant.execute(action, {
           action,
           sessionId: childId,

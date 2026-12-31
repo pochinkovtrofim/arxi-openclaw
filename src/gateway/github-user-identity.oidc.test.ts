@@ -28,6 +28,32 @@ import { resolveAuthenticatedHttpUserProfile } from "./http-auth-user-profile.js
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { resolveGatewayConnectProfileAdmission } from "./server/ws-connection/connect-user-profile.js";
 
+// The fork omits the GitHub plugin. Supply its HTTP adapter only for these profile tests.
+// The companion authority suite exercises the shipped, unavailable adapter.
+vi.mock("./github-public-api.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./github-public-api.js")>();
+  const { readResponseWithLimit } = await import("../infra/http-response-body.js");
+  const { ControlUiGitHubError } = actual.gitHubPublicApi;
+  const gitHubPublicApi = {
+    GITHUB_REQUEST_TIMEOUT_MS: 8_000,
+    GITHUB_API_ORIGIN: "https://api.github.com",
+    ControlUiGitHubError,
+    readBoundedResponse: readResponseWithLimit,
+    githubApiCredentialCacheScope: () => "public:anonymous",
+    withOptionalGitHubAuth: (token, request) => request(token),
+    fetchGitHubApi: (url, fetchImpl) => fetchImpl(url),
+    readGitHubJsonResponse: async (response) => {
+      if (!response.ok) {
+        throw new ControlUiGitHubError(response.status, "GitHub lookup failed", {
+          retryable: response.status >= 500,
+        });
+      }
+      return response.json();
+    },
+  } satisfies Partial<typeof actual.gitHubPublicApi>;
+  return { ...actual, gitHubPublicApi };
+});
+
 const accessIdentityUrl = `${accessOrigin}/cdn-cgi/access/get-identity`;
 const emailIdentity = { email: "ada@example.test", idp: { type: "oidc" } };
 const githubIdentity = { id: 101, login: "canonical-ada" };

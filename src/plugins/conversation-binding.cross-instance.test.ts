@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -43,7 +44,10 @@ type TelegramFacade = {
     accountId: string;
     persist: boolean;
     enableSweeper: boolean;
-  }) => Promise<{ stop: () => Promise<void> }>;
+  }) => Promise<{
+    getByConversationId: (id: string) => StoredBinding | undefined;
+    stop: () => Promise<void>;
+  }>;
 };
 
 const telegramConfig = { channels: { telegram: { botToken: "test-token" } } };
@@ -103,7 +107,6 @@ async function createRegistryRuntimeFixture() {
     openKeyedStoreV2: <T>(options: TelegramStoreOptions) => {
       openedStore.options = options;
       const store = runtimeState.openKeyedStoreV2<T>(options);
-      // Telegram reopens its store on writes; arm only after the seed write.
       if (gate.armed) {
         gate.armed = false;
         const register = store.register.bind(store);
@@ -122,16 +125,17 @@ async function createRegistryRuntimeFixture() {
     },
   });
 
-  // The manager starts inside Telegram's instance, as channel startup does.
-  const manager = await telegram.run(async () => {
-    facade.setTelegramRuntime(gatedRuntime);
-    return await facade.createTelegramThreadBindingManager({
-      cfg: telegramConfig,
-      accountId: "default",
-      persist: true,
-      enableSweeper: false,
+  const start = () =>
+    telegram.run(async () => {
+      facade.setTelegramRuntime(gatedRuntime);
+      return await facade.createTelegramThreadBindingManager({
+        cfg: telegramConfig,
+        accountId: "default",
+        persist: true,
+        enableSweeper: false,
+      });
     });
-  });
+  let manager = await start();
   onTestFinished(() => manager.stop());
   await telegram.run(() =>
     bindConversationNow({ identity: bindingTarget, conversation, summary: "original" }),
@@ -140,7 +144,6 @@ async function createRegistryRuntimeFixture() {
   const observer = createPluginStateKeyedStoreV2ForTests<StoredBinding>(
     "telegram",
     expectDefined(openedStore.options, "Telegram registry binding store options"),
-    // Only the observer bypasses authority; Telegram's runtime store checks the real owner.
     { assertCurrent() {} },
   );
   const snapshot = expectDefined(await readStoredTarget(observer), "seeded Telegram binding");
@@ -151,6 +154,18 @@ async function createRegistryRuntimeFixture() {
     record,
     snapshot,
     read: () => readStoredTarget(observer),
+    resolve: () => getSessionBindingService().resolveByConversationAsync(conversation),
+    restart: async () => {
+      await manager.stop();
+      manager = await start();
+      return manager;
+    },
+    bindNext: () => {
+      const next = createTelegramCodexBindRequest("-10099:topic:43", "43", "second");
+      return telegram.run(() =>
+        bindConversationNow({ identity: next, conversation: next.conversation, summary: "second" }),
+      );
+    },
     refresh: () => codex.run(() => requestPluginConversationBinding(bindingTarget)),
     detach: () => codex.run(() => detachPluginConversationBinding(bindingTarget)),
   };
@@ -162,12 +177,32 @@ it("lets the owning plugin root refresh a Telegram binding across plugin instanc
   expect(await fixture.read()).toMatchObject({
     metadata: { pluginRoot: "/plugins/codex-a", summary: "refreshed" },
   });
+  const restarted = await fixture.restart();
+  expect(restarted.getByConversationId(conversation.conversationId)?.metadata).toMatchObject({
+    summary: "refreshed",
+  });
+  expect((await fixture.resolve())?.metadata).toMatchObject({ summary: "refreshed" });
 });
 
 it("lets the owning plugin root detach a Telegram binding across plugin instances", async () => {
   const fixture = await createRegistryRuntimeFixture();
   expect(await fixture.detach()).toEqual({ removed: true });
   expect(await fixture.read()).toBeUndefined();
+  const restarted = await fixture.restart();
+  expect(restarted.getByConversationId(conversation.conversationId)).toBeUndefined();
+  expect(await fixture.resolve()).toBeNull();
+});
+
+it("restores only the topic bound by Telegram after a foreign-instance detach", async () => {
+  const fixture = await createRegistryRuntimeFixture();
+  expect(await fixture.detach()).toEqual({ removed: true });
+  await fixture.bindNext();
+  const restarted = await fixture.restart();
+  expect(restarted.getByConversationId("-10099:topic:43")?.metadata).toMatchObject({
+    summary: "second",
+  });
+  expect(restarted.getByConversationId(conversation.conversationId)).toBeUndefined();
+  expect(await fixture.resolve()).toBeNull();
 });
 
 it("rejects a queued Telegram write when its registry owner is retired", async ({ signal }) => {

@@ -1,7 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SessionDeliveryRoute } from "../infra/session-delivery-queue.records.js";
+import { createUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
 import {
   captureActivePluginRegistrySnapshot,
   rollbackStagedPluginRegistry,
@@ -14,11 +15,13 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import * as noticeTransport from "./server-restart-sentinel-notice.js";
 import { createRestartSentinelSessionFixture } from "./server-restart-sentinel.test-support.js";
 import {
   authorizeUpdateRunNoticeTarget,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
+import { createUpdateRunNotifier } from "./update-run-notice.runtime.js";
 
 it("authorizes linked admins through Telegram's direct-recipient grammar and current grant", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -34,6 +37,7 @@ it("authorizes linked admins through Telegram's direct-recipient grammar and cur
       "default",
     );
     const cfg: OpenClawConfig = {
+      channels: { telegram: { defaultAccount: "team", accounts: { team: {} } } },
       gateway: {
         auth: { identityScopes: { "ada@example.test": ["operator.admin"] } },
         roles: {
@@ -87,6 +91,25 @@ it("authorizes linked admins through Telegram's direct-recipient grammar and cur
       expect((await prepare(route)).kind).toBe("none");
     }
     const admitted = await prepare(target.route);
+    expect(await prepare({ ...target.route, accountId: undefined })).toMatchObject(target);
+    const run = createUpdateRun({ trigger: "chat", origin: { sessionKey } });
+    const send = vi
+      .spyOn(noticeTransport, "sendGatewayLifecycleNotice")
+      .mockImplementationOnce(async () => {
+        expect(getUpdateRun(run.runId)?.origin.deliveryContext).toEqual({
+          channel: "telegram",
+          to: target.route.to,
+          accountId: "team",
+        });
+        return true;
+      });
+    try {
+      const notify = await createUpdateRunNotifier(run, () => cfg, {}, admitted);
+      expect(await notify(run, "ack")).toEqual({ delivered: true, owned: true });
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      send.mockRestore();
+    }
     setUserProfileRole(profile.id, "member");
     expect(authorizeUpdateRunNoticeTarget(cfg, admitted).kind).toBe("none");
     expect((await prepare(target.route)).kind).toBe("none");
@@ -98,5 +121,57 @@ it("authorizes linked admins through Telegram's direct-recipient grammar and cur
     expect(restored).toMatchObject(target);
     cfg.gateway!.roles!.definitions.admin!.scopes = ["operator.read"];
     expect(authorizeUpdateRunNoticeTarget(cfg, restored).kind).toBe("none");
+  });
+});
+
+it.each(["42", undefined])("preserves Telegram's acknowledged topic (%s)", async (threadId) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.js",
+    });
+    const previous = captureActivePluginRegistrySnapshot();
+    using _ = { [Symbol.dispose]: () => rollbackStagedPluginRegistry(previous) };
+    stageActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+      null,
+      "default",
+    );
+    const cfg: OpenClawConfig = { commands: { ownerAllowFrom: ["telegram:12345678"] } };
+    const sessionKey = "agent:main:telegram:direct:12345678";
+    const session = {
+      ...createRestartSentinelSessionFixture(sessionKey, {
+        sessionId: "telegram-notice",
+        updatedAt: 1,
+      }),
+      agentId: "main",
+    };
+    const target = await resolveUpdateRunNoticeTarget({
+      cfg,
+      sessionKey,
+      session,
+      explicitDeliveryContext: { channel: "telegram", to: "12345678", threadId },
+    });
+    expect(target.kind).toBe("route");
+    if (target.kind !== "route") {
+      throw new Error("Telegram notice target was not admitted");
+    }
+    expect(target.route).toMatchObject({ replyToId: undefined, threadId });
+    expect(target.deliveryContext.threadId).toBe(threadId);
+    const replay = await resolveUpdateRunNoticeTarget({
+      cfg,
+      sessionKey,
+      session,
+      explicitDeliveryContext: target.deliveryContext,
+    });
+    expect(replay).toMatchObject({
+      kind: "route",
+      route: {
+        to: target.route.to,
+        accountId: target.route.accountId,
+        replyToId: undefined,
+        threadId,
+      },
+    });
   });
 });

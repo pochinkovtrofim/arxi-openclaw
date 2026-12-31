@@ -62,15 +62,6 @@ it("sanitizes mutable content again after an in-place edit", async () => {
     text("[empty content omitted]"),
   ]);
 });
-const replay = {
-  v: 1,
-  type: "openai-responses-compaction",
-  data: "opaque-checkpoint",
-  replayIndex: 1,
-  provider: "openai",
-  api: "openai-responses",
-  model: "gpt-5.4",
-} as const;
 
 it("sanitizes legacy tool-use IDs alongside tool-call IDs", async () => {
   const toolUse = (id: string) => ({ type: "toolUse", id, name: "test", input: {} });
@@ -83,15 +74,6 @@ it("sanitizes legacy tool-use IDs alongside tool-call IDs", async () => {
     ],
     { sanitizeToolCallIds: true, toolCallIdMode: "strict" },
   );
-});
-
-it.each([true, false])("repairs an empty-text checkpoint (tool=%s)", async (hasTool) => {
-  const content = hasTool ? [call("call_1")] : [];
-  const message = assistant([text(""), ...content], {
-    providerReplay: { ...replay, replayIndex: hasTool ? 1 : 0 },
-  });
-  const providerReplay = hasTool ? { ...replay, replayIndex: 0 } : undefined;
-  await check([message], [{ ...message, content: structuredClone(content), providerReplay }]);
 });
 
 it("drops empty assistant turns while preserving the user turn", async () => {
@@ -128,8 +110,6 @@ it.each([false, true])("applies signature policy (images-only=%s)", async (image
   );
 });
 it("keeps encrypted tool reasoning in history under the OpenRouter Gemini policy", async () => {
-  // OpenRouter replays this as reasoning_details; stripping it rewrites the next run's request.
-  // Gemini tokens join a base64 ciphertext and a base64url segment with a dot.
   const encrypted = JSON.stringify({
     type: "reasoning.encrypted",
     data: "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ",

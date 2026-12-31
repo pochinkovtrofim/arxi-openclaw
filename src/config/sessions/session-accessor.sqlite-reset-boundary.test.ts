@@ -121,6 +121,21 @@ describe("SQLite reset boundary", () => {
     }, options);
   }
 
+  it("keeps a materialized reset tail in chronological order", () => {
+    const scope = resolveSqliteReadScope({ agentId: "main", sessionKey, storePath });
+    runOpenClawAgentWriteTransaction((database) => {
+      appendTranscriptEventsInTransaction(
+        database,
+        { ...scope, sessionKey, sessionId },
+        windowOfRuns(1, 3, false),
+      );
+      const tail = loadTranscriptEventsFromDatabase(database, sessionId, {
+        projection: "reset-tail",
+      });
+      expect(tail.slice(-3)).toMatchObject([{ id: "m-0-0" }, { id: "m-0-1" }, { id: "m-0-2" }]);
+    }, toDatabaseOptions(scope));
+  });
+
   it("reads the latest boundary window, not the history, for a clear reset", () => {
     const { expected, appended, transcriptRowsRead } = seedAndReset(windowOfRuns(200, 10, false), {
       context: "clear",
@@ -148,6 +163,31 @@ describe("SQLite reset boundary", () => {
     });
     expect(transcriptRowsRead).toBeLessThan(30);
   });
+
+  it.each([1, 12])(
+    "keeps the same replay tail across %i non-message entries without reading the full chat",
+    (notes) => {
+      const events = windowOfRuns(50, 10, true);
+      let parentId = "m-49-9";
+      for (let index = 0; index < notes; index++) {
+        const id = `note-${index}`;
+        events.push({ type: "custom", id, parentId, timestamp: 1_000, customType: "note" });
+        parentId = id;
+      }
+      const { expected, appended, transcriptRowsRead } = seedAndReset(events, {
+        context: "preserve-tail",
+        reason: "idle",
+      });
+
+      expect(expected.firstKeptEntryId).toBe("m-49-4");
+      expect(appended).toMatchObject({
+        type: "reset",
+        parentId,
+        firstKeptEntryId: expected.firstKeptEntryId,
+      });
+      expect(transcriptRowsRead).toBeLessThan(30);
+    },
+  );
 
   it("reads the whole transcript when a branch leaf controls the active path", () => {
     const events = windowOfRuns(20, 10, false);

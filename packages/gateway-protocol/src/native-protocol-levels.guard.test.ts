@@ -36,7 +36,6 @@ function stringLiteralUnionValues(schema: unknown): string[] | undefined {
   return new Set(values).size === values.length ? values : undefined;
 }
 
-// Cross-language clients cannot derive these compatibility floors at runtime.
 describe("native Gateway protocol levels", () => {
   it("keeps node and probe compatibility at N-1 without widening general clients", () => {
     expect([
@@ -63,21 +62,26 @@ describe("native Gateway protocol levels", () => {
     ]);
   });
 
-  it("uses the min constant for native connect compatibility ranges", async () => {
-    await assertPatterns("apps/ios/WatchApp/Sources/WatchDirectNode.swift", [
-      /minprotocol: GATEWAY_MIN_PROTOCOL_VERSION/,
-      /maxprotocol: GATEWAY_PROTOCOL_VERSION/,
-    ]);
-    await assertPatterns("apps/macos/Sources/OpenClawMacCLI/WizardCommand.swift", [
-      /let client = GatewayChannelActor\([\s\S]*?connectOptions: GatewayConnectOptions\(\s+role: "operator",[\s\S]*?clientMode: "ui",/,
-      /try await client\.connect\(\)/,
-    ]);
-    await assertPatterns(
-      "apps/android/app/src/main/java/ai/openclaw/app/gateway/GatewaySession.kt",
-      [
-        /put\("minProtocol", JsonPrimitive\(GATEWAY_MIN_PROTOCOL_VERSION\)\)/,
-        /put\("maxProtocol", JsonPrimitive\(GATEWAY_PROTOCOL_VERSION\)\)/,
-      ],
+  it("emits the exact client and node compatibility ranges for native clients", async () => {
+    const swift = await readRepoFile(swiftGeneratedPath);
+    const kotlin = await readRepoFile(
+      path.join(
+        nativeProtocolOutputDirectories.kotlin,
+        "ai/openclaw/app/gateway/GatewayProtocol.kt",
+      ),
+    );
+    expect(swift.split("\n")).toEqual(
+      expect.arrayContaining([
+        "public let GATEWAY_PROTOCOL_VERSION = " + PROTOCOL_VERSION,
+        "public let GATEWAY_MIN_PROTOCOL_VERSION = " + MIN_CLIENT_PROTOCOL_VERSION,
+        "public let GATEWAY_MIN_NODE_PROTOCOL_VERSION = " + MIN_NODE_PROTOCOL_VERSION,
+      ]),
+    );
+    expect(kotlin.split("\n")).toEqual(
+      expect.arrayContaining([
+        "const val GATEWAY_PROTOCOL_VERSION = " + PROTOCOL_VERSION,
+        "const val GATEWAY_MIN_PROTOCOL_VERSION = " + MIN_NODE_PROTOCOL_VERSION,
+      ]),
     );
   });
 

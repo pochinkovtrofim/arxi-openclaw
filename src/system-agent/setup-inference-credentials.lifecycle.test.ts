@@ -19,8 +19,9 @@ import {
 } from "../agents/auth-profiles/store.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
+import { writeCliPluginFixture } from "../cli/cli-fixtures.test-support.js";
 import type * as OnboardingPluginInstall from "../commands/onboarding-plugin-install.js";
-import { clearConfigCache, readConfigFileSnapshot } from "../config/config.js";
+import { readConfigFileSnapshot } from "../config/config.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,
@@ -49,6 +50,7 @@ import {
   fixture,
   modelRef,
   setupLoginSession,
+  setupMuseProvider,
   tempDirs,
 } from "./setup-inference-activate.test-support.js";
 import {
@@ -71,7 +73,6 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   tempDirs.cleanup();
-  clearConfigCache();
   clearPluginMetadataLifecycleCaches();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -134,6 +135,81 @@ describe("setup inference credential provider lifetime", () => {
         clearPluginMetadataLifecycleCaches();
         vi.unstubAllEnvs();
       }
+    });
+  });
+
+  it("lets a declined provider setup reach the wizard as a cancel", async () => {
+    await withOpenClawTestState({ label: "setup-provider-declined" }, async (state) => {
+      const id = "declined-setup";
+      const pluginDir = state.path(id);
+      const pluginPath = path.relative(state.stateDir, pluginDir);
+      await state.writeJson(`${pluginPath}/package.json`, {
+        name: `@example/${id}`,
+        version: "1.0.0",
+        type: "commonjs",
+        openclaw: { extensions: ["./index.cjs"], setupEntry: "./index.cjs" },
+      });
+      await state.writeJson(`${pluginPath}/openclaw.plugin.json`, {
+        id,
+        providers: [id],
+        configSchema: { type: "object", properties: {} },
+        setup: { requiresRuntime: true, providers: [{ id }] },
+        providerAuthChoices: [
+          {
+            provider: id,
+            method: "local",
+            choiceId: id,
+            choiceLabel: "Declined setup",
+            appGuidedDiscovery: true,
+          },
+        ],
+      });
+      await state.writeText(
+        `${pluginPath}/index.cjs`,
+        `module.exports = { id: ${JSON.stringify(id)}, register(api) {
+          api.registerProvider({ id: ${JSON.stringify(id)}, label: "Declined setup", auth: [{
+            id: "local", label: "Local", kind: "custom", wizard: { choiceId: ${JSON.stringify(id)} },
+            async run(ctx) {
+              await ctx.prompter.confirm({ message: "Install?" });
+              return { profiles: [] };
+            },
+          }] });
+        } };`,
+      );
+      const cfg: OpenClawConfig = {
+        plugins: {
+          allow: [id],
+          load: { paths: [pluginDir] },
+          entries: { [id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      };
+      await state.writeConfig(cfg);
+      const work = stageProviderAuthCandidate(
+        {
+          cfg,
+          snapshot: await readConfigFileSnapshot(),
+          routeAgentId: "main",
+          workspace: state.workspaceDir,
+          agentDir: state.agentDir(),
+          effects: { credentialsSaved: false, configPersisted: false },
+          beforePersistentEffect: async () => {},
+          params: {
+            kind: "provider-auth",
+            authChoice: id,
+            surface: "gateway",
+            runtime: createNonExitingRuntime(),
+            isRemoteProviderAuth: true,
+            prompter: createWizardPrompter({
+              confirm: async () => {
+                throw new WizardCancelledError();
+              },
+            }),
+          },
+        },
+        true,
+      );
+      await expect(work).rejects.toBeInstanceOf(WizardCancelledError);
     });
   });
 
@@ -275,7 +351,6 @@ describe("setup inference credential provider lifetime", () => {
         try {
           await Promise.race([started.promise, work]);
           expect(entered).toBe(true);
-          // Acquire from the test context so this cannot reuse the provider's inherited lease.
           await withPluginLifecycleLease({ env: state.env, waitMs: 0 }, async (lease) =>
             lease.assertOwned(),
           );
@@ -388,3 +463,258 @@ it("activates and restores setup credentials off-thread while preserving later n
     expect(restored.usageStats?.neighbor?.lastUsed).toBe(42);
   });
 });
+
+function museScenario(version = "1.3", selectModel?: boolean, outcome = "success") {
+  return {
+    selectedModel: `meta/muse-spark-${version}`,
+    modelName: `Muse Spark ${version}`,
+    selectModel,
+    outcome,
+  };
+}
+
+it.each([
+  museScenario(),
+  museScenario("1.2"),
+  museScenario("1.3", false),
+  ...["cancel", "authority", "verification", "untrusted"].map((outcome) =>
+    museScenario("1.3", undefined, outcome),
+  ),
+])(
+  "sets up the Muse route for main (model: $selectedModel, selectModel: $selectModel, $outcome)",
+  async ({ selectedModel, modelName, selectModel, outcome }) => {
+    // Ro omits both plugins. Discover the execution owner and display names from manifests.
+    const bundled = tempDirs.make("setup-muse-");
+    await writeCliPluginFixture(
+      path.join(bundled, "muse"),
+      "@openclaw/muse",
+      {
+        id: "muse",
+        activation: { onStartup: false, onAgentHarnesses: outcome === "untrusted" ? [] : ["muse"] },
+      },
+      'export default { id: "muse", register() {} };',
+    );
+    await writeCliPluginFixture(
+      path.join(bundled, "meta"),
+      "@openclaw/meta",
+      {
+        id: "meta",
+        enabledByDefault: true,
+        providers: ["meta"],
+        modelCatalog: {
+          discovery: { meta: "refreshable" },
+          providers: {
+            meta: {
+              baseUrl: "https://api.meta.ai/v1",
+              api: "openai-responses",
+              models: [
+                { id: "muse-spark-1.3", name: "Muse Spark 1.3" },
+                { id: "muse-spark-1.2", name: "Muse Spark 1.2" },
+              ],
+            },
+          },
+        },
+      },
+      'export default { id: "meta", register() {} };',
+    );
+    vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundled);
+    vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
+    const setup = await fixture({ codex: true, primaryModel: modelRef });
+    const starter = "meta/muse-spark-1.3";
+    const original = { alias: "Existing Meta API model", agentRuntime: { id: "openclaw" } };
+    const config = structuredClone(setup.config);
+    const { agents, plugins, models } = config;
+    assert(agents?.defaults?.models && plugins?.entries && models?.providers?.openai);
+    agents.ownership = "explicit";
+    agents.defaults.models[starter] = original;
+    agents.entries = {
+      main: { model: { primary: modelRef, fallbacks: ["stable/agent-fallback"] } },
+      other: {},
+    };
+    plugins.entries.meta = { enabled: true };
+    models.providers.openai.apiKey = "synthetic-working-primary-key";
+    models.providers.meta = {
+      baseUrl: "https://api.meta.ai/v1",
+      models: [],
+      apiKey: "synthetic-existing-meta-api-key",
+    };
+    const previousAgentModel = JSON.stringify(config.agents?.entries?.main?.model);
+    const previousDefaultModel = JSON.stringify(config.agents?.defaults?.model);
+    await fs.writeFile(setup.configPath, `${JSON.stringify(config, null, 2)}\n`);
+    const phases: string[] = [];
+    const verifySetup = vi.fn(async () => {
+      phases.push("verify");
+    });
+    const choice = setupMuseProvider(setup, starter, {
+      verifySetup,
+      executionEnvironment: "host-only",
+    });
+    const record: PluginInstallRecord = {
+      source: "npm",
+      spec: "@openclaw/muse",
+      installPath: path.join(path.dirname(setup.configPath), "extensions/muse"),
+    };
+    installRuntime.mockImplementation(async ({ cfg, beforePersistentEffect }) => {
+      await beforePersistentEffect?.();
+      phases.push("install");
+      return {
+        installed: true,
+        status: "installed",
+        pluginId: "muse",
+        cfg: {
+          ...cfg,
+          plugins: {
+            ...cfg.plugins,
+            entries: { ...cfg.plugins?.entries, muse: { enabled: true } },
+            installs: { muse: record },
+          },
+        },
+      };
+    });
+    let authorized = true;
+    const activateCandidate = () =>
+      setup.runWithMetadata(() =>
+        activateSetupInference({
+          kind: "provider-auth",
+          authChoice: "muse-code",
+          agentId: "main",
+          modelRef: selectedModel,
+          ...(selectModel === undefined ? {} : { selectModel }),
+          nativeSessionCatalogsEnabled: false,
+          surface: "gateway",
+          runtime: createNonExitingRuntime(),
+          prompter: setup.prompter,
+          onActivationStarted: () => phases.push("activate"),
+          assertCurrent: () => {
+            if (!authorized) {
+              throw new Error("setup authority revoked");
+            }
+          },
+        }),
+      );
+    if (outcome !== "success") {
+      if (outcome === "cancel") {
+        vi.mocked(setup.prompter.select).mockRejectedValueOnce(new WizardCancelledError());
+        await expect(activateCandidate()).rejects.toThrow(WizardCancelledError);
+      } else if (outcome === "authority") {
+        vi.mocked(setup.prompter.select).mockImplementationOnce(async () => {
+          authorized = false;
+          return "continue";
+        });
+        await expect(activateCandidate()).rejects.toThrow("setup authority revoked");
+      } else if (outcome === "untrusted") {
+        expect(await activateCandidate()).toMatchObject({
+          ok: false,
+          error: expect.stringContaining("no trusted runtime artifact"),
+        });
+      } else {
+        verifySetup.mockRejectedValueOnce(new Error("native verification refused"));
+        expect(await activateCandidate()).toMatchObject({ ok: false });
+      }
+      const unchanged = (await readConfigFileSnapshot()).sourceConfig;
+      expect(unchanged.agents).toEqual(config.agents);
+      expect(unchanged.plugins).toEqual(config.plugins);
+      if (outcome === "verification") {
+        expect(verifySetup).toHaveBeenCalledOnce();
+      } else {
+        expect(verifySetup).not.toHaveBeenCalled();
+      }
+      return;
+    }
+    if (selectModel === false) {
+      vi.spyOn(providerChoices, "resolveManifestDeclaredProviderAuthChoices").mockReturnValue([
+        choice,
+      ]);
+      const activate = setupExecution.activateGatewaySetupInference;
+      vi.spyOn(setupExecution, "activateGatewaySetupInference").mockImplementation((params) =>
+        setup.runWithMetadata(() =>
+          activate({
+            ...params,
+            nativeSessionCatalogsEnabled: false,
+          }),
+        ),
+      );
+      const login = setupLoginSession(() => config, {
+        sessionId: "muse-access",
+        authChoice: "meta/muse-code",
+        agentId: "main",
+      });
+      const unsubscribe = registerConfigWriteListener(
+        (event) => {
+          const claim = expectDefined(
+            getRuntimeConfigWriteApplication(event)?.claim(),
+            "runtime activation receipt",
+          );
+          void expectDefined(
+            claim.prepare,
+            "runtime activation preparation",
+          )(() => {}).then(() => claim.settle("applied-restart-required"));
+        },
+        {
+          ownsRuntimeActivationFor: setup.configPath,
+          preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh) => {
+            expect(runtimeRefresh?.requireImmediateApplication).not.toBe(true);
+            return { runtimeConfig: sourceConfig, compareConfig: sourceConfig };
+          },
+        },
+      );
+      try {
+        setRuntimeConfigSnapshot(config, config);
+        const session = await login.start();
+        let consent = await session.next();
+        while (consent.step?.type === "progress") {
+          consent = await session.next();
+        }
+        expect(consent.step).toMatchObject({
+          type: "select",
+          message: expect.stringContaining("Use Muse Code’s native permissions?"),
+        });
+        expect(verifySetup).not.toHaveBeenCalled();
+        await session.answer(expectDefined(consent.step, "consent step").id, "continue");
+        await whenAdmittedWizardSessionSettled(session);
+        expect(session.getStatus(), session.getError()).toBe("done");
+        await expect(session.next()).resolves.toMatchObject({
+          done: true,
+          status: "done",
+          modelActivation: { modelRef: selectedModel, modelName },
+        });
+      } finally {
+        unsubscribe();
+        resetConfigRuntimeState();
+      }
+    } else {
+      const result = await activateCandidate();
+      expect(result).toMatchObject({ ok: true, modelRef: selectedModel, modelName });
+    }
+    if (selectModel !== false) {
+      expect(phases.indexOf("activate")).toBeLessThan(phases.indexOf("install"));
+      const verification = phases.indexOf("verify");
+      expect(verification).toBeGreaterThan(phases.indexOf("install"));
+      expect(phases.indexOf("activate", verification + 1)).toBeGreaterThan(verification);
+    }
+    const selected = (await readConfigFileSnapshot()).sourceConfig;
+    const main = selected.agents?.entries?.main;
+    expect(main?.nativeRuntimeConsent).toEqual(["muse"]);
+    expect(selected.agents?.entries?.other?.nativeRuntimeConsent).toBeUndefined();
+    if (selectModel === false) {
+      expect(JSON.stringify(main?.model)).toBe(previousAgentModel);
+    } else {
+      expect(resolveAgentModelPrimaryValue(main?.model)).toBe(selectedModel);
+    }
+    expect(JSON.stringify(selected.agents?.defaults?.model)).toBe(previousDefaultModel);
+    expect(
+      resolveModelRuntimePolicy({ config: selected, modelId: selectedModel, agentId: "main" })
+        .policy?.id,
+    ).toBe("muse");
+    expect(main?.models?.[selectedModel]?.agentRuntime?.id).toBe("muse");
+    expect(
+      resolveModelRuntimePolicy({ config: selected, modelId: starter, agentId: "other" }).policy
+        ?.id,
+    ).toBe("openclaw");
+    expect(selected.plugins?.entries?.muse?.enabled).toBe(true);
+    expect(selected.agents?.defaults?.models?.[starter]).toEqual(original);
+    expect(selected.models?.providers?.meta?.apiKey).toBe("synthetic-existing-meta-api-key");
+    expect(setup.run).not.toHaveBeenCalled();
+  },
+);

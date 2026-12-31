@@ -77,8 +77,6 @@ function independentOwners(
   current: ReadonlySet<MaintenanceOwner> | undefined,
 ): MaintenanceOwner[] {
   const blocked = new Set(current);
-  // Owners are registered in dependency order. Work waiting on an active ancestor
-  // cannot precede its child; released writes no longer propagate that dependency.
   return [...(session?.owners ?? [])].filter((owner) => {
     if (
       blocked.has(owner) ||
@@ -172,8 +170,6 @@ export function createSessionMaintenanceOwner(params: {
       throw createAbortError("Session maintenance owner is closed");
     }
   };
-  // Maintenance owns this session's work, never its launching turn's tool grants.
-  // Nested model reads must not wait on their own maintenance parent.
   const enter = <T>(execute: () => Promise<T>) =>
     withoutGatewayToolCallerIdentity(() =>
       runOutsideOperatorToolGatewayAuthority(() =>
@@ -192,7 +188,6 @@ export function createSessionMaintenanceOwner(params: {
         | (() => Promise<T>)
         | { admit: (run: (work: () => Promise<T>) => Promise<T>) => Promise<T> },
     ): Promise<T> => {
-      // Waiting on successors would make nested model reads mutually await sibling work.
       await Promise.all(owner.predecessors.map((predecessor) => predecessor.writesDone));
       if (owner.preemptible) {
         while (session.foreground > 0) {
@@ -209,15 +204,12 @@ export function createSessionMaintenanceOwner(params: {
       const run = (execute: () => Promise<T>) => {
         if (owner.preemptible) {
           assertCurrent();
-          // Queued controller admission is not a writer that its current turn must drain.
           owner.running = true;
         }
         return enter(execute);
       };
       return typeof work === "function" ? run(work) : work.admit(run);
     },
-    // Cleanup retains ordering and ownership but must remain enterable after abort.
-    // It grants no write authority: publication still requires assertCurrent().
     runCleanup: async <T>(run: () => Promise<T>): Promise<T> => {
       await Promise.all(owner.predecessors.map((predecessor) => predecessor.writesDone));
       return enter(run);

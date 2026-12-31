@@ -10,6 +10,7 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { authorizeWsControlUiGatewayConnect, resolveGatewayAuth } from "./auth.js";
 import { createAuthenticatedGitHubIdentitySync } from "./github-user-identity.js";
+import { githubCfg } from "./github-user-identity.oidc.test-support.js";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { createRequest } from "./server-http.test-harness.js";
 import { resolveGatewayConnectProfileAdmission } from "./server/ws-connection/connect-user-profile.js";
@@ -19,6 +20,7 @@ import { withTempConfig } from "./test-temp-config.js";
 it.each([
   ["tailscale", "GitHub support is not part of this build."],
   ["onetimepin", "Cloudflare Access identity lookup failed"],
+  ["oidc", "Cloudflare Access identity lookup failed"],
 ])("admits nobody through %s, not even a maintainer", async (provider, reason) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const owner = syncGitHubIdentity({
@@ -31,10 +33,11 @@ it.each([
     const cfg: OpenClawConfig = {
       gateway: {
         auth:
-          provider === "onetimepin"
+          provider !== "tailscale"
             ? {
                 mode: "trusted-proxy",
                 trustedProxy: {
+                  ...(provider === "oidc" ? githubCfg.gateway?.auth?.trustedProxy : {}),
                   allowLoopback: true,
                   userHeader: "cf-access-authenticated-user-email",
                   requiredHeaders: ["cf-access-jwt-assertion"],

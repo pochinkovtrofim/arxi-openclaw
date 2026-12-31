@@ -120,7 +120,7 @@ async function runAfterIdle(params: {
 it("compacts a large session whose long-retention prompt cache has expired", async () => {
   await runAfterIdle({ idleMs: 61 * MINUTE });
   expect(compact).toHaveBeenCalledOnce();
-  expect(compact.mock.calls[0]?.[0]).toMatchObject({ forcePreflight: true });
+  expect(compact.mock.calls[0]?.[0]).toMatchObject({ trigger: "budget", force: true });
 });
 
 it("keeps a large session whose prompt cache is still warm", async () => {

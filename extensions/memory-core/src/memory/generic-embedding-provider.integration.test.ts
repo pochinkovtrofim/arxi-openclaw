@@ -1,4 +1,3 @@
-// Memory Core tests cover generic embedding provider.integration plugin behavior.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -11,7 +10,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
-import { createEmbeddingProvider } from "./embeddings.js";
+import { resolveEmbeddingProviderIndexIdentity, createEmbeddingProvider } from "./embeddings.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { MemoryManagerEmbeddingOps } from "./manager-embedding-ops.js";
@@ -155,6 +154,28 @@ afterEach(async () => {
 });
 
 describe("memory-core generic embedding provider contract", () => {
+  it.each([
+    ["box/org/embed", "org/embed"],
+    ["openai-compatible/org/embed", "org/embed"],
+    ["org/embed", "org/embed"],
+    ["box/box/embed", "box/embed"],
+  ])("predicts the wire model for %s before opening the index", async (model, expected) => {
+    const { baseUrl, requests } = await startEmbeddingServer();
+    const options = createMemoryEmbeddingOptions({ baseUrl, provider: "box", model });
+    options.config.models = {
+      providers: { box: { api: "openai-completions", baseUrl, models: [] } },
+    };
+    const cold = resolveEmbeddingProviderIndexIdentity(options);
+    expect(requests).toHaveLength(0);
+    const { provider, runtime } = await createEmbeddingProvider(options);
+    await provider?.embedBatch(["document"], { inputType: "document" });
+    expect(requests[0]?.body.model).toBe(expected);
+    expect(provider?.model).toBe(expected);
+    expect(runtime?.cacheKeyData).toMatchObject({ provider: "box", baseUrl, model: expected });
+    expect(cold?.provider).toEqual({ id: "openai-compatible", model: expected });
+    expect(cold?.cacheKeyData).toBeUndefined();
+  });
+
   it("uses the core OpenAI-compatible provider through the generic registry", async () => {
     const server = await startEmbeddingServer();
 
@@ -256,7 +277,6 @@ describe("memory-core generic embedding provider contract", () => {
   });
 });
 
-// Keep batching, splitting, retry classification, and timeout ownership real.
 function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration) {
   return Object.assign(Object.create(MemoryManagerEmbeddingOps.prototype), {
     provider: generation.provider,
@@ -313,8 +333,6 @@ async function createMemoryEmbeddingOwnerForServer(
   };
 }
 
-// Unique text lengths make each vector identify its own input, because the
-// fixture server answers with `[text.length, indexWithinRequest + 0.5, 3]`.
 function distinctCandidates(
   count: number,
 ): Array<MemoryIndexWorkItem & { chunk: IndexedMemoryChunk }> {
@@ -504,7 +522,6 @@ describe("memory-core embedding batch recovery over real transport", () => {
   });
 
   it("does not retry or split when the endpoint ignores requested dimensions", async () => {
-    // The fixture server always answers with three dimensions.
     const server = await startEmbeddingServer();
     const { owner, generation } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, {
       outputDimensionality: 2,

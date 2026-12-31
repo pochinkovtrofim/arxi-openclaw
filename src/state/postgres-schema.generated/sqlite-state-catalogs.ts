@@ -223,6 +223,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["schema_meta", []],
   ["secret_store_entries", ["secret_store_entries_live_idx"]],
   ["session_groups", []],
+  ["session_inbox", ["idx_session_inbox_open"]],
   ["session_repository_workspaces", []],
   [
     "session_state_events",
@@ -249,6 +250,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
     [
       "idx_subagent_runs_child_session_key",
       "idx_subagent_runs_controller_session_key",
+      "idx_subagent_runs_maintenance_protected",
       "idx_subagent_runs_requester_session_key",
     ],
   ],
@@ -278,6 +280,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
     ["idx_user_profile_identities_authorization", "idx_user_profile_identities_profile_id"],
   ],
   ["web_push_approval_deliveries", ["idx_web_push_approval_deliveries_subscription"]],
+  ["web_push_subscription_openclaw_id_grants", []],
   ["web_push_subscriptions", ["idx_web_push_subscriptions_updated"]],
   ["worker_environment_credentials", []],
   ["worker_environment_ssh_fallback_ports", []],
@@ -307,6 +310,14 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["worktree_provisioned_file_chunks", []],
   ["worktree_templates", []],
   ["worktrees", ["idx_worktrees_removed_at", "idx_worktrees_repo_fingerprint"]],
+  [
+    "subagent_runs",
+    [
+      "idx_subagent_runs_child_session_key",
+      "idx_subagent_runs_controller_session_key",
+      "idx_subagent_runs_requester_session_key",
+    ],
+  ],
   [
     "worker_session_placements",
     [
@@ -377,6 +388,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["secret_store_entries", []],
   ["github_publication_requests", []],
   ["skill_workshop_changes", []],
+  ["session_inbox", []],
   ["task_flow_history_streams", []],
   ["task_flow_history_events", []],
   ["task_flow_history_archives", []],
@@ -400,9 +412,9 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
   // state
-  "810d5b940637cc173164f76281085e56e286d295631236aa31322b4203987a40": [
+  "90f9850d91ee4c4e70836813946cf62faad6f6b8328190ee5cc763de88993e82": [
     "state",
-    "0b2000b14b2b90b1f24243feea12d714bacf33e2b39cf3197845695eb681a7af",
+    "d96948397e46266123d2f0631925351ff9c9b9d679dbbbcda9c323421ae90c0c",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
@@ -410,217 +422,277 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
       72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
       95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
       115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
-      134, 135, 136, 137, 138,
+      134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-before-v42
-  "495b07c0c1579af86b253f9fa2393f0d5c59c2258865c384e8ee99b41a3bbbbd": [
+  e3c23cc852c7020c01983a05404d03f1e26ba018d786c24857b481d568396a64: [
     "state-before-v42",
     "c36ef71e346ad0e8b00f38598a18ce7ff0c5c71dea65be88959d531029ca99b1",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
       49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
-      95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 139, 127, 128, 129, 130, 131, 132, 133, 134,
-      135, 136, 137, 138,
+      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95,
+      96, 97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
+      116, 117, 118, 119, 120, 122, 123, 124, 125, 126, 127, 142, 129, 130, 131, 132, 133, 134, 135,
+      136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-before-v41
-  a798bb8b7ca2b8a23baacf4851dcdb20f489aaf2a2df4ffb2b3b1d8ec853605b: [
+  "437a3382442ae236ea915f76082e7f970e00f15553bf2577055475f64246ea5e": [
     "state-before-v41",
     "fe1b6ce56bcfb1633cdfbce8768a2dcbd2ce4683373a1aa0495ee375881c0671",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
       49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-      72, 73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
-      95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 139, 127, 128, 129, 130, 131, 132, 133, 134,
-      135, 136, 137, 138,
+      72, 73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95,
+      96, 97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
+      116, 117, 118, 119, 120, 122, 123, 124, 125, 126, 127, 142, 129, 130, 131, 132, 133, 134, 135,
+      136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-before-v40
-  "088d9535078b9ab7ff27d9e7c416531d8f2c59314fbeac74e64f9721fd7dcb23": [
+  "2c555174aade108d4bfb60b4ae7b0919f7573e66d396aec8b3fbaadca8ea2f71": [
     "state-before-v40",
     "2bb7737685892e11768e8876893f89b26d92a507cf918399026b11d375c7ec31",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
       50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
-      73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-      96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 141, 124, 125, 139, 127, 128, 129, 130, 131, 132, 133, 134,
-      142, 136, 137, 138,
+      73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95, 96,
+      97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+      117, 118, 119, 120, 122, 123, 124, 144, 126, 127, 142, 129, 130, 131, 132, 133, 134, 135, 136,
+      145, 138, 139, 140,
     ],
     [],
   ],
   // state-before-v39
-  "0056a7e7e570f2b21b640182513a167a5143f5a8031ada2fe0edf7850125dfd7": [
+  "2f100e2c73f75b157d6737a1d3641ec9c27f956a668aa6db49583b95d5af7f6e": [
     "state-before-v39",
     "7443848a36c901413668ed1b9861a5057bf4eb8de8479ad467f1126098cdec52",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
       50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
-      73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-      96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 143, 124, 125, 139, 127, 128, 129, 130, 131, 132, 133, 134,
-      142, 136, 137, 138,
+      73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95, 96,
+      97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+      117, 118, 119, 120, 122, 123, 124, 146, 126, 127, 142, 129, 130, 131, 132, 133, 134, 135, 136,
+      145, 138, 139, 140,
     ],
     [],
   ],
   // state-before-v38
-  b68c7827850ec3a6eda22bdb930bc21540d12231962add5b024f42d185fba95f: [
+  b302093e345f15d4e218af57fb74fe227674f8d45255668f0d947630ec471ca0: [
     "state-before-v38",
     "bd78e36b40e8651a0753c106f0c96a95df5d8ba9131907dd89963e67d0e7fe0d",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
       50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
-      73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 144, 89, 90, 91, 92, 93, 94, 95,
-      96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 143, 124, 125, 139, 127, 128, 129, 130, 145, 132, 133, 134,
-      142, 136, 137, 138,
+      73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 147, 90, 91, 92, 93, 94, 95, 96,
+      97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+      117, 118, 119, 120, 122, 123, 124, 146, 126, 127, 142, 129, 130, 131, 132, 148, 134, 135, 136,
+      145, 138, 139, 140,
     ],
     [],
   ],
   // state-before-v37
-  "0b7483e020e1de9ccb315c6ef24ffa7d58dac56b6b9b743ef7855babab415e87": [
+  "95b39bdf2ceade5d57882e348789229e1d91aecedfef623fb1a363c0a8a0aba2": [
     "state-before-v37",
     "11d83758948b239242b886bd3123e11aa7e383d349531cf790ff3620b9d53c2c",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
       50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
-      73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 144, 89, 90, 91, 92, 93, 94, 95,
-      96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 146, 124, 125, 139, 127, 128, 129, 130, 145, 132, 133, 134,
-      142, 136, 137, 138,
+      73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 147, 90, 91, 92, 93, 94, 95, 96,
+      97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+      117, 118, 119, 120, 122, 123, 124, 149, 126, 127, 142, 129, 130, 131, 132, 148, 134, 135, 136,
+      145, 138, 139, 140,
     ],
     [],
   ],
   // state-before-v36
-  "0d55e9c6f30824f2ca1e6f9e22899dcd47379ae388cff0ece21f564aa2727a28": [
+  "33603878ac8b6fd986a440e0a156d1fc50a92356fbd4ae63c0cde7d0d47e42bb": [
     "state-before-v36",
     "f3ead68790f4dcb1084795b961dad488121d95c7b9c33e6a47a0c6cde0159d3a",
     [
-      0, 1, 2, 3, 4, 5, 147, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 148, 149, 150, 151, 152, 18,
+      0, 1, 2, 3, 4, 5, 150, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 151, 152, 153, 154, 155, 18,
       19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
       43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
-      66, 67, 68, 69, 70, 71, 72, 73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 144,
-      89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 115,
-      116, 117, 118, 119, 120, 121, 122, 146, 124, 125, 139, 127, 128, 129, 130, 145, 132, 133, 134,
-      142, 136, 137, 138,
+      66, 67, 68, 69, 70, 71, 72, 73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 147,
+      90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 116,
+      117, 118, 119, 120, 122, 123, 124, 149, 126, 127, 142, 129, 130, 131, 132, 148, 134, 135, 136,
+      145, 138, 139, 140,
     ],
     [],
   ],
   // state-before-v35
-  "9a9b54a1a23d9aaf8a3f8a7992a0c853175a5eb9327a547d7158406abc05171b": [
+  "7334456729ce417dfbf1a2da30f3a9e757b587776b785205d092250f7d5092ae": [
     "state-before-v35",
     "67531da2e330df4147fad3cb4439feb641beef76371f8f7224042b6e49a1675d",
     [
-      0, 1, 2, 3, 4, 5, 147, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 148, 149, 150, 151, 152, 18,
+      0, 1, 2, 3, 4, 5, 150, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 151, 152, 153, 154, 155, 18,
       19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-      43, 44, 45, 46, 47, 48, 49, 50, 153, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
-      68, 69, 70, 71, 72, 73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 144, 89, 90,
-      91, 92, 93, 94, 95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 115, 116,
-      117, 118, 119, 120, 121, 122, 146, 124, 125, 139, 127, 128, 129, 130, 145, 132, 133, 134, 142,
-      136, 137, 138,
+      43, 44, 45, 46, 47, 48, 49, 50, 156, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
+      68, 69, 70, 71, 72, 73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 147, 90, 91,
+      92, 93, 94, 95, 96, 97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 116, 117,
+      118, 119, 120, 122, 123, 124, 149, 126, 127, 142, 129, 130, 131, 132, 148, 134, 135, 136, 145,
+      138, 139, 140,
     ],
     [],
   ],
   // state-before-v31
-  c795456c11f63c7a0a674e7c161802e082e934c78c05ae715ede55303f906929: [
+  "4ae50b0c57187f8b43a8195a63b51cbe004a1dec38e099f8fe001702e9c1f020": [
     "state-before-v31",
     "6e796911a59039d2314bf9256b52a9f7ed3a7f20b0251adbb96c70b2a4277d3f",
     [
-      0, 1, 2, 3, 4, 5, 147, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 148, 149, 150, 151, 152, 18,
+      0, 1, 2, 3, 4, 5, 150, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 151, 152, 153, 154, 155, 18,
       19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-      43, 44, 45, 46, 47, 48, 49, 154, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
-      69, 70, 71, 72, 73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 144, 89, 90, 91,
-      92, 93, 94, 95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 115, 116, 117,
-      118, 119, 120, 121, 122, 146, 124, 125, 139, 127, 128, 129, 130, 145, 132, 133, 134, 142, 136,
-      137, 138,
+      43, 44, 45, 46, 47, 48, 49, 157, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
+      69, 70, 71, 72, 73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 147, 90, 91, 92,
+      93, 94, 95, 96, 97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 116, 117, 118,
+      119, 120, 122, 123, 124, 149, 126, 127, 142, 129, 130, 131, 132, 148, 134, 135, 136, 145, 138,
+      139, 140,
     ],
     [],
   ],
   // state-before-v27
-  "9cfb61ed7bbc7ab75c1a731ca2397ba9774fdd6614976d5809c0442719d925fd": [
+  "768a0269d83b9ed66ce294bd2ae2dee2106f52f5aa399a741ab8f6062c0d3670": [
     "state-before-v27",
     "bf51f8d9d1010a7c621fa61b0ad084ae7a353c91a0517f1f9d1b7cceb661dc56",
     [
-      155, 1, 2, 3, 4, 5, 147, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 148, 149, 150, 151, 152, 18,
+      158, 1, 2, 3, 4, 5, 150, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 151, 152, 153, 154, 155, 18,
       19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-      43, 44, 45, 46, 47, 48, 49, 154, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
-      69, 70, 71, 72, 73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 144, 89, 90, 91,
-      92, 93, 94, 95, 96, 97, 98, 156, 101, 157, 103, 104, 105, 106, 107, 108, 109, 115, 116, 117,
-      118, 119, 120, 121, 122, 146, 124, 125, 139, 127, 128, 129, 130, 145, 132, 133, 134, 142, 136,
-      137, 138,
+      43, 44, 45, 46, 47, 48, 49, 157, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
+      69, 70, 71, 72, 73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 147, 90, 91, 92,
+      93, 94, 95, 96, 97, 98, 99, 159, 102, 160, 141, 105, 106, 107, 108, 109, 110, 116, 117, 118,
+      119, 120, 122, 123, 124, 149, 126, 127, 142, 129, 130, 131, 132, 148, 134, 135, 136, 145, 138,
+      139, 140,
     ],
     [],
   ],
   // state-before-v26
-  e04426504462a0d1bc4f85cf2b0e74d885ab8f59b582c262eb4c02ce35816d83: [
+  "05a3e860b961fa3c1dca4dc7d968576f958ac40d4bb5e680c6f8efb3418fba25": [
     "state-before-v26",
     "2f13a6fb616e2d4cbc21881d54f6dc652bc13f017e7385805016884b3b859908",
     [
-      155, 1, 2, 3, 4, 5, 147, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 148, 149, 150, 151, 152, 18,
+      158, 1, 2, 3, 4, 5, 150, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 151, 152, 153, 154, 155, 18,
       19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-      43, 44, 45, 46, 47, 48, 49, 154, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
-      69, 70, 71, 72, 73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 144, 89, 158, 91,
-      92, 93, 94, 95, 96, 97, 98, 156, 101, 157, 103, 104, 105, 106, 107, 108, 109, 115, 116, 117,
-      118, 119, 120, 121, 122, 146, 124, 125, 139, 127, 128, 129, 130, 145, 132, 133, 134, 142, 136,
-      137, 138,
+      43, 44, 45, 46, 47, 48, 49, 157, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
+      69, 70, 71, 72, 73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 147, 90, 161, 92,
+      93, 94, 95, 96, 97, 98, 99, 159, 102, 160, 141, 105, 106, 107, 108, 109, 110, 116, 117, 118,
+      119, 120, 122, 123, 124, 149, 126, 127, 142, 129, 130, 131, 132, 148, 134, 135, 136, 145, 138,
+      139, 140,
+    ],
+    [],
+  ],
+  // state-before-web-push-openclaw-id-grants
+  "12daa5dd264ba322945048315339a9becc218f8d6055b83e4eb0d7ffd5dd8c0c": [
+    "state-before-web-push-openclaw-id-grants",
+    "fa2c4fb144569da3f3c318b52e81d75ecf0d4c4afa072510dee44bef2ffa538d",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+      95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+      115, 116, 117, 118, 119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134,
+      135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-before-subagent-maintenance-protected-with-web-push-grants
+  "1acab043cab2bd5b92051e841c2ccf77b2a89713ae9bfd44ff51b78e67208f82": [
+    "state-before-subagent-maintenance-protected-with-web-push-grants",
+    "3f2f14c3f28478ff96d10d265da042250908553df15e8a0c8317835914cc83dc",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+      95, 96, 97, 98, 99, 100, 101, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+      115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+      134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-before-subagent-maintenance-protected
+  "3de8383d3d5aa0a317d45597cbd4e93bc435cc8ab2d63101e1f3e3d1278bfed8": [
+    "state-before-subagent-maintenance-protected",
+    "5aa60ce1e98c248c9730806b465af1c849ee4014f61523fd942b59177a8613c2",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+      95, 96, 97, 98, 99, 100, 101, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+      115, 116, 117, 118, 119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134,
+      135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-before-session-inbox
+  "8798d4e71d9e70a6a8db950778570c1e713b0f4e33d83b90af882b07797e1758": [
+    "state-before-session-inbox",
+    "0b2000b14b2b90b1f24243feea12d714bacf33e2b39cf3197845695eb681a7af",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95,
+      96, 97, 98, 99, 100, 101, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+      115, 116, 117, 118, 119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134,
+      135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-before-workshop-activity
-  "8fb724692e57eb313d87b1746bd482af4a02b5a3f9233262a5da7a3ae0de2a4b": [
+  b19451d6531a780c53c69aea9ebb7653b558d4ebc124bb903e0fba9a2b7984fb: [
     "state-before-workshop-activity",
     "b5b4db63a8acca70db7736ad244d3ca8855b337afd9a318f1319715b03d2e0d2",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
       49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
-      95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134,
-      135, 136, 137, 138,
+      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95,
+      96, 97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
+      116, 117, 118, 119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+      136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-before-provision-source
-  ebdd31e3138787d1c941b43f24fc86c1f1a9c71ce6de2c8b00db64aec7364e84: [
+  ed090af19ef3cab56b999ad2b10a34df12f57b434d78e2bb707ad2c0ecd2bab8: [
     "state-before-provision-source",
     "4c9e4c309f462eb72828ab321a119eef84189254c33a8dbea932b9a099c2dff6",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
       49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-      72, 73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
-      95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 141, 124, 125, 139, 127, 128, 129, 130, 131, 132, 133, 134,
-      135, 136, 137, 138,
+      72, 73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95,
+      96, 97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
+      116, 117, 118, 119, 120, 122, 123, 124, 144, 126, 127, 142, 129, 130, 131, 132, 133, 134, 135,
+      136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-before-bootstrap-deferred
-  e643d13ad2f108e842957e5dfaccbe527ed62a0c817aedddb09267a7472edd97: [
+  fd8b1be8a7a120fd42dd6fdd91be9055e47c803c58c8c65867d26a6cc53b5392: [
     "state-before-bootstrap-deferred",
     "7fbc409aa4aff07b7a6256f7b92a30c1bceb5e835dfd7e31db90d26e7cc662ad",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
       49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
-      72, 73, 74, 140, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
-      95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
-      116, 117, 118, 119, 120, 121, 122, 141, 124, 125, 139, 127, 128, 129, 130, 131, 132, 133, 134,
-      142, 136, 137, 138,
+      72, 73, 74, 143, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95,
+      96, 97, 98, 99, 100, 102, 103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115,
+      116, 117, 118, 119, 120, 122, 123, 124, 144, 126, 127, 142, 129, 130, 131, 132, 133, 134, 135,
+      136, 145, 138, 139, 140,
     ],
     [],
   ],
@@ -660,66 +732,66 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // fragment-user_profiles
-  bc86e378ea153c42527b6106b01ba4cb8285cca40378ffa0142656577309723e: [
+  "36068b47e27aab9b61cf1aea426a6f672f0df0a400742986a9702aefe4e59b62": [
     "fragment-user_profiles",
     "268e6f3b53eb2048a3edf527da424f8df229a01166befc8137ea94dbb560227e",
-    [159, 118, 160],
+    [162, 119, 163],
     [],
   ],
   // state-feature-user_profiles
-  f5b54f0fedd88d94c24add8a1fd987ac8592b05d4615424bab9dbc0d19c9cd4a: [
+  "32c6bd4761fb7fe2552682e59be500de106e7ec1f03ef8bff2562be2dc18bcf0": [
     "state-feature-user_profiles",
     "2c2611b7d0c64f467494ae3922f763dee7fc023a5ee6b92d5821639b18e825aa",
-    [159, 161, 160],
+    [162, 164, 163],
     [],
   ],
   // state-feature-user_profile_emails
   "9eaae0feb245733106045a2c6766d2a2a729a9bdb22b98ec4434c09d76663264": [
     "state-feature-user_profile_emails",
     "202fadb0df4fc5da385edddbda27e96126d0d7a2db6a63375fa506221163a4fb",
-    [162],
+    [165],
     [],
   ],
   // state-feature-user_profile_identities
-  "45451969c6ea5bebf37bbfba310467e482af74731a7cb0f2affb316059e21528": [
+  "401134c11b287b7ab07003edaf8dab40793734c298bbb87ec9ce75d638c07894": [
     "state-feature-user_profile_identities",
     "3a24e89bd446dffbef50b7bd4b87288abc6eb470c290eaabcb1761fbe5244c06",
-    [161],
+    [164],
     [],
   ],
   // fragment-skill_library_entries
-  "561e14603e294368a12a2b5f6ecb0cc509d0b8847a93817286bd5a14d076ad0f": [
+  "9802b7408123ef40f58840979174bcc1b0e362d3940af84275f323bcb6073452": [
     "fragment-skill_library_entries",
     "c04324d292a056ed135e3b5fad5ddf61bd7fa1bfc44ec905aa32cc220956bf8d",
-    [93, 94, 95, 96],
+    [94, 95, 96, 97],
     [],
   ],
   // state-feature-skill_library_entries
-  "6b07280274e87ca0fa5bbc1887818497375298fa700b24852dc981f3da1da555": [
+  "798e6192482247c1ea60a84899d752419b2e0d1906779cd91ee25a7483572248": [
     "state-feature-skill_library_entries",
     "c04324d292a056ed135e3b5fad5ddf61bd7fa1bfc44ec905aa32cc220956bf8d",
-    [93, 94, 95, 96],
+    [94, 95, 96, 97],
     [],
   ],
   // state-feature-skill_library_revisions
   "43645abd05379894c2982bcd88b8dff0cd6c9802e5bf2ab6cc54af87a7e6a37d": [
     "state-feature-skill_library_revisions",
     "533218405c3e483d687da824cf15f9ebcb76ba69675946e95c134702dc199890",
-    [95],
+    [96],
     [],
   ],
   // state-feature-skill_library_events
   ea1b1fb7d6d8256ec58bc7c28541312c1a543e88bf9ed7e4366791ea243d8ec0: [
     "state-feature-skill_library_events",
     "e5269a0f2846007c0b3eef62963979fa7a2cdd01ced20906ec4ac407ace66c03",
-    [94],
+    [95],
     [],
   ],
   // state-feature-skill_library_uploads
   "31318a62bdb75dccad514a02adde07df11d26b756f51d1d50d0e6b19d399b26e": [
     "state-feature-skill_library_uploads",
     "ba066e91b42e768b5f705703783cce87eb90fac71a37cad9dfdf308a19ccceb6",
-    [96],
+    [97],
     [],
   ],
   // fragment-operator_approval_standing_grants
@@ -747,7 +819,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "7b8bf2fd3ae786c589bf138b32270450c1a2582bcb9a825c1eaf7fb3a7bcea06": [
     "fragment-worker_environment_session_attachments",
     "b95d7054311f0f2d1e0885104c66ff243dfe4f68b84ed2d814ae68e748574417",
-    [163],
+    [166],
     [],
   ],
   // fragment-durable_background_processes, state-feature-durable_background_processes
@@ -768,35 +840,35 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "156673e9396f27223073abdbbd2e13269bd7f45f577ed6aff00e017ab232d940": [
     "state-feature-sandbox_persistent_execs",
     "026ac7355b83187c8f7eef5cbd48ab36ba7de1b4fe40413ee1168ebff6c2d67a",
-    [164],
+    [167],
     [],
   ],
   // fragment-user_background_images, state-feature-user_background_images
   "61e308c5a715e5ee5ff29b65a31d2e7ccd039498494d9afe120129f62f86b764": [
     "fragment-user_background_images",
     "1da03995969350f59b3f8a64d9144b781d467e6ea75f70d5abcd6e18734678e1",
-    [116],
+    [117],
     [],
   ],
   // fragment-update_runs
   b36f4fc0be0d53e48e207f50a3cba34df76c4028a2d85201f7b262b1c7a4c2ab: [
     "fragment-update_runs",
     "7a03cbf22978be3aa41cb030aadff21440667a0035fd3a9795492c10f89b1a55",
-    [115],
+    [116],
     [],
   ],
   // state-feature-update_runs
   c3db4ffcf4092146e5d923b60516a00a8db41825f8bffb138b848195576b987b: [
     "state-feature-update_runs",
     "4caad814f837565106a1a17b982bf4ff004bbdba00a6ff05a3b9c5ef2e5a5945",
-    [165],
+    [168],
     [],
   ],
   // fragment-session_repository_workspaces, state-feature-session_repository_workspaces
   a0323917d8786f2e6cbc3470d86c2a4e123103b84a5dc95d59bbf20759b8ab4c: [
     "fragment-session_repository_workspaces",
     "51ee403217b5a9bff65b4d3b93a571f8fbeb60a7b2935860db7e21e7959e7833",
-    [88],
+    [89],
     [],
   ],
   // fragment-github_repository_publication_requests, state-indexed-github_repository_publication_requests
@@ -810,7 +882,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "6d205ed705fcf89e34e2679f192b2dd50e4cbcb9b06b473c3e81dd48c8811102": [
     "state-feature-github_repository_publication_requests",
     "bc5c46f3cc22c0572b25d10344108465509d7189e1d51b0f6fa335b1d86497cf",
-    [166],
+    [169],
     [],
   ],
   // fragment-github_publication_session_lifecycles, state-feature-github_publication_session_lifecycles
@@ -831,7 +903,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "8a4a42e9e8549a0f2e73b33b4031673e2e939624d95586693bc2ac43742bf30f": [
     "state-feature-github_personal_publication_requests",
     "aeb05b8ff41f64e5bab165feac6f1abcdb6dfefc2a5bfbbe88e34861cc40922e",
-    [167],
+    [170],
     [],
   ],
   // fragment-cron_job_runtime_authorities, state-feature-cron_job_runtime_authorities
@@ -859,7 +931,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "7683ab1fd0bccb8e29499c3b6df0070d9cc7cd6249c8c103d654b015ce309417": [
     "state-feature-execution_identity_contexts",
     "2dc283d04b315fd0199a9e13653edb03c8614d12be2ca6f005c7e110aab62d2a",
-    [168],
+    [171],
     [],
   ],
   // fragment-mcp_oauth_pending_authorizations, state-feature-mcp_oauth_pending_authorizations
@@ -908,7 +980,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "5dc1cf9bb59834e9497e191514c7bfb850e062f7744047c7a4289516b4b0e214": [
     "state-feature-node_worker_launches",
     "f07514c3996f79e89f46d771b58859826342f72a12f024b29726a82f6481d6f9",
-    [169],
+    [172],
     [],
   ],
   // fragment-node_worker_prepared_workspaces, state-feature-node_worker_prepared_workspaces
@@ -929,7 +1001,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "64cf0d044c7dede24d58a370a2f52cf19616efc9523343a698f7127c4d187f1d": [
     "state-feature-node_worker_turns",
     "d1d9be01c96d9dd47e4e23d0099074f561aedb976de062622daffd173443c17d",
-    [170],
+    [173],
     [],
   ],
   // fragment-operator_approval_execution_identities, state-feature-operator_approval_execution_identities
@@ -943,14 +1015,21 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "57562a3e6f834f876e5c03711f50dc514c8bdd432a87f1f54cbac2901642d5d4": [
     "fragment-web_push_approval_deliveries",
     "f11526f4044590884acc313f8a8fb921ce93fb2372e2e64a635989af93d3012e",
-    [119],
+    [120],
     [],
   ],
   // state-feature-web_push_approval_deliveries
   "74b05c720f6b4a8ff88824c9843816992d5233b93ccd85bea66c2fbd2a3480c5": [
     "state-feature-web_push_approval_deliveries",
     "92bd2e9265be63167980a22960aa201502864ec59e283821ad3eab6e765744ce",
-    [171],
+    [174],
+    [],
+  ],
+  // fragment-web_push_subscription_openclaw_id_grants, state-feature-web_push_subscription_openclaw_id_grants
+  d883092c95d7fc8c8ea697f8ade4ded8f571978f1ae42b81699e1f62ee26d9eb: [
+    "fragment-web_push_subscription_openclaw_id_grants",
+    "b9ab6dc9217ff94b03a07843c807fd44c35552645d5392802245df3d5c4cb522",
+    [121],
     [],
   ],
   // fragment-execution_decision_facts
@@ -964,7 +1043,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "9cd9f63b1002094a7e0538c52b75f2c8d26664937ff5559f64a004feabe47816": [
     "state-feature-execution_decision_facts",
     "8235ed3d9eb951894768fa49670db7390f7950e96618daded2851a55c2e827ed",
-    [172],
+    [175],
     [],
   ],
   // fragment-execution_owner_lifecycle_bindings, state-feature-execution_owner_lifecycle_bindings
@@ -985,7 +1064,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   f782e56e1dca81426ff88a94a9702580d0c6bdd1a420e8c1741fef3aa7c18b81: [
     "state-feature-outbound_message_execution_bindings",
     "c29af535c3d6cf16bb31a085c7b68d150c132921b51f560495e75dd1f5451f2d",
-    [173],
+    [176],
     [],
   ],
   // fragment-outbound_message_progress
@@ -999,7 +1078,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "6e2c6c197a77c179716d6ddead9a7226c49db5e8b69c1775ea8808e5e24cf271": [
     "state-feature-outbound_message_progress",
     "b1fdd16f1d29ceeed6d32e873b0ef54831ad693b4e910c1fe55bc59aa60c4709",
-    [174],
+    [177],
     [],
   ],
   // fragment-agent_provenance, state-feature-agent_provenance
@@ -1020,7 +1099,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "41824738e9d17ef8abfa9bda96824ab259ca9e81d3ad647b16b407a6bc4dc28f": [
     "state-feature-cron_run_receipts",
     "1c1c9f4b60d18e51e0db6940a6813c5a7a1a14dffbe38921318e61c295597112",
-    [175],
+    [178],
     [],
   ],
   // fragment-config_revision_keys, state-feature-config_revision_keys
@@ -1041,7 +1120,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "10e3ba9552ac35206e3f3d467a44f71602f4b1d3404204836f72106155b5fe6d": [
     "state-feature-secret_store_entries",
     "1eefc2ba0eecf91c8fd96442e750b4e555fb97485569f3bd2bf7205c02466cee",
-    [176],
+    [179],
     [],
   ],
   // fragment-projects, state-feature-projects
@@ -1055,14 +1134,14 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "7b5e9bd4ec7f91f71f2fcea1deaa9058d06f907e460e2d1a2a8fa333bf6942c0": [
     "fragment-worktree_templates",
     "a9481ceaf044b2db824f5df1823d0619c7b9e53310b83a32c4399421cc6a7e18",
-    [137],
+    [139],
     [],
   ],
   // fragment-user_preferences, state-feature-user_preferences
   "85b0f3fbf9815fa0125a5a823eacebc68306ac4864d89047bb2699611b0044c5": [
     "fragment-user_preferences",
     "24c5cd67b1014eb8ca50a492d93a9b9ec5e5a3b936722c35c7b0768a8b1823e2",
-    [117],
+    [118],
     [],
   ],
   // fragment-device_pair_setup_completions, state-feature-device_pair_setup_completions
@@ -1083,7 +1162,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "4c1eb061476b0ecbfc022fb1bd4c927c7c4b3868f40702507c9911ccd3504b2f": [
     "state-feature-github_publication_requests",
     "0375d1a5a88363e5cd216f3addbf170f8be1098ea8626e0e0f95ebb91768588d",
-    [177],
+    [180],
     [],
   ],
   // fragment-device_pairing_join_codes, state-feature-device_pairing_join_codes
@@ -1104,440 +1183,654 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   ddfc4231357afb56d903eca77fbfebf817ffafa47d491193e6948b5032ccfefe: [
     "fragment-skill_workshop_changes",
     "993cb9d62f11305ca322f0c76e895a37604132572f2f651c635d0d72eb416b85",
-    [101],
+    [102],
     [],
   ],
   // state-feature-skill_workshop_changes
   d3bf805006eb83550c1d4a662610e8897cd41ce52de6e370424d3f3ed26e3d80: [
     "state-feature-skill_workshop_changes",
     "01b83680a33b4f2e7d46a70f3e122ebe40044b44ff733891a29a340bdcbba3fb",
-    [178],
+    [181],
     [],
   ],
   // fragment-skill_workshop_activity, state-feature-skill_workshop_activity
   fea378d50572e161a596a78bae18ba780f128996052bd1721f20c02b75973180: [
     "fragment-skill_workshop_activity",
     "95563c8b91ac607b3f1fafae8b363f6ba005280d3f603b11630390a9b86830ec",
-    [100],
+    [101],
+    [],
+  ],
+  // fragment-session_inbox
+  "4ff00d99279d783ad75a7147b4ce2f17e66d41e0e8d680699ae0dea0a214d020": [
+    "fragment-session_inbox",
+    "d6652fb34ca6a964178215c592ad0b52afbac2ee4ffe5566365ded7479214735",
+    [88],
+    [],
+  ],
+  // state-feature-session_inbox
+  "5e94e123db67d84c1f3beb53c4a8055dab32cec9b6ff6e480dfeed87069dae0e": [
+    "state-feature-session_inbox",
+    "7f4094872921a0a64aef24c54dc7c210b77f2d295cd8f3b1693b5175802a3fe8",
+    [182],
     [],
   ],
   // fragment-worker_environment_ssh_fallback_ports, state-feature-worker_environment_ssh_fallback_ports
   "59c7fa24ee5aa93144f936173f6efde68e9d2af33d074d5e208f971d500ac5d3": [
     "fragment-worker_environment_ssh_fallback_ports",
     "18ead5da9eec5f58b75326fdaf9ed55a3d0433facc14dad465add6bd80dff080",
-    [122],
+    [124],
     [],
   ],
   // fragment-worker_session_placement_moves, state-feature-worker_session_placement_moves
-  "62bf1862f7ce3c0abcaaf4cc070834c5f402e1696b78d22e7ca7bd23b0fec36d": [
+  "042dc820f9ee6910c1c9e5dbd9ebb1a11fb9e7daef84c499f677916d665752a1": [
     "fragment-worker_session_placement_moves",
     "8188e7a581a51d08faad38cdf6b07041e2b2e760d17bcfa109df49ec0c83c430",
-    [125],
+    [127],
     [],
   ],
   // fragment-task_flow_history_streams
   e2c55f126665da91a2e4a0dca5433d3d15394ba275cf3999296bd5aaaf204b05: [
     "fragment-task_flow_history_streams",
     "04197fc3455d176a23801411b4a6f9d5fc14736acf15f2b4c3e3ac902f18a7ff",
-    [108],
+    [109],
     [],
   ],
   // state-feature-task_flow_history_streams
   "3d54d37c0fb29973982740b714dfbd7b65adcb0a4acae48db06a86911ddf5fa2": [
     "state-feature-task_flow_history_streams",
     "80683514d407b60ec855736e5810f0f4a9cf99ceb800884360fec624ab74d7d8",
-    [179],
+    [183],
     [],
   ],
   // fragment-task_flow_history_events
   ba6301b4629ccb45dc8522b9d587a9170bf899c9e369906d3cf5edc82ab5930f: [
     "fragment-task_flow_history_events",
     "5d558e17804a36bb6529db20e7cb83125ab681e72fbf55566bad817f807aff27",
-    [107],
+    [108],
     [],
   ],
   // state-feature-task_flow_history_events
   d375510595f417a4daf67d40a50eb6bead3b3823650836f39e09f0f5e90193e4: [
     "state-feature-task_flow_history_events",
     "98bc3c80491c8630d3f37748f78ce2e5e1ab3f906eae931cbdba4306f2e1e838",
-    [180],
+    [184],
     [],
   ],
   // fragment-task_flow_history_archives
   d681eafd76e2f58c9dc30dcae56ec9074b7cf8102f3536c15872a0e7657a5b32: [
     "fragment-task_flow_history_archives",
     "db4059411bbc38a9ba4ad6665fdd5f5f48b4aa68c2a512f74e36ba5e060a6d3e",
-    [106],
+    [107],
     [],
   ],
   // state-feature-task_flow_history_archives
   "15c1aa0e11551c08df1f6f4c4c2b3e71c8bbd9a27412919edfda44e1a3c983c7": [
     "state-feature-task_flow_history_archives",
     "0f9bca900451d3d5dc2a918ee02f7b55726f945e8e20030aa112560ea185d41f",
-    [181],
+    [185],
     [],
   ],
   // fragment-task_flow_automation_obligations
   e944086f2a740b21fffe9296f1d3b65c936d8f8af00db527478a38a9dbea4849: [
     "fragment-task_flow_automation_obligations",
     "8f7eabe71bc876d5d612f7865541c3ae86fa63196a6ccb510ab1c8b36712f78c",
-    [105],
+    [106],
     [],
   ],
   // state-feature-task_flow_automation_obligations
   d2364dc3c2af1e269bdce6717b60bec7449ff7b24553b57d8c180a20815a9ae3: [
     "state-feature-task_flow_automation_obligations",
     "5282b59efeee0005f42e54683352b46e0315e7e5a10efc64fecccab6124d852e",
-    [182],
+    [186],
     [],
   ],
   // state-runtime-0-0
-  "8dba1ce7d1f85a0cb64ceb68fcfcec2915b26c9bd2d101740e419165ad794d67": [
+  e52c6c072255a728f70daa8bbf20eed52324fe83f5e8f6b4b013d8e7262037d7: [
     "state-runtime-0-0",
+    "0cba29062dfdadce5d9066f4a891c56b56308f0a182cf4d666a92f61e8324231",
+    [
+      0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 104, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-web-push-openclaw-id-grants-0-0
+  c2e24475e3b0ad4c5269d4353a3199fc9eaf33dd24c700a3c4a81c1eca5f92ac: [
+    "state-runtime-before-web-push-openclaw-id-grants-0-0",
+    "0cba29062dfdadce5d9066f4a891c56b56308f0a182cf4d666a92f61e8324231",
+    [
+      0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 104, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-subagent-maintenance-protected-with-web-push-grants-0-0
+  "96f5b67bfa1b267c17c6c4c10713d640363dd943d0739b3272e64b58332296d3": [
+    "state-runtime-before-subagent-maintenance-protected-with-web-push-grants-0-0",
     "e4269effe4857bb036cf9700fc55f5a91f4738dd85961aa800922844534bc790",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
       34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      123, 124, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-subagent-maintenance-protected-0-0
+  "0dda433a259468b31279896219126d46490293c9c45f0e138e62c1e21c311a58": [
+    "state-runtime-before-subagent-maintenance-protected-0-0",
+    "e4269effe4857bb036cf9700fc55f5a91f4738dd85961aa800922844534bc790",
+    [
+      0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-session-inbox-0-0
+  dfa9b1dd842fd2b7124504b3f088f84d47a45f841b7f261eaadf6e27e6419cb4: [
+    "state-runtime-before-session-inbox-0-0",
+    "e4269effe4857bb036cf9700fc55f5a91f4738dd85961aa800922844534bc790",
+    [
+      0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-workshop-activity-0-0
-  "0db3a44c5edfe47a606175517afdfd31768027e1b2108831f6a36338842f8f2d": [
+  "50cfd0b2032dd3ecb668e6f3c1a077a8dc1771829d16ccb5c87e53c663c5980a": [
     "state-runtime-before-workshop-activity-0-0",
     "e4269effe4857bb036cf9700fc55f5a91f4738dd85961aa800922844534bc790",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
       34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      123, 124, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-v42-0-0
-  "42fdf8873d709c22ed7584b6f0395cf5747610a9379266d24c2d4eec0b24d55a": [
+  "95ae79442ab0b8fd4ab5350ccdd1854eeb2472b3a50acf6a628eed167386f1a3": [
     "state-runtime-before-v42-0-0",
     "4f9399cc149bf2db295e215b148a6d7d8f5f8353ef087521c01bfdaee21687b1",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
       34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      123, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-v41-0-0
-  "71a3476990130475f9364909100e78e9eeb949cce984980c66a3812392627e97": [
+  "566f69bf6add486ec42bbc9bebfdc26be88ba94acaf1267e7a012cbaed707b96": [
     "state-runtime-before-v41-0-0",
     "cf307d842aa556e9f0bbaae9cf448744d4991310b34333f0fbf8c7e894c1a86a",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
-      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 140, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      123, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 143, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-provision-source-0-0
-  "82edcde9dae4fc0e0f2f3c8175f042c8960f99146d0a3304febfe3336fecfec4": [
+  "335d0980ba5e1f347ecf6a391c3caea5f4a93119fbd7aa9333c81fbf950ba40a": [
     "state-runtime-before-provision-source-0-0",
     "16da1fa5ae0e4e4c25f75803a1b39c8971b93c0a0a311edf4fbdefd50f33d0a2",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
-      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 140, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      141, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 143, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 144, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-bootstrap-deferred-0-0
-  "0514aec1011799bf3fa43d1e62ec18cbb81b03fe4d2e542e2543412785a04b86": [
+  "2bc580787d5ccb1ff0c54bd81aee20230d1381ef8d014a6ef05c6406698f263b": [
     "state-runtime-before-bootstrap-deferred-0-0",
     "0d8a0829977f7e6ec02a3fa9febb23562a521779369ad959613d26c4a96d72fe",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
-      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 140, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      141, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 142, 136, 138,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 143, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 144, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 145, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-v40-0-0
-  "8cc3a9f0d855c52c31cf044e49984a7ba3ba2be08a2c8a3878615aaa6d306084": [
+  "508781ef17ca73ae86b6dfe1e79d84b656ddd863288acd6cc2dadeaeaafcc292": [
     "state-runtime-before-v40-0-0",
     "0d8a0829977f7e6ec02a3fa9febb23562a521779369ad959613d26c4a96d72fe",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
-      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 140, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      141, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 142, 136, 138,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 143, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 144, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 145, 138, 140,
     ],
     [],
   ],
   // state-runtime-0-1
-  a20159f5f91a72723ca4b40ac5184034c76cbf389dd03f64601a48a96a3a345b: [
+  eba42c6d5fc1ffb2c1dceb6ab1290ab678296fceaadb0aa922cdb77bf92f50ce: [
     "state-runtime-0-1",
+    "d30890ba4905ce0191bb820f30a42704573c194682aee047ad468a64abec5f52",
+    [
+      0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 104, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-web-push-openclaw-id-grants-0-1
+  "7e1ddc8c78f1f5d6d313a836e5f9ffb9bbf13a14d008ff8544199ca3f52a19dc": [
+    "state-runtime-before-web-push-openclaw-id-grants-0-1",
+    "d30890ba4905ce0191bb820f30a42704573c194682aee047ad468a64abec5f52",
+    [
+      0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 104, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-subagent-maintenance-protected-with-web-push-grants-0-1
+  "03f6336d5b9ab9af1ebdeea876ea97f0d4eed1b997f610a389dbea560b7eab66": [
+    "state-runtime-before-subagent-maintenance-protected-with-web-push-grants-0-1",
     "2cc7cdddc696451dabcb794cabd63052ba02e02accc1f872e71cf27db7644c47",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
       34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      123, 124, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-subagent-maintenance-protected-0-1
+  eb06e49421e9737656b21025a6215265b586b6c73ac71e4e7362c8d484096a95: [
+    "state-runtime-before-subagent-maintenance-protected-0-1",
+    "2cc7cdddc696451dabcb794cabd63052ba02e02accc1f872e71cf27db7644c47",
+    [
+      0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-session-inbox-0-1
+  "37bbf5ac485f3208039198f33d4472c351c77ebf76f7cf4193a88e903bd7b29b": [
+    "state-runtime-before-session-inbox-0-1",
+    "2cc7cdddc696451dabcb794cabd63052ba02e02accc1f872e71cf27db7644c47",
+    [
+      0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-workshop-activity-0-1
-  "3c55d0a19cc52f1fcf3f5fe01c780afe136a92fefb4bcd466fe9f97f688abf99": [
+  "77c71a548370eeb4b04d0ee4b96fc89a41ae7f476137a14303533527704b38e9": [
     "state-runtime-before-workshop-activity-0-1",
     "2cc7cdddc696451dabcb794cabd63052ba02e02accc1f872e71cf27db7644c47",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
       34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      123, 124, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-v42-0-1
-  "3a59b2c1711f6773494828194270487aebfb56d39365feea154098f181c0ce7c": [
+  "15d1b7c6520216fdd80f2c79cc4d172112ce25e12b4469b50519c13b65d6f08c": [
     "state-runtime-before-v42-0-1",
     "1f3def6c4e972ae3d91dcbccc2c76df76c97d91f91de383a01e5e4697d982263",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
       34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 75, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      123, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-v41-0-1
-  cb2238d6090165d58b63b547d3e7027bdf01befed7a5905a8592fb73b9b3670c: [
+  fca1e142d91e71f98b578271bae710fd9dc9556c804943f070688711b5230c97: [
     "state-runtime-before-v41-0-1",
     "c913a89e38b081c27405542ec53903e985f81b91564d3f87c237818c1bca9e34",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
-      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 140, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      123, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 143, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 125, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-provision-source-0-1
-  "2099c019d1e8f9f5ad4732c027432d005d4c5356a4fd398055458eee3112e97e": [
+  "4a690eca553762a5d199fb2eb23f6fc43d54b0c68bd6f6b0b81ad0219978fc27": [
     "state-runtime-before-provision-source-0-1",
     "350780aa0d95ca738450fff1e3479414d25bc3dca09cbe9741d6e52fb03879f4",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
-      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 140, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      141, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 138,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 143, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 144, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-bootstrap-deferred-0-1
-  "918315795cfefc6f36d65973430cf7b24d4d7cb0bc270e806319f6a1f166c328": [
+  "8d8c9aca5f3c9d39be8a30f5e4a59a13c18c88bd123112db3f65fd61bb65d65b": [
     "state-runtime-before-bootstrap-deferred-0-1",
     "b866dbf70f630e748a46d2ad5a2c48c5d95bd4070784a9f7fcec3dc349d28af1",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
-      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 140, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      141, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 142, 136, 138,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 143, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 144, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 145, 138, 140,
     ],
     [],
   ],
   // state-runtime-before-v40-0-1
-  df22c8142a4745ee1708c4598f965b6346a1cbbd3c497ec57877f58b0baf9e16: [
+  "2cb9ed97aaee074cfa34cc9f6b0c51211153924532487b1a7d055afd5642edf8": [
     "state-runtime-before-v40-0-1",
     "b866dbf70f630e748a46d2ad5a2c48c5d95bd4070784a9f7fcec3dc349d28af1",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 27, 28, 29, 33,
-      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 140, 76, 79, 80, 81,
-      84, 85, 87, 89, 90, 91, 92, 97, 98, 99, 102, 103, 104, 109, 110, 111, 112, 113, 114, 120, 121,
-      141, 124, 139, 127, 128, 129, 130, 131, 132, 133, 134, 142, 136, 138,
+      34, 35, 37, 41, 42, 43, 44, 45, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71, 143, 76, 79, 80, 81,
+      84, 85, 87, 90, 91, 92, 93, 98, 99, 100, 103, 141, 105, 110, 111, 112, 113, 114, 115, 122,
+      123, 144, 126, 142, 129, 130, 131, 132, 133, 134, 135, 136, 145, 138, 140,
     ],
     [],
   ],
   // state-runtime-1-0
-  "95ff258132e4542e3ead0dd984b33e944e54adec2c3378b7ca2fc390d69b9f7e": [
+  e484d03d070195f58527743bd20f222f5ed5c545040b190d7e39159a43a0d5a9: [
     "state-runtime-1-0",
+    "8ff97c9e1f18de1fe1a76fd767705607974df447757d72d660a836f32018b098",
+    [
+      0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
+      29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
+      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102, 103,
+      104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127,
+      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-web-push-openclaw-id-grants-1-0
+  "8ea3300b2c4b6c871733568a577d4a1198ebd751a2564ab42c9c6588148b86e8": [
+    "state-runtime-before-web-push-openclaw-id-grants-1-0",
+    "8ff97c9e1f18de1fe1a76fd767705607974df447757d72d660a836f32018b098",
+    [
+      0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
+      29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
+      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102, 103,
+      104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127,
+      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-subagent-maintenance-protected-with-web-push-grants-1-0
+  "9aa649efc0d193b7c23f00804f0acacb825ee6c75ff343278515f37a91403bd0": [
+    "state-runtime-before-subagent-maintenance-protected-with-web-push-grants-1-0",
+    "1712461a3f15e021f08254dbd348ca5872e863ef483b709216b08b791d56a056",
+    [
+      0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
+      29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
+      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102, 103,
+      141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127,
+      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-subagent-maintenance-protected-1-0
+  e185179a634d05c07698db7a18f51dd87b6b89a8f45400000381d558856cbe44: [
+    "state-runtime-before-subagent-maintenance-protected-1-0",
+    "1712461a3f15e021f08254dbd348ca5872e863ef483b709216b08b791d56a056",
+    [
+      0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
+      29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
+      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102, 103,
+      141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127,
+      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-session-inbox-1-0
+  b25afb16254e42eb6983d482deaf1849d7be64d6655b7ee25139f1cfa0845a48: [
+    "state-runtime-before-session-inbox-1-0",
     "d4e235fa0a5e5e46c8504dc9d6b5e6e798f4b501357bffac93331ad112d64d72",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
       29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
-      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 100, 101, 102, 103,
-      104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 123, 124, 125, 126,
-      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 101, 102, 103, 141,
+      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127, 128,
+      129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-workshop-activity-1-0
-  "62fbe025ca9238e42243f81dbf42b855cc2db3c5b3fc09cbfed80bdac9237606": [
+  "9415492544e372249a508de80a5b8f4bd335955b80c53c6c753956de6613c7b8": [
     "state-runtime-before-workshop-activity-1-0",
     "ad59a4669f57071f9a3333b0019e80ab649a71016696460aac78482dc01989af",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
       29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
-      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103, 104,
-      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 123, 124, 125, 126, 127,
-      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141, 105,
+      106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127, 128, 129,
+      130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-v42-1-0
-  "00202c799076b307128eca694e4851fd4607169d3ee3b1aed3e56f48ccce123b": [
+  "9fe2c45d58664e7c35733831e433a3c900a0c002385bc07db045e91c74096990": [
     "state-runtime-before-v42-1-0",
     "ea66164b5c8fa8b977bd17d8dc32be097efee92fcaa08a599b8ff4fe2a7b991a",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
       29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
-      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103, 104,
-      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 123, 124, 125, 139, 127,
-      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141, 105,
+      106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127, 142, 129,
+      130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-v41-1-0
-  "1ef3a3ece13932185b2d00e18c46991590f89706db85c312db415b7445266e14": [
+  e8e35662723b467710aeaa049fdf64392cb39bd3d312014df1f8638564913d0e: [
     "state-runtime-before-v41-1-0",
     "5cda3d3b98c647f17095d342bc10b3e82ec6c7bf8501bdeb24c3108dd47fb1d7",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
       29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
-      71, 140, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103, 104,
-      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 123, 124, 125, 139, 127,
-      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      71, 143, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141, 105,
+      106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127, 142, 129,
+      130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-provision-source-1-0
-  "6ed2d14d0abe66e9fa434dff57350a8beff8b2c18c7eb032896cc21b14ce04a1": [
+  "54142950c6bcaddf9a24c5e9eaa4b74462df72a9205f1f07f202b283928b3c62": [
     "state-runtime-before-provision-source-1-0",
     "f42a0e08351ed34617c11d485313d7ecb6a101c517d88bb527c024352dbb7831",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
       29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
-      71, 140, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103, 104,
-      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 141, 124, 125, 139, 127,
-      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      71, 143, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141, 105,
+      106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 144, 126, 127, 142, 129,
+      130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-bootstrap-deferred-1-0
-  "76ae597ec5856ad119fd82c2f33f8a48c634f96c5f440389e079b4ba14ad506f": [
+  e200c34ec95442a577919f343fae231715bbbb2fa827e53a9106afd8c785c791: [
     "state-runtime-before-bootstrap-deferred-1-0",
     "c28134e9d433c6f453dfcbc2974de17c212ba2c371919a01173dab05ea44781e",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
       29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
-      71, 140, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103, 104,
-      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 141, 124, 125, 139, 127,
-      128, 129, 130, 131, 132, 133, 134, 142, 136, 137, 138,
+      71, 143, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141, 105,
+      106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 144, 126, 127, 142, 129,
+      130, 131, 132, 133, 134, 135, 136, 145, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-v40-1-0
-  "295a3a2a85a7765fc4e91114a45355e58f14db22761129b286310858c559a2ce": [
+  de479ad6d7d2f3713608d1e5d2ab715069d7676523b097e365dc267e56cb278e: [
     "state-runtime-before-v40-1-0",
     "9f791da3e06059c3e86817a62a24e51eb42d9e5133b0a1a9759c911b9ea0ce1e",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 28,
       29, 30, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63, 71,
-      140, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103, 104, 105,
-      106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 141, 124, 125, 139, 127, 128,
-      129, 130, 131, 132, 133, 134, 142, 136, 137, 138,
+      143, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141, 105, 106,
+      107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 144, 126, 127, 142, 129, 130,
+      131, 132, 133, 134, 135, 136, 145, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-1-1
-  f20e017bb6ec55c147914dddac2712a6c0dc368cd5309edd3470036bfdd314b5: [
+  b80c2725cb20e499afcd067f60056b93afd1a8fa975c8ae8ffa4d56d688960c4: [
     "state-runtime-1-1",
+    "657c256f961b0a3a0c64a7ea862deab9dfe4ab4cf6b30591e76f88cca7fbc87a",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
+      28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
+      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102,
+      103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126,
+      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-web-push-openclaw-id-grants-1-1
+  "24b0f9602d4393c0977f67e60125c137a985f3dc05bef910ee9ffa337138cacc": [
+    "state-runtime-before-web-push-openclaw-id-grants-1-1",
+    "657c256f961b0a3a0c64a7ea862deab9dfe4ab4cf6b30591e76f88cca7fbc87a",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
+      28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
+      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102,
+      103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126,
+      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-subagent-maintenance-protected-with-web-push-grants-1-1
+  "23af6dcbad9d00e207fe77fb90ef65c3079423b69dc2d4bdf5a4fd9190f81f59": [
+    "state-runtime-before-subagent-maintenance-protected-with-web-push-grants-1-1",
+    "a6a6405daf36c69071841ea22ea9884c07f19d7831c362ef3d1541828e9e1b6e",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
+      28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
+      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102,
+      103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126,
+      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-subagent-maintenance-protected-1-1
+  f073df929ac2523aa2302327e4565ff3e49053924f0f65c66ce2ed9566c0367b: [
+    "state-runtime-before-subagent-maintenance-protected-1-1",
+    "a6a6405daf36c69071841ea22ea9884c07f19d7831c362ef3d1541828e9e1b6e",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
+      28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
+      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 98, 99, 100, 101, 102,
+      103, 141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126,
+      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+    ],
+    [],
+  ],
+  // state-runtime-before-session-inbox-1-1
+  "80f4aa25cc85dd6b5d1caddb404c80d3fd08af4395ce313991f1e70a56cd28d4": [
+    "state-runtime-before-session-inbox-1-1",
     "44f6c62c21057a6646b751d16194da15e7a1d0d8a9f957eb6e958c2950442d85",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
       28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
-      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 100, 101, 102,
-      103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 123, 124, 125,
-      126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 101, 102, 103,
+      141, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127,
+      128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-workshop-activity-1-1
-  ef9ba6cb42108a0b08d36786c03fbe4b3e0c2a6a7e163140e397d1cc34e52a0e: [
+  "28506ae73275510fc37f8630f10e27047a5eaa49d0d07b1df904871b04f7d9f6": [
     "state-runtime-before-workshop-activity-1-1",
     "c9a9a817efa81025f35fe4aa365d90ff8e1ac6f53fd6e5addb65f258b8553337",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
       28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
-      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103,
-      104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 123, 124, 125, 126,
-      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141,
+      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127, 128,
+      129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-v42-1-1
-  "814052e5610c21e7e6a064f95a0a07958d7793fbf76eb6848d9b3c884f1c4945": [
+  "25ec7ad065104ecfedae45d74282d65e26f30e8efc56c7a49f95a824e754d6f1": [
     "state-runtime-before-v42-1-1",
     "69d8a572d49de23cc267cda0e4cd2fa90951f08aef05e4b1075f03977adae332",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
       28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
-      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103,
-      104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 123, 124, 125, 139,
-      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      63, 71, 75, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141,
+      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127, 142,
+      129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-v41-1-1
-  "2a3ff3ba5ab94e7da01799c508b27a69097a86c1b09c696dc6f6d47c5e8328d8": [
+  d88a03eb6f88ae5932e78f98fc2f43ddf5542a25039ab800600227917f88f910: [
     "state-runtime-before-v41-1-1",
     "90e200ccb614cea40e4d28e8ec9646b526d8c81a23c5420828eb5fc2d8753e0a",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
       28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
-      63, 71, 140, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103,
-      104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 123, 124, 125, 139,
-      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      63, 71, 143, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141,
+      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 125, 126, 127, 142,
+      129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-provision-source-1-1
-  "3be199c4a5680e69c8aa6bf1cb0a1046c065df30d06715a04bfc8f6b7e6b6bc7": [
+  e733c9007287e08d4ff1a7eec71171c22b7a2e23d136699c7f3de8fced83be72: [
     "state-runtime-before-provision-source-1-1",
     "c75bb39e6145a57b5474cf042049b0ac877689867b0af61ce66b9791d9809d9f",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
       28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
-      63, 71, 140, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103,
-      104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 141, 124, 125, 139,
-      127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138,
+      63, 71, 143, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141,
+      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 144, 126, 127, 142,
+      129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-bootstrap-deferred-1-1
-  "12e379fe0aed9d285ca40f24a9a57887e7c222350998e39b8cc7994494ab966b": [
+  "3fb4cd49acdfa4c3c80580fb0049d6bb819c5eeb0b4574892c175a374e479478": [
     "state-runtime-before-bootstrap-deferred-1-1",
     "5bd94ce19ff923d70a772a3f19701a335d0d335b054f8e8ae9f89646949249a0",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
       28, 29, 30, 31, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62,
-      63, 71, 140, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103,
-      104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 141, 124, 125, 139,
-      127, 128, 129, 130, 131, 132, 133, 134, 142, 136, 137, 138,
+      63, 71, 143, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141,
+      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 144, 126, 127, 142,
+      129, 130, 131, 132, 133, 134, 135, 136, 145, 138, 139, 140,
     ],
     [],
   ],
   // state-runtime-before-v40-1-1
-  "482da01c761ab389bee051cd26718de7d86b0c8e67c0a24aaaedb5a45e912fd6": [
+  "52e03fb88cea531abbf2989afdd1bcaa7dfb01750ff97d1eaa9668cc63182ef1": [
     "state-runtime-before-v40-1-1",
     "9cef4e179d4d41134659562842ad3af459eac0c2b7c2db4ec1fbe2451a259926",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27,
       28, 29, 30, 32, 33, 34, 35, 37, 41, 42, 43, 44, 45, 47, 54, 55, 57, 58, 59, 60, 61, 62, 63,
-      71, 140, 76, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 97, 98, 99, 101, 102, 103, 104,
-      105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 117, 120, 121, 122, 141, 124, 125, 139, 127,
-      128, 129, 130, 131, 132, 133, 134, 142, 136, 137, 138,
+      71, 143, 76, 79, 80, 81, 82, 84, 85, 86, 87, 90, 91, 92, 93, 98, 99, 100, 102, 103, 141, 105,
+      106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 118, 122, 123, 124, 144, 126, 127, 142, 129,
+      130, 131, 132, 133, 134, 135, 136, 145, 138, 139, 140,
     ],
     [],
   ],
@@ -1580,21 +1873,21 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   cb1f3279e7e3b90290d5ab10856edf532f9c69f278116dd1a8002a4b050f2c1c: [
     "state-table-state_leases",
     "6117e088b6b48fe1007de8ef29868981f820404cc3be99040c2bcd899902b7cc",
-    [183],
+    [187],
     [],
   ],
   // state-table-worker_session_tool_operations
   a503e610cfb224030ab2473b374631cefa4972377d9d04e07b5d5efb07cee14c: [
     "state-table-worker_session_tool_operations",
     "a146f78ad23ec99bfcb50819c65478b5e94c4a8e4159086ef5073fc76e26cc2d",
-    [127],
+    [129],
     [],
   ],
   // state-table-worker_turn_tool_authorities
   "4f45746754bef21a88b4fdfc0932df58b22bf31590a961e4a53957cce7ccd873": [
     "state-table-worker_turn_tool_authorities",
     "fef54ec7cc72bf3869c78b67f31ce96ed842a1ba872f7090e52feff5f547560c",
-    [130],
+    [132],
     [],
   ],
   // state-indexed-github_publication_requests
@@ -1608,73 +1901,206 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   c7c1408a52e8649cf030b636ee3d984e969c5fdb96f6834634e7cb4807e624f2: [
     "state-indexed-update_runs",
     "7a03cbf22978be3aa41cb030aadff21440667a0035fd3a9795492c10f89b1a55",
-    [115],
+    [116],
     [],
   ],
   // state-indexed-task_flow_history_streams
   "48fdeb5f8bf0f3cf50c1dd7b70876e0a2d833cf5b58f4cd8c242f4c51d2b3ae4": [
     "state-indexed-task_flow_history_streams",
     "9f19f68d85ef6c386ac8e9e2d1b180c50307650788b9cc6436253cddf8d110b2",
-    [106, 107, 108],
+    [107, 108, 109],
     [],
   ],
   // state-indexed-task_flow_automation_obligations
   "35960dbf1ded58fc775e7490422a024df3015482394e69c55b04cf9f5c419bb0": [
     "state-indexed-task_flow_automation_obligations",
     "8f7eabe71bc876d5d612f7865541c3ae86fa63196a6ccb510ab1c8b36712f78c",
-    [105],
+    [106],
     [],
   ],
   // state-existing-state_leases
   d40fd26bedb861443248d33289dc8d89a1750f3631730dfde2ae285f2c7988ca: [
     "state-existing-state_leases",
     "4289076cebb114b14ac96672941b2be0679f1033e23fe059eedce8dc2b1eea57",
-    [85, 183],
+    [85, 187],
     [],
   ],
   // state-existing-agent_database_leases
   "13150d745ef24ab5e6aafe0b365af15d6c5d471a659e5eb2a1c38e359984a47f": [
     "state-existing-agent_database_leases",
     "9fe50268db674b01265b7e77701aedcfffe36567086fc763de8b89f87f4cb67d",
-    [3, 85, 183],
+    [3, 85, 187],
     [],
   ],
   // state-existing-migration_runs
   cc6464642f0f115776287e4d0966e2fc564b8e62db519c2bfad7a25c9e67de51: [
     "state-existing-migration_runs",
     "c8d7a60b14124212b817fab783e7e9e97253d27ae97c14dd6107ba9f1ad727f1",
-    [184, 85],
+    [188, 85],
     [],
   ],
   // state-node-worker-lineage
   "789bdcc904f4b35b57f9cb829909f2c9cda541c86179beb6904977146665c0c9": [
     "state-node-worker-lineage",
     "f235501e3f5767c362c7aebce3e678d33cdb45e3b776391980019cdf7cc0f37d",
-    [65, 169],
+    [65, 172],
     [],
   ],
   // state-node-worker-descendants
   "7c5c2640b3ec45cbac611c07c67f478f0ddc85a4bbfceb9c3576f0d7aa3bd14a": [
     "state-node-worker-descendants",
     "0991532bbc3ca042fc5c1c2026b8aa8d50b24a5bccf26e53675340a4853a665e",
-    [65, 67, 169],
+    [65, 67, 172],
     [],
   ],
   // state-retired-commitments
   "72c354791974ce88794c96c16135a89f07b48b9b03542f968beadf05b76aae1e": [
     "state-retired-commitments",
     "19bef9367d336bb367e75740610741cb67deeef86a7f54065758609d67ae8a38",
-    [185],
+    [189],
     [],
   ],
   // state-retired-commitments-shipped
   "2309aff06f4bac77072697764926a0042e6b6069c9504d5bb8c6a0601e9d1314": [
     "state-retired-commitments-shipped",
     "f4d088664f133eea8b1e83fd342d1effaa86d836f8593e02778531468372a303",
-    [186],
+    [190],
     [],
   ],
 };
+
+Object.assign(fingerprints, {
+  "00202c799076b307128eca694e4851fd4607169d3ee3b1aed3e56f48ccce123b":
+    fingerprints["9fe2c45d58664e7c35733831e433a3c900a0c002385bc07db045e91c74096990"],
+  "0056a7e7e570f2b21b640182513a167a5143f5a8031ada2fe0edf7850125dfd7":
+    fingerprints["2f100e2c73f75b157d6737a1d3641ec9c27f956a668aa6db49583b95d5af7f6e"],
+  "0514aec1011799bf3fa43d1e62ec18cbb81b03fe4d2e542e2543412785a04b86":
+    fingerprints["508781ef17ca73ae86b6dfe1e79d84b656ddd863288acd6cc2dadeaeaafcc292"],
+  "088d9535078b9ab7ff27d9e7c416531d8f2c59314fbeac74e64f9721fd7dcb23":
+    fingerprints["2c555174aade108d4bfb60b4ae7b0919f7573e66d396aec8b3fbaadca8ea2f71"],
+  "0b7483e020e1de9ccb315c6ef24ffa7d58dac56b6b9b743ef7855babab415e87":
+    fingerprints["95b39bdf2ceade5d57882e348789229e1d91aecedfef623fb1a363c0a8a0aba2"],
+  "0c3068a4622b9151d2321f80af94861f162d8288b6391c38d89822e20f856639":
+    fingerprints["508781ef17ca73ae86b6dfe1e79d84b656ddd863288acd6cc2dadeaeaafcc292"],
+  "0d55e9c6f30824f2ca1e6f9e22899dcd47379ae388cff0ece21f564aa2727a28":
+    fingerprints["33603878ac8b6fd986a440e0a156d1fc50a92356fbd4ae63c0cde7d0d47e42bb"],
+  "0db3a44c5edfe47a606175517afdfd31768027e1b2108831f6a36338842f8f2d":
+    fingerprints["50cfd0b2032dd3ecb668e6f3c1a077a8dc1771829d16ccb5c87e53c663c5980a"],
+  "12e379fe0aed9d285ca40f24a9a57887e7c222350998e39b8cc7994494ab966b":
+    fingerprints["3fb4cd49acdfa4c3c80580fb0049d6bb819c5eeb0b4574892c175a374e479478"],
+  "1e2662ff71a59cc056f70d661bddb4c6c0e86b36c4151490343ffd787b15891a":
+    fingerprints["335d0980ba5e1f347ecf6a391c3caea5f4a93119fbd7aa9333c81fbf950ba40a"],
+  "1ef3a3ece13932185b2d00e18c46991590f89706db85c312db415b7445266e14":
+    fingerprints["e8e35662723b467710aeaa049fdf64392cb39bd3d312014df1f8638564913d0e"],
+  "2099c019d1e8f9f5ad4732c027432d005d4c5356a4fd398055458eee3112e97e":
+    fingerprints["4a690eca553762a5d199fb2eb23f6fc43d54b0c68bd6f6b0b81ad0219978fc27"],
+  "295a3a2a85a7765fc4e91114a45355e58f14db22761129b286310858c559a2ce":
+    fingerprints["de479ad6d7d2f3713608d1e5d2ab715069d7676523b097e365dc267e56cb278e"],
+  "2a3ff3ba5ab94e7da01799c508b27a69097a86c1b09c696dc6f6d47c5e8328d8":
+    fingerprints["d88a03eb6f88ae5932e78f98fc2f43ddf5542a25039ab800600227917f88f910"],
+  "3075984cf7583cf173b40648a7b27d0cf683b2c9d38d218e6584da4efd0ef951":
+    fingerprints["2cb9ed97aaee074cfa34cc9f6b0c51211153924532487b1a7d055afd5642edf8"],
+  "3a59b2c1711f6773494828194270487aebfb56d39365feea154098f181c0ce7c":
+    fingerprints["15d1b7c6520216fdd80f2c79cc4d172112ce25e12b4469b50519c13b65d6f08c"],
+  "3be199c4a5680e69c8aa6bf1cb0a1046c065df30d06715a04bfc8f6b7e6b6bc7":
+    fingerprints["e733c9007287e08d4ff1a7eec71171c22b7a2e23d136699c7f3de8fced83be72"],
+  "3c55d0a19cc52f1fcf3f5fe01c780afe136a92fefb4bcd466fe9f97f688abf99":
+    fingerprints["77c71a548370eeb4b04d0ee4b96fc89a41ae7f476137a14303533527704b38e9"],
+  "40222aeec53b8897045719a8d38a4b0658ffd1d21d4fd0fef11458c48ed5625b":
+    fingerprints["508781ef17ca73ae86b6dfe1e79d84b656ddd863288acd6cc2dadeaeaafcc292"],
+  "42740e063461d52643265d479219da2387ab3fa5e5cc81b4d6246f9aa0d635db":
+    fingerprints["50cfd0b2032dd3ecb668e6f3c1a077a8dc1771829d16ccb5c87e53c663c5980a"],
+  "42fdf8873d709c22ed7584b6f0395cf5747610a9379266d24c2d4eec0b24d55a":
+    fingerprints["95ae79442ab0b8fd4ab5350ccdd1854eeb2472b3a50acf6a628eed167386f1a3"],
+  "45451969c6ea5bebf37bbfba310467e482af74731a7cb0f2affb316059e21528":
+    fingerprints["401134c11b287b7ab07003edaf8dab40793734c298bbb87ec9ce75d638c07894"],
+  "482da01c761ab389bee051cd26718de7d86b0c8e67c0a24aaaedb5a45e912fd6":
+    fingerprints["52e03fb88cea531abbf2989afdd1bcaa7dfb01750ff97d1eaa9668cc63182ef1"],
+  "495b07c0c1579af86b253f9fa2393f0d5c59c2258865c384e8ee99b41a3bbbbd":
+    fingerprints["e3c23cc852c7020c01983a05404d03f1e26ba018d786c24857b481d568396a64"],
+  "561e14603e294368a12a2b5f6ecb0cc509d0b8847a93817286bd5a14d076ad0f":
+    fingerprints["798e6192482247c1ea60a84899d752419b2e0d1906779cd91ee25a7483572248"],
+  "5b971c4a36389f5654e0ef2b717fa98d2021f93c0d83871c3a8473a98ac80eb4":
+    fingerprints["77c71a548370eeb4b04d0ee4b96fc89a41ae7f476137a14303533527704b38e9"],
+  "5ed7c4627eed8b68ddfcf5b4ffbd98c2085cc17c1ab55a1d69f07aee108f202d":
+    fingerprints["2cb9ed97aaee074cfa34cc9f6b0c51211153924532487b1a7d055afd5642edf8"],
+  "62bf1862f7ce3c0abcaaf4cc070834c5f402e1696b78d22e7ca7bd23b0fec36d":
+    fingerprints["042dc820f9ee6910c1c9e5dbd9ebb1a11fb9e7daef84c499f677916d665752a1"],
+  "62fbe025ca9238e42243f81dbf42b855cc2db3c5b3fc09cbfed80bdac9237606":
+    fingerprints["9415492544e372249a508de80a5b8f4bd335955b80c53c6c753956de6613c7b8"],
+  "6b07280274e87ca0fa5bbc1887818497375298fa700b24852dc981f3da1da555":
+    fingerprints["798e6192482247c1ea60a84899d752419b2e0d1906779cd91ee25a7483572248"],
+  "6ed2d14d0abe66e9fa434dff57350a8beff8b2c18c7eb032896cc21b14ce04a1":
+    fingerprints["54142950c6bcaddf9a24c5e9eaa4b74462df72a9205f1f07f202b283928b3c62"],
+  "71a3476990130475f9364909100e78e9eeb949cce984980c66a3812392627e97":
+    fingerprints["566f69bf6add486ec42bbc9bebfdc26be88ba94acaf1267e7a012cbaed707b96"],
+  "72b159c32d775aad20b4d6e68d3f587c7d870d3b246e511ac241a0c6924e3047":
+    fingerprints["50cfd0b2032dd3ecb668e6f3c1a077a8dc1771829d16ccb5c87e53c663c5980a"],
+  "76ae597ec5856ad119fd82c2f33f8a48c634f96c5f440389e079b4ba14ad506f":
+    fingerprints["e200c34ec95442a577919f343fae231715bbbb2fa827e53a9106afd8c785c791"],
+  "7d11d7d4697bc1801299780d997ea946e5a9f2ac83c42266505ceceed9b16736":
+    fingerprints["95ae79442ab0b8fd4ab5350ccdd1854eeb2472b3a50acf6a628eed167386f1a3"],
+  "810d5b940637cc173164f76281085e56e286d295631236aa31322b4203987a40":
+    fingerprints["8798d4e71d9e70a6a8db950778570c1e713b0f4e33d83b90af882b07797e1758"],
+  "814052e5610c21e7e6a064f95a0a07958d7793fbf76eb6848d9b3c884f1c4945":
+    fingerprints["25ec7ad065104ecfedae45d74282d65e26f30e8efc56c7a49f95a824e754d6f1"],
+  "82edcde9dae4fc0e0f2f3c8175f042c8960f99146d0a3304febfe3336fecfec4":
+    fingerprints["335d0980ba5e1f347ecf6a391c3caea5f4a93119fbd7aa9333c81fbf950ba40a"],
+  "8cc3a9f0d855c52c31cf044e49984a7ba3ba2be08a2c8a3878615aaa6d306084":
+    fingerprints["508781ef17ca73ae86b6dfe1e79d84b656ddd863288acd6cc2dadeaeaafcc292"],
+  "8dba1ce7d1f85a0cb64ceb68fcfcec2915b26c9bd2d101740e419165ad794d67":
+    fingerprints["50cfd0b2032dd3ecb668e6f3c1a077a8dc1771829d16ccb5c87e53c663c5980a"],
+  "8fb724692e57eb313d87b1746bd482af4a02b5a3f9233262a5da7a3ae0de2a4b":
+    fingerprints["b19451d6531a780c53c69aea9ebb7653b558d4ebc124bb903e0fba9a2b7984fb"],
+  "918315795cfefc6f36d65973430cf7b24d4d7cb0bc270e806319f6a1f166c328":
+    fingerprints["2cb9ed97aaee074cfa34cc9f6b0c51211153924532487b1a7d055afd5642edf8"],
+  "95ff258132e4542e3ead0dd984b33e944e54adec2c3378b7ca2fc390d69b9f7e":
+    fingerprints["b25afb16254e42eb6983d482deaf1849d7be64d6655b7ee25139f1cfa0845a48"],
+  "9a9b54a1a23d9aaf8a3f8a7992a0c853175a5eb9327a547d7158406abc05171b":
+    fingerprints["7334456729ce417dfbf1a2da30f3a9e757b587776b785205d092250f7d5092ae"],
+  "9cfb61ed7bbc7ab75c1a731ca2397ba9774fdd6614976d5809c0442719d925fd":
+    fingerprints["768a0269d83b9ed66ce294bd2ae2dee2106f52f5aa399a741ab8f6062c0d3670"],
+  a20159f5f91a72723ca4b40ac5184034c76cbf389dd03f64601a48a96a3a345b:
+    fingerprints["77c71a548370eeb4b04d0ee4b96fc89a41ae7f476137a14303533527704b38e9"],
+  a45a311ca45ef1a2814feada0479c1f948470534ccb4bd6b10cf41f2a4ab6d57:
+    fingerprints["fca1e142d91e71f98b578271bae710fd9dc9556c804943f070688711b5230c97"],
+  a65a121da4de231f2d96dcf4503136c5f7cc2f80e54aa9d630fb2e5a9de9a97a:
+    fingerprints["4a690eca553762a5d199fb2eb23f6fc43d54b0c68bd6f6b0b81ad0219978fc27"],
+  a798bb8b7ca2b8a23baacf4851dcdb20f489aaf2a2df4ffb2b3b1d8ec853605b:
+    fingerprints["437a3382442ae236ea915f76082e7f970e00f15553bf2577055475f64246ea5e"],
+  b68c7827850ec3a6eda22bdb930bc21540d12231962add5b024f42d185fba95f:
+    fingerprints["b302093e345f15d4e218af57fb74fe227674f8d45255668f0d947630ec471ca0"],
+  bc86e378ea153c42527b6106b01ba4cb8285cca40378ffa0142656577309723e:
+    fingerprints["36068b47e27aab9b61cf1aea426a6f672f0df0a400742986a9702aefe4e59b62"],
+  c795456c11f63c7a0a674e7c161802e082e934c78c05ae715ede55303f906929:
+    fingerprints["4ae50b0c57187f8b43a8195a63b51cbe004a1dec38e099f8fe001702e9c1f020"],
+  cb2238d6090165d58b63b547d3e7027bdf01befed7a5905a8592fb73b9b3670c:
+    fingerprints["fca1e142d91e71f98b578271bae710fd9dc9556c804943f070688711b5230c97"],
+  cd810031ebe032b872b86ea1247f997d65ad0c2d40ed67e39d956133a5659e90:
+    fingerprints["15d1b7c6520216fdd80f2c79cc4d172112ce25e12b4469b50519c13b65d6f08c"],
+  df22c8142a4745ee1708c4598f965b6346a1cbbd3c497ec57877f58b0baf9e16:
+    fingerprints["2cb9ed97aaee074cfa34cc9f6b0c51211153924532487b1a7d055afd5642edf8"],
+  e04426504462a0d1bc4f85cf2b0e74d885ab8f59b582c262eb4c02ce35816d83:
+    fingerprints["05a3e860b961fa3c1dca4dc7d968576f958ac40d4bb5e680c6f8efb3418fba25"],
+  e643d13ad2f108e842957e5dfaccbe527ed62a0c817aedddb09267a7472edd97:
+    fingerprints["fd8b1be8a7a120fd42dd6fdd91be9055e47c803c58c8c65867d26a6cc53b5392"],
+  e6d30202c860978255f4bbf626fbe7e3faf153aa8265209337f96df157283cb0:
+    fingerprints["50cfd0b2032dd3ecb668e6f3c1a077a8dc1771829d16ccb5c87e53c663c5980a"],
+  ebdd31e3138787d1c941b43f24fc86c1f1a9c71ce6de2c8b00db64aec7364e84:
+    fingerprints["ed090af19ef3cab56b999ad2b10a34df12f57b434d78e2bb707ad2c0ecd2bab8"],
+  ef9ba6cb42108a0b08d36786c03fbe4b3e0c2a6a7e163140e397d1cc34e52a0e:
+    fingerprints["28506ae73275510fc37f8630f10e27047a5eaa49d0d07b1df904871b04f7d9f6"],
+  f01d4e41642436ccdf0ba63450989879b094bd74a7a97cd98b2ec0c4accd4ad4:
+    fingerprints["566f69bf6add486ec42bbc9bebfdc26be88ba94acaf1267e7a012cbaed707b96"],
+  f20e017bb6ec55c147914dddac2712a6c0dc368cd5309edd3470036bfdd314b5:
+    fingerprints["80f4aa25cc85dd6b5d1caddb404c80d3fd08af4395ce313991f1e70a56cd28d4"],
+  f2e053ad7604ae15e5a34978176ec85d2518032642cce0f2a47d5a669d88caf4:
+    fingerprints["77c71a548370eeb4b04d0ee4b96fc89a41ae7f476137a14303533527704b38e9"],
+  f5b54f0fedd88d94c24add8a1fd987ac8592b05d4615424bab9dbc0d19c9cd4a:
+    fingerprints["32c6bd4761fb7fe2552682e59be500de106e7ec1f03ef8bff2562be2dc18bcf0"],
+  fd75d14c461be122b3be65bb932877064d07466e3a240f4bac997cdbba78983f:
+    fingerprints["77c71a548370eeb4b04d0ee4b96fc89a41ae7f476137a14303533527704b38e9"],
+});
 
 type CatalogData = {
   tables: SqliteSchemaCatalog["tables"];

@@ -559,6 +559,10 @@
         "replyTo": {
           "type": "string"
         },
+        "run": {
+          "description": "Text send to another existing conversation only: also start its session with this text; the answer posts there. Needs sessions_send.",
+          "type": "boolean"
+        },
         "silent": {
           "type": "boolean"
         },
@@ -610,7 +614,7 @@
     "type": "function"
   },
   {
-    "description": "Spawn child session; default `runtime=\"subagent\"`. `mode=\"run\"` one-shot background. `agentId` targets a configured agent (see agents_list); `model` overrides its model; `cleanup` delete|keep hidden child session; `sandbox` inherit|require. Execute work directly by default. Delegate a bounded, independent task only when parallel execution or an independent review provides a concrete benefit. Keep dependent steps with the same owner. Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work. This includes substantial, bounded API/service investigations that can be handed off with the needed context and capabilities. For hidden subagents, omit `visible` or set it false, and report results through the parent. Native hidden or visible children support `worktree=true` with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Hidden `projectId` requires `worktree=true`; name/base always require it. Preparation is asynchronous; the first turn waits for the managed checkout. Hidden `cleanup=delete` uses session snapshot/removal; `keep` retains it. ACP does not support managed-worktree parameters. `group`, `projectGitUrl`, cloud profiles, and paired devices require `visible=true`. `visible=true`: durable visible supervised child session. Use when the user needs to revisit or steer delegated child work; an explicit request for a new independent session is not child delegation. Shows in web UI sidebar; works without UI: announcing runs report back, progress checkable. `group` places it in a custom sidebar group (a new name creates the group); omission or an empty string leaves it ungrouped. Subagent only; omit `mode` (`mode=\"run\"` is also accepted), `thread`, `thinking`, and `lightContext`; `attachments=[]` and omitted/blank `attachAs.mountPath` are accepted, but nonempty attachment staging is unsupported; inherits the caller tool-policy ceiling except for configured deny-only `delegateToolsTo` grants (not tool arguments); select a registered project with `projectId` or a managed GitHub clone with `projectGitUrl` (mutually exclusive with each other and `cwd`); may check out a git worktree via `worktree`/`worktreeName`/`worktreeBaseRef`. When its accepted result includes `sessionUrl`, channel acknowledgements put the session URL on the first line and `Owner: <label>` on the second line. Omit `placement` or use `{kind:\"local\"}` for local execution. `{kind:\"profile\",profileId,os?,machineClass?}` selects a configured cloud profile; `{kind:\"device\",deviceId}` selects one paired device by node ID. Both require `visible=true` and `worktree=true`. Placement creates first, dispatches, then starts the task; an unavailable or incompatible target fails, retains the child for inspection, and never falls back locally. Session listing/addressing obeys `tools.sessions.visibility` (all: all sessions, cross-agent per tools.agentToAgent).  Inherits parent workspace. Native task arrives in the child's initial `[Subagent Task]` message. Native: explicit context=\"isolated\" starts clean; context=\"fork\" copies requester transcript and requires the same agent. Omitted context is isolated. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session. A request for a subagent does not request a separate session. No spawn for quick lookup/single read. Check spawns via `subagents`/`sessions_history`. Brief each child with objective, output, write scope, and verification. taskName is a stable handle; label is for UI. Synthesize child outputs. Follow the receipt's accepted completion mode: collectors require explicit collection, not completion events; announcing children use sessions_yield when available, otherwise runtime completion events. Never loop-poll subagents list or sessions_list; check status only on demand, debug, or intervention. After spawn, do non-overlap work; follow the receipt's completion mode. When diagnosing a missing result from an announcing child, use `subagents` to inspect execution and delivery status. Recover existing results or follow up within the still-authorized task; respect intentional cancellation and never loop-poll.",
+    "description": "Spawn child session; default `runtime=\"subagent\"`. `mode=\"run\"` one-shot background. `agentId` targets a configured agent (see agents_list); `model` overrides its model; `cleanup` delete|keep hidden child session; `sandbox` inherit|require. Execute work directly by default. Delegate a bounded task only when you lack the tool or when parallel execution or an independent review clearly helps. Keep dependent steps you can run yourself. Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work. This includes substantial, bounded API/service investigations that can be handed off with the needed context and capabilities. For hidden subagents, omit `visible` or set it false, and report results through the parent. Native hidden or visible children support `worktree=true` with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Hidden `projectId` requires `worktree=true`; name/base always require it. Preparation is asynchronous; the first turn waits for the managed checkout. Hidden `cleanup=delete` uses session snapshot/removal; `keep` retains it. ACP does not support managed-worktree parameters. `group`, `projectGitUrl`, cloud profiles, and paired devices require `visible=true`. `visible=true`: durable visible supervised child session. Use when the user needs to revisit or steer delegated child work; an explicit request for a new independent session is not child delegation. Shows in web UI sidebar; works without UI: announcing runs report back, progress checkable. `group` places it in a custom sidebar group (a new name creates the group); omission or an empty string leaves it ungrouped. Subagent only; omit `mode` (`mode=\"run\"` is also accepted), `thread`, `thinking`, and `lightContext`; `attachments=[]` and omitted/blank `attachAs.mountPath` are accepted, but nonempty attachment staging is unsupported; inherits the caller tool-policy ceiling except for configured deny-only `delegateToolsTo` grants (not tool arguments); select a registered project with `projectId` or a managed GitHub clone with `projectGitUrl` (mutually exclusive with each other and `cwd`); may check out a git worktree via `worktree`/`worktreeName`/`worktreeBaseRef`. When its accepted result includes `sessionUrl`, channel acknowledgements put the session URL on the first line and `Owner: <label>` on the second line. Omit `placement` or use `{kind:\"local\"}` for local execution. `{kind:\"profile\",profileId,os?,machineClass?}` selects a configured cloud profile; `{kind:\"device\",deviceId}` selects one paired device by node ID. Both require `visible=true` and `worktree=true`. Placement creates first, dispatches, then starts the task; an unavailable or incompatible target fails, retains the child for inspection, and never falls back locally. Session listing/addressing obeys `tools.sessions.visibility` (all: all sessions, cross-agent per tools.agentToAgent).  Inherits parent workspace. Native task arrives in the child's initial `[Subagent Task]` message. Native: explicit context=\"isolated\" starts clean; context=\"fork\" copies requester transcript and requires the same agent. Omitted context is isolated. A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session. A request for a subagent does not request a separate session. No spawn for quick lookup/single read. Check spawns via `subagents`/`sessions_history`. Brief each child with objective, output, write scope, and verification. taskName is a stable handle; label is for UI. Synthesize child outputs. Follow the receipt's accepted completion mode: collectors require explicit collection, not completion events; announcing children use sessions_yield when available, otherwise runtime completion events. Never loop-poll subagents list or sessions_list; check status only on demand, debug, or intervention. After spawn, do non-overlap work; follow the receipt's completion mode. When diagnosing a missing result from an announcing child, use `subagents` to inspect execution and delivery status. Recover existing results or follow up within the still-authorized task; respect intentional cancellation and never loop-poll.",
     "inputSchema": {
       "properties": {
         "agentId": {
@@ -842,7 +846,7 @@
           "type": "string"
         },
         "thinking": {
-          "description": "Thinking override; unavailable with visible=true.",
+          "description": "Thinking override.",
           "type": "string"
         },
         "user": {
@@ -850,7 +854,7 @@
           "type": "string"
         },
         "visible": {
-          "description": "Persistent sidebar session only when the user requests a separate session or needs to revisit and steer it independently. Internal QA/coding/review/test workers: omit or false. Subagent runtime only; default run mode and empty attachments accepted; no thread/thinking/lightContext or attachment staging.",
+          "description": "Persistent sidebar session only when the user requests a separate session or needs to revisit and steer it independently. Internal QA/coding/review/test workers: omit or false. Subagent runtime only; default run mode and empty attachments accepted; no thread/lightContext or attachment staging.",
           "type": "boolean"
         },
         "worktree": {
@@ -921,6 +925,7 @@
               ]
             },
             "contextMessages": {
+              "description": "Embed this many recent chat lines in reminder text",
               "maximum": 10,
               "minimum": 0,
               "type": "integer"
@@ -941,7 +946,6 @@
               "type": "boolean"
             },
             "job": {
-              "additionalProperties": true,
               "description": "Job fields. action=\"add\": full job. action=\"update\": partial patch — only supplied fields change; null clears.",
               "properties": {
                 "activeHours": {
@@ -968,7 +972,8 @@
                     {
                       "type": "null"
                     }
-                  ]
+                  ],
+                  "description": "End-exclusive execution window, manual runs included"
                 },
                 "agentId": {
                   "anyOf": [
@@ -1083,7 +1088,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "description": "block: never deliver to a direct message"
                     },
                     "failureDestination": {
                       "anyOf": [
@@ -1165,7 +1171,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "description": "owner: resolve the owner's direct message at delivery, never a group"
                     },
                     "threadId": {
                       "anyOf": [
@@ -1179,7 +1186,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "Thread/topic id"
+                      "description": "Thread/topic id; set only when the user names that topic"
                     },
                     "to": {
                       "anyOf": [
@@ -1212,6 +1219,7 @@
                   "description": "Human-readable label; null clears it"
                 },
                 "enabled": {
+                  "description": "Omit on add to run on schedule. False pauses automatic runs.",
                   "type": "boolean"
                 },
                 "failureAlert": {
@@ -1314,7 +1322,7 @@
                   ]
                 },
                 "payload": {
-                  "additionalProperties": true,
+                  "description": "Work to run. Put sessionTarget on the job alongside payload.",
                   "properties": {
                     "allowUnsafeExternalContent": {
                       "description": "Allow untrusted external content in prompt",
@@ -1379,6 +1387,7 @@
                       "type": "string"
                     },
                     "skipIfScratchEmpty": {
+                      "description": "agentTurn: skip a run whose scratch checklist is explicitly empty",
                       "type": "boolean"
                     },
                     "text": {
@@ -1399,7 +1408,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "Timeout seconds; null restores the default on update (omission preserves it)"
+                      "description": "Timeout seconds (0 = none); null restores the default on update (omission preserves it)"
                     },
                     "toolBudget": {
                       "description": "Maximum script tool calls",
@@ -1418,7 +1427,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "Allowed tool ids, or null to clear"
+                      "description": "Tool policy override. Omit on add or set null on update to use the default: plain agentTurn jobs store [\"*\"] and inherit their owner conversation policy; scripts, triggers, and captured app authority store creator tools. This normalization is expected, not a reason to edit or recreate the job. [] disables all tools; omit on update to preserve the existing policy."
                     }
                   },
                   "type": "object"
@@ -1433,7 +1442,7 @@
                       "type": "integer"
                     },
                     "at": {
-                      "description": "ISO-8601 time (kind=at)",
+                      "description": "One-shot ISO date/time. For local time, omit the offset and supply tz; do not convert to UTC.",
                       "type": "string"
                     },
                     "batchMs": {
@@ -1519,7 +1528,7 @@
                       "type": "integer"
                     },
                     "tz": {
-                      "description": "IANA timezone for wall-clock fields. Omit on update to preserve the existing cron timezone; otherwise defaults to Gateway host local timezone. Example \"Asia/Shanghai\".",
+                      "description": "IANA zone for at/cron wall-clock fields, e.g. \"Asia/Shanghai\". Without tz: offsetless at is UTC; cron keeps its zone on update, otherwise Gateway host local timezone.",
                       "type": "string"
                     }
                   },
@@ -1565,7 +1574,8 @@
                   ]
                 },
                 "wakeMode": {
-                  "description": "Wake timing",
+                  "deprecated": true,
+                  "description": "Deprecated. Omit this field and use the schedule to control job timing.",
                   "enum": [
                     "now",
                     "next-heartbeat"
@@ -1656,7 +1666,7 @@
               "type": "string"
             },
             "runMode": {
-              "description": "Run mode for action=\"run\": omitted defaults to \"due\"; use \"force\" to trigger now.",
+              "description": "Only run when scheduled (default \"due\"). For manual runs now, pass \"force\".",
               "enum": [
                 "due",
                 "force"
@@ -1789,7 +1799,7 @@
       },
       {
         "deferLoading": true,
-        "description": "Discover, configure, and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
+        "description": "Discover command nodes (including SSH) and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
         "inputSchema": {
           "properties": {
             "action": {
@@ -2020,7 +2030,7 @@
       },
       {
         "deferLoading": true,
-        "description": "Read visible history; messageId anchors, limit sets page size. includeTools adds results; conversationOnly hides tool activity. Use sessions_search's sessionKey, messageId and sessionId, or a known key/transcript ID and small limit. Search line numbers are not history offsets; never read raw transcript files. 80 KiB: inspect truncation. Page with cursor=olderCursor/newerCursor, else offset=nextOffset. Oversized rows stay incomplete. pendingInputs: accepted outside model history. Use pendingBefore=nextBefore; lower limit for richer previews. Cancelled inputs never replay; interrupted stay saved, not retrying. Eligible durable peer sends may requeue at startup.",
+        "description": "Read visible history; messageId anchors, limit sets page size. includeTools adds results; conversationOnly hides tool activity. Instead use view=exec for recorded shell commands, known status and exitCode; failuresOnly filters known failures, includeTools adds matched output. An orphan shell result supplies only a reference. Reread around messageId with a larger limit to join split rows. matchLimit seeks older whole pages in either view; use scan.resultAnchors for unresolved failure rereads. view=files shows named file operations and paths without bodies; attempted means no confirmed outcome, returned does not prove a change. Use sessions_search's sessionKey, messageId and sessionId, or a known key/transcript ID and small limit. Search line numbers are not history offsets; never read raw transcript files. 80 KiB: inspect truncation. Page with cursor=olderCursor/newerCursor, else offset=nextOffset. Oversized rows stay incomplete. pendingInputs: accepted outside model history. Use pendingBefore=nextBefore; lower limit for richer previews. Cancelled inputs never replay; interrupted stay saved, not retrying. Eligible durable peer sends may requeue at startup.",
         "inputSchema": {
           "properties": {
             "conversationOnly": {
@@ -2029,11 +2039,21 @@
             "cursor": {
               "type": "string"
             },
+            "failuresOnly": {
+              "description": "Only known command failures (view=exec).",
+              "type": "boolean"
+            },
             "includeTools": {
               "type": "boolean"
             },
             "limit": {
               "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "matchLimit": {
+              "description": "Activity views: seek older from tail or olderCursor until at least this many matches. Whole pages may overshoot. Source page size: limit (default 32, capped at 64). Up to 8 Gateway reads, 256 summed limits.",
+              "maximum": 256,
               "minimum": 1,
               "type": "integer"
             },
@@ -2068,6 +2088,13 @@
             },
             "user": {
               "description": "An admitted participant's requester_profile.id. Omit to use the turn's original requester; selection does not establish human intent or approval.",
+              "type": "string"
+            },
+            "view": {
+              "enum": [
+                "exec",
+                "files"
+              ],
               "type": "string"
             }
           },
@@ -2230,12 +2257,19 @@
       },
       {
         "deferLoading": true,
-        "description": "Send a message to a permitted session on this Gateway by sessionKey/label, or a configured local agent by agentId; sessionKey wins redundant label. Explicit per-agent send destinations can permit messaging without transcript access. A session identifies model context, not an external address. When a new turn starts, its reply reaches you once: inline when available, otherwise as a later inter-session input. Continue with another sessions_send; post to channels with message. Accepted results report target admission as `targetDisposition: \"queued\"` or `\"steered\"`; `delivery.status` is only later reply delivery state, and neither proves target completion. Omit mode to automatically continue your paused native child task; returns runId/taskRunId with task-owned completion instead of an inline wait or watch. Ordinary peer sends start a separate turn. As a supervised child, a send to the parent that receives your final result starts no parent turn and gets no reply: it joins the parent's active run or is recorded in its history for the parent's next turn. A send to your own busy child steers its active run instead of queueing a turn for after it ends; a zero-wait send to an eligible run-scoped target may use its active input queue. An idle recipient or a default self-send starts a new turn; timeoutSeconds bounds waiting for the separately admitted turn’s reply. mode:notify queues ephemeral context for the next turn without waking or starting work (bounded process memory, not a durable inbox). mode:steer injects guidance into an active supported run and never starts idle work. mode:followup always starts a separate turn and preserves its independent reply; it does not resume a paused task. mode:resume requires a paused native child task and rejects watch:true and positive timeoutSeconds. For an exact external destination, use `conversations_list` plus `conversations_send`/`conversations_turn`. Thread chats rejected: target parent channel. Missing configured-agent main created. status \"no_reply\" is terminal, so do not wait for another reply. A timeoutSeconds:0 send that starts a new turn for your existing native child gives this turn a completion to await with sessions_yield, even while queued. watch:true requires status visibility and additionally reports later target-session changes; on a steer it can claim the child's existing pending completion.",
+        "description": "Send a message to a permitted session on this Gateway by sessionKey/label, or a configured local agent by agentId; sessionKey wins redundant label. Explicit per-agent send destinations can permit messaging without transcript access. A session identifies model context, not an external address. A send does not wait for a reply unless you set timeoutSeconds above 0. A peer session's reply comes back only inline, within that wait; otherwise nothing is sent back, so read it later with sessions_history. Your own child's result and a self-send's result still arrive once. Continue with another sessions_send; post to channels with message. Accepted results report target admission as `targetDisposition: \"queued\"` or `\"steered\"`; `delivery.status` is only later reply delivery state, and neither proves target completion. Omit mode to automatically continue your paused native child task; returns runId/taskRunId with task-owned completion instead of an inline wait. A timeoutSeconds:0 send to a busy session joins its active run at the next step, under that run's own permissions, without a separate completion notice; use mode:followup when the work needs its own separate turn. A waiting peer send (timeoutSeconds above 0) starts a separate turn. As a supervised child, a send to the parent that receives your final result starts no parent turn and gets no reply: it joins the parent's active run or is recorded in its history for the parent's next turn. A send to your own busy child steers its active run instead of queueing a turn for after it ends. An idle recipient or a default self-send starts a new turn; timeoutSeconds bounds waiting for the separately admitted turn’s reply. mode:notify queues ephemeral context for the next turn without waking or starting work (bounded process memory, not a durable inbox). mode:steer joins an active run that accepts the input; otherwise it starts a new turn as a zero-wait followup, and targetDisposition reports which happened. mode:followup always starts a separate turn and preserves its independent reply; it does not resume a paused task. mode:resume requires a paused native child task and rejects positive timeoutSeconds. For an exact external destination, use `conversations_list` plus `conversations_send`/`conversations_turn`. Thread chats rejected: target parent channel. Missing configured-agent main created. status \"no_reply\" is terminal, so do not wait for another reply. A timeoutSeconds:0 send that starts a new turn for your existing native child gives this turn a completion to await with sessions_yield, even while queued.",
         "inputSchema": {
           "properties": {
             "agentId": {
               "maxLength": 64,
               "minLength": 1,
+              "type": "string"
+            },
+            "description": {
+              "description": "Optional sender-written preview: one short paragraph of at most 280 characters. Without it, the preview shows the start of the message. The full message remains expandable.",
+              "maxLength": 280,
+              "minLength": 1,
+              "pattern": "\\S",
               "type": "string"
             },
             "label": {
@@ -2276,9 +2310,6 @@
             "user": {
               "description": "An admitted participant's requester_profile.id. Omit to use the turn's original requester; selection does not establish human intent or approval.",
               "type": "string"
-            },
-            "watch": {
-              "type": "boolean"
             }
           },
           "required": [
@@ -2291,13 +2322,13 @@
       },
       {
         "deferLoading": true,
-        "description": "List native subagents, wait for selected runIds, or cancel a runId and its descendants. A wait timeout never cancels execution or consumes completion delivery. Never loop-poll list; check status only on demand, debug, or intervention. Follow each spawn's accepted completion mode.",
+        "description": "List native subagents, or cancel a runId and its descendants. Never loop-poll list; check status only on demand, debug, or intervention. Follow each spawn's accepted completion mode.",
         "inputSchema": {
           "properties": {
             "action": {
+              "description": "Default list. There is no wait action: wait for collector children with agents_wait and their run ids in ids, or end the turn with sessions_yield.",
               "enum": [
                 "list",
-                "wait",
                 "cancel"
               ],
               "type": "string"
@@ -2308,21 +2339,6 @@
             },
             "runId": {
               "type": "string"
-            },
-            "runIds": {
-              "items": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "maxItems": 32,
-              "minItems": 1,
-              "type": "array"
-            },
-            "timeoutSeconds": {
-              "description": "Wait duration in integer seconds, 0–60 (default: 30). Use 0 for a snapshot.",
-              "maximum": 60,
-              "minimum": 0,
-              "type": "integer"
             }
           },
           "type": "object"

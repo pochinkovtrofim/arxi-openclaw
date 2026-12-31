@@ -31,7 +31,6 @@ describe("Claude CLI managed native tools", () => {
 
   it("applies the default, replaced by an agent's own list", () => {
     const selection = { default: ["Workflow", "Agent"], agents: { research: ["Agent"], ops: [] } };
-    // Canonical order keeps equivalent configs on one launch argv and cached prefix.
     expect(resolve(selection, "main")).toEqual(["Agent", "Workflow"]);
     expect(resolve(selection, "research")).toEqual(["Agent"]);
     expect(resolve(selection, "ops")).toEqual([]);
@@ -49,7 +48,6 @@ describe("Claude CLI managed native tools", () => {
       "web_search",
     ]);
     expect(backend.projectNativeToolAuthority?.(["Agent", "Workflow"])).toEqual([]);
-    // Core keeps WebSearch only while the turn's OpenClaw policy offers this capability.
     expect(backend.projectNativeToolAuthority?.(["WebSearch"])).toEqual(["web_search"]);
   });
 
@@ -156,6 +154,34 @@ describe("Claude CLI managed native tools", () => {
       value: { managedNativeTools },
     });
     expect(result.ok).toBe(expected);
+  });
+
+  it("accepts the dedicated owner host's managed Claude Code settings together", () => {
+    const result = validateJsonSchemaValue({
+      schema: manifest.configSchema,
+      value: {
+        managedNativeTools: {
+          default: [
+            "Agent",
+            "Bash",
+            "Read",
+            "Write",
+            "Edit",
+            "Glob",
+            "Grep",
+            "WebFetch",
+            "WebSearch",
+          ],
+        },
+        deferredTools: ["sessions_spawn", "browser", "apps__*"],
+        defaultContextWindow: "1m",
+        contextTokenBudget: 300_000,
+        turnModelOnly: true,
+        subagentModels: { haiku: "claude-haiku-5-5", sonnet: "claude-sonnet-5-6" },
+        historyRecovery: { trustSingleOwnerHost: true },
+      },
+    });
+    expect(result.ok).toBe(true);
   });
 
   it.each<[unknown, boolean]>([

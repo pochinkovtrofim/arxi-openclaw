@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionEventOutcome } from "../auto-reply/reply/session-event-contract.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createAgentAdmissionController } from "./agent-turn/agent-admission-controller.js";
+import { createAgentDedupeLifecycle } from "./agent-turn/agent-dedupe-lifecycle.js";
+import { createAgentTurnIo } from "./agent-turn/io.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import {
   awaitRestartResumeAnswered,
   recordRestartResumeClaim,
 } from "./session-restart-resume-claims.js";
-import { createAgentAdmissionController } from "./agent-turn/agent-admission-controller.js";
-import { createAgentDedupeLifecycle } from "./agent-turn/agent-dedupe-lifecycle.js";
-import { createAgentTurnIo } from "./agent-turn/io.js";
 
 const SESSION_KEY = "agent:main:main";
 
@@ -39,8 +39,8 @@ describe("session restart-resume redelivery claims", () => {
       dedupeLifecycle: createAgentDedupeLifecycle({
         ...common,
         cfg: {},
-        sessionKey: SESSION_KEY,
-        agentId: "main",
+        request: { message: "continue", idempotencyKey: common.runId },
+        suppressVisibleSessionEffects: false,
       }),
       getRequestedSessionKey: () => SESSION_KEY,
       getResolvedSessionKey: () => SESSION_KEY,

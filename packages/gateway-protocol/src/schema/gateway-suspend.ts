@@ -1,13 +1,11 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-// Gateway Protocol schemas for cooperative host suspension.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 const SuspensionTokenSchema = Type.String({ minLength: 1, maxLength: 128, pattern: "\\S" });
 const CountSchema = Type.Integer({ minimum: 0 });
 
-/** Recorded lifecycle sections; absence on older residents means unknown custody. */
 const GatewayWriteCustodySchema = Type.Array(
   closedObject({
     phase: Type.String({ minLength: 1 }),
@@ -16,7 +14,6 @@ const GatewayWriteCustodySchema = Type.Array(
 );
 export type GatewayWriteCustody = Static<typeof GatewayWriteCustodySchema>;
 
-/** Public admission state only; never includes the controller's suspension token. */
 export const GatewaySuspensionSchema = closedObject({
   phase: stringLiteralUnion(["accepting", "preparing", "draining", "prepared"]),
 });
@@ -147,7 +144,6 @@ export const GatewaySuspendResumeResultSchema = closedObject({
   resumed: Type.Boolean(),
 });
 
-/** Arms cleanup, or commits the exact host's shutdown before external native stop. */
 export const GatewaySuspendHandoffParamsSchema = closedObject({
   suspensionId: SuspensionTokenSchema,
   commit: Type.Optional(Type.Literal(true)),
@@ -163,8 +159,6 @@ export const GatewaySuspendHandoffResultSchema = closedObject({
   expiresAtMs: CountSchema,
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type GatewaySuspendBlocker = Static<typeof GatewaySuspendBlockerSchema>;
 export type GatewaySuspendWakeRequirement = Static<typeof GatewaySuspendWakeRequirementSchema>;
 export type GatewaySuspendPrepareParams = Static<typeof GatewaySuspendPrepareParamsSchema>;

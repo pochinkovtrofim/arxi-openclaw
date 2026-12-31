@@ -17,7 +17,6 @@ import {
 } from "./agent-run-user-turn.js";
 import type { AgentTurnContext, AgentTurnPrincipal } from "./types.js";
 
-/** Keep owner-provided policy failures intact across every preaccept preparation phase. */
 export function resolveAgentRunAdmissionError(
   code: Parameters<typeof errorShapeFromError>[0],
   error: unknown,
@@ -33,7 +32,6 @@ export function resolveAgentRunAdmissionError(
       : agentRunErrorShapeFromError(code, error);
 }
 
-/** Join rejected input and preaccept cleanup without losing either failure. */
 export async function releaseFailedAgentRunAdmission(
   userTurn: PreparedAgentRunUserTurn,
   error: unknown,
@@ -59,7 +57,6 @@ export async function releaseFailedAgentRunAdmission(
   throw failure;
 }
 
-/** Revalidate the same prepared admission after each asynchronous preparation step. */
 export function createAgentRunAdmissionRevalidator(options: {
   source: {
     context: AgentTurnContext;
@@ -141,7 +138,6 @@ export function createAgentRunAdmissionRevalidator(options: {
             false,
           );
         }
-        // Abort replay must not publish before pending input has durably settled.
         publishAborted();
         params.assertGatewayWorkAdmissionAllowed();
       } catch (error) {

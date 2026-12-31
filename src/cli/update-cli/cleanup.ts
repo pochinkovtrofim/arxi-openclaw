@@ -1,4 +1,3 @@
-/** Local recovery retirement. This handler never invokes update or Doctor repair. */
 import { confirm } from "@clack/prompts";
 import {
   collectUpdateCleanupInventoryAsync,
@@ -12,6 +11,7 @@ import { resolveStateDir } from "../../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { formatDurationHuman } from "../../infra/format-time/format-duration.js";
 import { defaultRuntime, ExitError, writeRuntimeJson } from "../../runtime.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { parseDurationMs } from "../parse-duration.js";
 import { updateMaintenanceError } from "./update-maintenance-error.js";
@@ -206,14 +206,13 @@ export async function updateCleanupCommand(options: {
     }
     if (report.status === "refused") {
       defaultRuntime.error(
-        "Nothing removed. Review with `openclaw update cleanup --dry-run`; use --yes to acknowledge permanent rollback loss.",
+        `Nothing removed. Review with \`${formatRecoveryCommand("openclaw update cleanup --dry-run")}\`; use --yes to acknowledge permanent rollback loss.`,
       );
       defaultRuntime.exit(1);
     } else if (report.status === "blocked") {
       defaultRuntime.exit(1);
     }
   } catch (error) {
-    // Refusal and blocked outcomes were already rendered above.
     if (error instanceof ExitError) {
       throw error;
     }

@@ -602,6 +602,10 @@ it("keeps a shared model load alive for the callers that did not abort", async (
   b.abort(new Error("B stopped"));
   expect(await joined).toMatchObject({ cause: b.signal.reason });
   hash.resolve("wrong-digest");
-  expect(await late).toMatchObject({ message: expect.stringContaining("Model is not cached") });
+  expect(await late).toMatchObject({
+    message: expect.stringMatching(
+      /Model file is damaged or incomplete.*--method local to download/u,
+    ),
+  });
   expect(sha256).toHaveBeenCalledTimes(1);
 });

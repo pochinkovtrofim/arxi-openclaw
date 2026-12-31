@@ -1,10 +1,7 @@
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  mintMessageActionTurnCapability,
-  resolveMessageActionTurnCapabilityLifetime,
-} from "../message-action-turn-capability.js";
+import { mintMessageActionTurnCapability } from "../message-action-turn-capability.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 
 /**
@@ -31,7 +28,6 @@ export function admitHostCurrentConversationActions(
     sessionKey?: string;
     sessionId?: string;
     delivery: { resolvedChannel?: string; resolvedTo?: string; resolvedAccountId?: string };
-    timeoutSeconds?: number;
   },
 ): string | undefined {
   const messageId = params.admittedMessageId?.trim();
@@ -70,7 +66,6 @@ export function admitHostCurrentConversationActions(
       currentChatType: params.currentChatType,
       currentMessageId: messageId || undefined,
     },
-    ...resolveMessageActionTurnCapabilityLifetime((params.timeoutSeconds ?? 0) * 1000),
   });
   runContext.messageActionTurnCapability = capability;
   runContext.currentChannelId ??= resolvedTo;

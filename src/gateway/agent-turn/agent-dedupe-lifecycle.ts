@@ -58,8 +58,6 @@ export function createAgentDedupeLifecycle(params: {
     if (reserved) {
       return;
     }
-    // A durable retry bypasses terminal cache replay to reconcile its input.
-    // Preserve an exact intentional Stop for the resolved admission guard.
     const previous = readGatewayDedupeEntry({
       dedupe: params.context.dedupe,
       keys: params.agentDedupeKeys,
@@ -73,8 +71,6 @@ export function createAgentDedupeLifecycle(params: {
     const hasCurrentSource = () =>
       hasUnretiredRpcSource(params.runId, params.context.resolveGatewayContext);
     const previousPayload = asOptionalRecord(previous?.payload);
-    // A queued Stop remains final after its source retires. Executed input
-    // reconciles through its durable completion instead of this transient cache.
     const stoppedBeforeExecution =
       previousPayload?.timeoutPhase === "queue" && previousPayload.providerStarted === false;
     if (
@@ -150,15 +146,12 @@ export function createAgentDedupeLifecycle(params: {
     (assertCallerCurrent: (() => void) | undefined) =>
     (error: unknown): undefined => {
       assertCallerCurrent?.();
-      // Preparation refusal must preserve the cached Stop or replacement response.
       if (
         !ownsReservation() &&
         replayAgentTurnIfCached({
           preflight: params,
           context: params.context,
           io: params.io,
-          // A refused reservation may replay only the exact Stop preserved by
-          // this target, never an unrelated or replaced terminal cache entry.
           acceptedOnly:
             params.reconcileDurableInput &&
             !(
@@ -190,8 +183,6 @@ export function createAgentDedupeLifecycle(params: {
       return;
     }
     if (committedResetCompletion) {
-      // Cleanup may follow any failed follow-up admission, not only reset-phase
-      // errors. Reconcile the reset fact without delivering or starting new work.
       const completion = committedResetCompletion;
       const response: AgentTurnFrame = completion.replyError
         ? [false, undefined, completion.replyError]
@@ -235,8 +226,6 @@ export function createAgentDedupeLifecycle(params: {
       params.assertAdmissionCurrent?.();
     } catch {
       const source = getRpcSourceForGateway(params.runId, params.context.resolveGatewayContext);
-      // A canceled execution owner may record its own cancellation, but cannot
-      // replace an explicit Stop publisher or ignore independent authority loss.
       if (!params.assertCancellationCurrent || source?.adapter.projectSessionTerminalPending) {
         return false;
       }
@@ -280,8 +269,6 @@ export function createAgentDedupeLifecycle(params: {
     }
     const previousKey =
       typeof entry.payload.sessionKey === "string" ? entry.payload.sessionKey : undefined;
-    // Routing and the session COMMIT owner publish this attempt's target. Stop
-    // never manufactures a pending-run incarnation from its own row lookup.
     setGatewayDedupeEntries({
       dedupe: params.context.dedupe,
       keys: params.agentDedupeKeys.filter(

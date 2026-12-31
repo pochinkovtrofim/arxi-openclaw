@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import type { FollowupRun } from "./queue.js";
 
-/** Resolves the agent-scoped store that pre-turn compaction writes, from the session key. */
+/** Resolves the agent-scoped store that background compaction writes, from the session key. */
 export function resolveSessionCompactionTarget(params: {
   cfg: OpenClawConfig;
   followupRun: FollowupRun;

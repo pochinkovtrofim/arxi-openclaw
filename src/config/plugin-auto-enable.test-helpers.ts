@@ -28,7 +28,6 @@ export function makeBundledChannelCandidate(params: {
   };
 }
 
-/** Clears auto-enable plugin caches and temp dirs between tests. */
 export function resetPluginAutoEnableTestState(): void {
   clearPluginMetadataLifecycleCaches();
   cleanupTrackedTempDirs(tempDirs);
@@ -54,6 +53,7 @@ type RegistryPlugin = Pick<
   | "id"
   | "channels"
   | "activation"
+  | "enabledByDefault"
   | "autoEnableWhenConfiguredProviders"
   | "modelSupport"
   | "contracts"
@@ -68,6 +68,7 @@ export function makeRegistry(plugins: RegistryPlugin[]): PluginManifestRegistry 
       id: plugin.id,
       channels: plugin.channels,
       activation: plugin.activation,
+      enabledByDefault: plugin.enabledByDefault,
       autoEnableWhenConfiguredProviders: plugin.autoEnableWhenConfiguredProviders,
       modelSupport: plugin.modelSupport,
       contracts: plugin.contracts,

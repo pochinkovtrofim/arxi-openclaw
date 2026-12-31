@@ -24,6 +24,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { retireIdleOpenClawStateReadWorkers } from "../state/openclaw-state-read-worker.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import {
   type OpenClawTestState,
   withOpenClawTestState,
@@ -34,16 +35,12 @@ import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 import { preserveDoctorOriginalState } from "./doctor-original-capture.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 function withDoctorRehearsalState<T>(run: (state: OpenClawTestState) => Promise<T>): Promise<T> {
   return withOpenClawTestState({ scenario: "minimal" }, (state) => {
     const cleanup = state.cleanup;
     let cleanupPromise: Promise<void> | undefined;
-    // Rehearsal TMPDIR contains the retained broker's socket. Keep it until native custody joins.
     state.cleanup = () =>
       (cleanupPromise ??= Promise.resolve().then(async () => {
         await state.restoreEnv();
@@ -116,8 +113,6 @@ it("keeps config and declared plugin resources while excluding disposable core i
         const sourceBytes = await Promise.all(
           [shared, agent, pluginDatabase, skill].map((file) => fs.readFile(file)),
         );
-        // Synthetic declarations isolate plugin execution; discovery, native custody,
-        // snapshots, file traversal, manifests and publication use production code.
         const warning = {
           kind: "undeclared-migration-resources" as const,
           pluginId: "synthetic-legacy",

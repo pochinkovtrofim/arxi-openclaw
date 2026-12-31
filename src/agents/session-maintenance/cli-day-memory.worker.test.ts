@@ -22,8 +22,7 @@ import { registerAgentTurnSourceAdmission } from "../../gateway/agent-turn/agent
 import type { registerChatAbortController } from "../../gateway/chat-abort.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
-import { preparePluginDoctorContractModules } from "../../plugins/doctor-contract-preparation.js";
-import { applyPluginDoctorCompatibilityMigrations } from "../../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../../plugins/doctor-contract-registry.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -557,9 +556,12 @@ it.each([
   async ({ next, summaries }) => {
     runCliAgent.mockResolvedValue(summaryReply);
     await withClaudeCodeChat(200_000, async ({ endTurn, boundaries, startWith }) => {
-      const anthropic = { config: claudeCfg, pluginIds: ["anthropic"] };
-      await preparePluginDoctorContractModules({ ...anthropic, surfaces: ["configRepair"] });
-      const { config: repaired } = applyPluginDoctorCompatibilityMigrations(claudeCfg, anthropic);
+      const contracts = await readPluginDoctorContracts({
+        config: claudeCfg,
+        pluginIds: ["anthropic"],
+        surface: "configRepair",
+      });
+      const { config: repaired } = contracts.applyCompatibilityMigrations(claudeCfg);
       expect(repaired.agents?.defaults?.models).toHaveProperty(["anthropic/*"]);
       await startWith(repaired);
       endTurn();

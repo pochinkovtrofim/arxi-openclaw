@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCodeModeCatalogBindings } from "./code-mode-catalog.js";
+import { createCodeModeCatalogProjection } from "./code-mode-catalog.js";
 import type { CatalogSource } from "./tool-search-protocol.js";
 
 const entry = (id: string, source: CatalogSource = "openclaw") => ({
@@ -8,6 +8,10 @@ const entry = (id: string, source: CatalogSource = "openclaw") => ({
   name: id.split(":").at(-1)!,
   description: id,
 });
+
+const createCodeModeCatalogBindings = (
+  entries: Parameters<typeof createCodeModeCatalogProjection>[0],
+) => createCodeModeCatalogProjection(entries).bindings;
 
 const names = (bindings: ReturnType<typeof createCodeModeCatalogBindings>) =>
   Object.fromEntries(

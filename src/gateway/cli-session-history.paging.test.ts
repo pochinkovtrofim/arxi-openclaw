@@ -151,6 +151,105 @@ function readPreparedPage(
   });
 }
 
+it.each([
+  ["covered", ["saved"]],
+  ["indented prefix", ["prefix", "saved"]],
+  ["mixed prefix", ["prefix", "saved"]],
+  ["multiple text blocks", ["saved"]],
+  ["trailing thinking", ["saved"]],
+  ["interleaved thinking", ["checkpoint", "saved"]],
+  ["later repetition", ["earlier", "saved", "later"]],
+  ["last block only", ["prefix", "saved"]],
+  ["partial", ["prefix", "saved"]],
+  ["another response", ["prefix", "saved"]],
+  ["another session", ["prefix", "answer", "saved"]],
+  ["another answer", ["prefix", "saved"]],
+] as const)(
+  "reconciles the native prefix of a completed Claude answer: %s",
+  async (mode, expected) => {
+    await withPagingHistory("cli-complete", async (fixture) => {
+      const trailing =
+        mode === "trailing thinking" || mode === "last block only" || mode === "mixed prefix";
+      const saved = local(
+        "saved",
+        mode === "later repetition" ? "earlier" : null,
+        mode === "another answer" || mode === "last block only" ? "Ready." : "Status:Ready.",
+        3000,
+      );
+      await fixture.setEvents([
+        ...(mode === "later repetition" ? [local("earlier", null, "Ready.", 500)] : []),
+        {
+          ...saved,
+          message: {
+            ...saved.message,
+            idempotencyKey: "cli-assistant:finished",
+            __openclaw: cliMeta(
+              trailing ? "checkpoint" : "answer",
+              mode === "another session" ? "another-cli" : fixture.nativeId,
+            ),
+          },
+        },
+      ]);
+      const block = (uuid: string, id: string, text: string) =>
+        JSON.stringify({
+          type: "assistant",
+          uuid,
+          timestamp: new Date(1000).toISOString(),
+          message: {
+            role: "assistant",
+            id,
+            content:
+              mode === "multiple text blocks" && uuid === "prefix"
+                ? [
+                    { type: "text", text: "Sta" },
+                    { type: "text", text: "tus:" },
+                  ]
+                : [
+                    ...(mode === "mixed prefix" && uuid === "prefix"
+                      ? [{ type: "thinking", thinking: "Internal." }]
+                      : []),
+                    { type: "text", text },
+                  ],
+          },
+        });
+      const lines = [
+        block(
+          "prefix",
+          mode === "another response" ? "previous" : "same",
+          mode === "indented prefix" ? "    Status:" : "Status:",
+        ),
+      ];
+      if (mode !== "partial") {
+        lines.push(block("answer", "same", "Ready."));
+      }
+      if (mode === "later repetition") {
+        lines.push(native("later", "Ready.", 4000));
+      }
+      if (trailing || mode === "interleaved thinking") {
+        lines.splice(
+          trailing ? lines.length : 1,
+          0,
+          JSON.stringify({
+            type: "assistant",
+            uuid: "checkpoint",
+            timestamp: new Date(2000).toISOString(),
+            message: {
+              role: "assistant",
+              id: "same",
+              content: [{ type: "thinking", thinking: "Internal." }],
+            },
+          }),
+        );
+      }
+      await fs.writeFile(fixture.filePath, lines.join("\n"));
+      const page = await fixture.owner.run(fixture.target.database, () =>
+        readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
+      );
+      expect(page.messages.map(readChatHistoryMessageId)).toEqual(expected);
+    });
+  },
+);
+
 it("pages past native interrupts without consuming an identical canonical human turn", async () => {
   await withPagingHistory("cli-interrupts", async (fixture) => {
     const { scope, entry, readers, filePath, homeDir } = fixture;
@@ -203,6 +302,44 @@ it("pages past native interrupts without consuming an identical canonical human 
       });
     });
   });
+});
+
+it("keeps unrelated local bodies out of the Claude index without losing shared turns", () => {
+  using open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  const index = new CliSessionHistoryIndex();
+  try {
+    const database = expectDefined(open.mock.results[0]?.value, "temporary history database");
+    const pages = () => Number(database.prepare("PRAGMA page_count").get()?.page_count);
+    const initial = pages();
+    const shared = { role: "assistant", content: "Shared answer", timestamp: 2 };
+    index.appendImported(shared);
+    index.appendImported({ role: "assistant", content: "Only in Claude", timestamp: 3 });
+    index.appendLocal([
+      { seq: 1, message: { role: "user", content: "x".repeat(512 * 1024), timestamp: 1 } },
+      { seq: 2, message: shared },
+    ]);
+    index.finish();
+    expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([1, 2, null]);
+    expect(index.count).toBe(3);
+    const pageSize = Number(database.prepare("PRAGMA page_size").get()?.page_size);
+    expect((pages() - initial) * pageSize).toBeLessThan(128 * 1024);
+  } finally {
+    index.close();
+  }
+});
+
+it("matches shared Claude turns when local rows arrive first", () => {
+  const index = new CliSessionHistoryIndex();
+  try {
+    const shared = { role: "assistant", content: "Shared answer", timestamp: 2 };
+    index.appendLocal([{ seq: 1, message: shared }]);
+    index.appendImported(shared);
+    index.finish();
+    expect(index.rows(0, 1).map((row) => row.local_seq)).toEqual([1]);
+    expect(index.count).toBe(1);
+  } finally {
+    index.close();
+  }
 });
 
 it("rebuilds the CLI history index only for a change to its own transcript", async () => {
@@ -273,7 +410,6 @@ it("serves a captured history prefix while both transcripts append and observes 
       ),
     );
     await fs.writeFile(filePath, native("external-prefix"));
-    // Append after the real byte limit is captured, but before the native reader opens the file.
     const resolveSource = claudeSource.resolveClaudeCliHistorySource;
     using capture = vi.spyOn(claudeSource, "resolveClaudeCliHistorySource");
     capture.mockImplementationOnce(async (params) => {

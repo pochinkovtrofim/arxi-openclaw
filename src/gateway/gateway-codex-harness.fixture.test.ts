@@ -48,11 +48,12 @@ describe("native Codex fixture boundaries", () => {
           CODEX_API_KEY: "synthetic-codex-key",
           CEREBRAS_API_KEY: "synthetic-cerebras-key",
           GROQ_API_KEY: "synthetic-groq-key",
+          UNLISTED_PROVIDER_TOKEN: "synthetic-provider-token",
           OPENAI_BASE_URL: baseUrl,
         },
         async () => {
           using stagedCleanup = new DisposableStack();
-          const staged = withIsolatedTestHome({ loadProfileEnv: false });
+          const staged = await withIsolatedTestHome({ loadProfileEnv: false });
           stagedCleanup.defer(() => staged.cleanup());
           const callerHome = process.env.HOME;
           await using instanceCleanup = new AsyncDisposableStack();
@@ -73,6 +74,8 @@ describe("native Codex fixture boundaries", () => {
           expect(instance.env.CODEX_API_KEY).toBeUndefined();
           expect(instance.env.CEREBRAS_API_KEY).toBeUndefined();
           expect(instance.env.GROQ_API_KEY).toBeUndefined();
+          expect(instance.env.UNLISTED_PROVIDER_TOKEN).toBeUndefined();
+          expect(instance.env.OPENCLAW_GATEWAY_TOKEN).toBe("fixture-gateway-token");
           expect(instance.env.OPENAI_BASE_URL).toBe(
             authMode === "api-key" && baseUrl.trim() ? baseUrl : undefined,
           );

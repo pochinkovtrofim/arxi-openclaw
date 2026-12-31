@@ -29,7 +29,6 @@ export type PluginHookBeforeToolCallResult = {
     scope?: ApprovalScope;
     severity?: "info" | "warning" | "critical";
     timeoutMs?: number;
-    /** Override timeout text and return the timeout as a blocked tool result. */
     timeoutReason?: string;
     /** End the wait as its timeout would when the Owner writes into the waiting run. */
     endOnOwnerInput?: boolean;

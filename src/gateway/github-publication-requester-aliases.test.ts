@@ -1,4 +1,3 @@
-// Register shared transport mocks before production publication owners load.
 // oxfmt-ignore
 import {
     installGitHubPublicationTestHarness,

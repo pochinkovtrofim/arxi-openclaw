@@ -5,8 +5,8 @@ import { applyUnsetPathsForWrite } from "../config/config-path-mutation.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runInitialConfigWriteHealth } from "../flows/doctor-health-contribution-runners.config.js";
+import { doctorHomeWithPlugin } from "./doctor-bundled-plugin.test-support.js";
 import { prepareDoctorContext } from "./doctor-config-flow.test-support.js";
-import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import { createDoctorPrompter, type DoctorOptions } from "./doctor-prompter.js";
 
 const confirm = vi.hoisted(() => vi.fn());
@@ -67,8 +67,22 @@ const config = {
   models: { providers: { ollama: provider, "ollama-cloud": direct } },
 } satisfies OpenClawConfig;
 
+const withOllamaHome = doctorHomeWithPlugin({
+  id: "ollama",
+  providers: ["ollama", "ollama-cloud"],
+  modelCatalog: {
+    providers: {
+      "ollama-cloud": {
+        api: direct.api,
+        baseUrl: direct.baseUrl,
+        models: [row("kimi-k3"), row("kimi-k2.6", 262_144)],
+      },
+    },
+  },
+});
+
 it("removes only the individually confirmed Ollama Cloud output cap from saved config", () =>
-  withDoctorConfigPreflightHome(async (home) => {
+  withOllamaHome(async (home) => {
     const configPath = await writeOpenClawConfig(home, config);
     const prompts: string[] = [];
     confirm.mockImplementation(({ message, initialValue }) => {

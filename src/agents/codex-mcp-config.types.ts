@@ -3,7 +3,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpDiagnostic } from "../plugins/bundle-mcp.types.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 
-/** Codex app-server `mcp_servers` config map. */
 export type CodexMcpServersConfig = Record<string, Record<string, unknown>>;
 
 export type CodexBundleMcpThreadConfig = {
@@ -13,7 +12,6 @@ export type CodexBundleMcpThreadConfig = {
   diagnostics: BundleMcpDiagnostic[];
   evaluated: boolean;
   fingerprint?: string;
-  /** Enabled static servers across bundle defaults and owner config. */
   staticServerNames: string[];
   /** Enabled requester/resolver-backed servers excluded from native thread config. */
   requesterScopedServerNames: string[];
@@ -24,7 +22,12 @@ export type CodexBundleMcpThreadConfig = {
 export type LoadCodexBundleMcpThreadConfigParams = {
   workspaceDir: string;
   agentId?: string;
-  /** Read-only initialization cannot provision data directories or requester transports. */
+  oauthProjection?: {
+    agentDir?: string;
+    allowLiteralOAuthProjection: boolean;
+    onServerUnavailable?: (serverName: string, error: unknown) => void;
+    signal?: AbortSignal;
+  };
   preparationOnly?: true;
   cfg?: OpenClawConfig;
   toolsEnabled?: boolean;

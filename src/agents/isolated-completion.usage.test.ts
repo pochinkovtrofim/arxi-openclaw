@@ -1,7 +1,9 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -10,10 +12,11 @@ import {
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
-import { IsolatedCompletionError } from "./isolated-completion-output.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 import * as fixtures from "./isolated-completion.test-support.js";
 import * as modelsConfigState from "./models-config-state.js";
+import type { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 const mocks = fixtures.isolatedCompletionMocks;
 const completePrepared = vi.hoisted(() => vi.fn());
 // mock-isolation: Supply returned provider messages; keep the host result and authority fences real.
@@ -287,6 +290,51 @@ it.each(["accepted", "retired", "aborted"] as const)(
     ]);
   },
 );
+
+it.each(["resolved", "rejected"] as const)(
+  "clears the transport deadline after a %s host completion",
+  async (outcome) => {
+    const failure = new Error("fixture transport failed");
+    let transportSignal: AbortSignal | undefined;
+    completePrepared.mockImplementation(
+      async ({ options }: Parameters<typeof completeWithPreparedSimpleCompletionModel>[0]) => {
+        transportSignal = options?.signal;
+        if (outcome === "rejected") {
+          throw failure;
+        }
+        return fixtures.isolatedReply().assistant;
+      },
+    );
+    registerCompletion((params) => runHostPreparedIsolatedCompletion({ ...params, timeoutMs: 10 }));
+
+    const pending = runOwnedCompletion();
+    if (outcome === "rejected") {
+      await expect(pending).rejects.toBe(failure);
+    } else {
+      await expect(pending).resolves.toMatchObject({ text: "done" });
+    }
+    await delay(30);
+    expect(transportSignal?.aborted).toBe(false);
+  },
+);
+
+it("aborts a pending host completion when its transport deadline expires", async () => {
+  completePrepared.mockImplementation(
+    async ({ options }: Parameters<typeof completeWithPreparedSimpleCompletionModel>[0]) => {
+      const signal = options?.signal;
+      assert(signal);
+      await once(signal, "abort");
+      signal.throwIfAborted();
+    },
+  );
+  registerCompletion((params) => runHostPreparedIsolatedCompletion({ ...params, timeoutMs: 10 }));
+
+  const controller = new AbortController();
+  await expect(runOwnedCompletion({ abortSignal: controller.signal })).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  expect(controller.signal.aborted).toBe(false);
+});
 
 it("retains each profile attempt rather than deduplicating the whole completion", async () => {
   fixtures.prepareQuotaProfiles();

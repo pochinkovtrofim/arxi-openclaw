@@ -5,6 +5,7 @@ import {
   bindUnlinkedChannelRequester,
 } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
+import { buildInboundSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import type { ChannelOperatorDenial } from "../../gateway/channel-operator-authority.js";
 import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
@@ -43,11 +44,6 @@ type HostContextParams = {
 };
 type MaybePromise<T> = T | Promise<T>;
 
-/**
- * Build the context in the conversation, route and sender the host admitted. Plugin values are
- * kept only where they already name the admitted fact, so their own types (numeric thread ids)
- * and route carriers stay unchanged.
- */
 function admittedContextParams<Params extends HostContextParams>(
   params: Params,
   admitted: AdmittedChannelIngressScope,
@@ -93,7 +89,6 @@ function admittedContextParams<Params extends HostContextParams>(
   };
 }
 
-/** Wrap the ordinary builder with the private bundled-channel evidence binding. */
 export function createHostChannelInboundEventContextBuilder<
   Params extends HostContextParams,
   Built extends MsgContext,
@@ -129,7 +124,6 @@ export function createHostChannelInboundEventContextBuilder<
               prepareSessionParticipantInput(built, input.identity, input.promptedAt);
             }
           }
-          // Publication remains single-source; ordinary ingress can renew without a public audience.
           const publication = batch.length === 1 ? batch[0]?.childSessionPublication : undefined;
           if (publication) {
             const gateway = owner.resolveGatewayContext?.();
@@ -173,8 +167,6 @@ export function createHostChannelInboundEventContextBuilder<
             return;
           }
           const requester = batch.at(-1)?.requesterProfile;
-          // Retain an actual absent linkage result, not the later absence of a live grant.
-          // Mixed/batched ingress keeps ordinary explicit-user validation.
           if (
             batch.length === 1 &&
             principal &&
@@ -204,7 +196,6 @@ export function createHostChannelInboundEventContextBuilder<
           const linked =
             sameRequester && batch.every((input) => input?.requesterProfile?.isCurrent());
           if (linked && requester) {
-            // Retain the remote provenance and record the attested human contribution too.
             for (const input of batch) {
               if (input) {
                 prepareSessionParticipantInput(
@@ -233,7 +224,16 @@ export function createHostChannelInboundEventContextBuilder<
               ...admitted,
               getRuntimeConfig: () => gateway.getRuntimeConfig(),
             });
-          // A linked sender runs under its role or not at all; it never falls back to unlinked.
+          if (operatorAuthority?.rolePolicy?.sandboxRequired) {
+            const creation = buildInboundSessionCreationStamp(built);
+            built.SessionCreation = {
+              ...(built.SessionCreation ?? {
+                via: creation.createdVia,
+                actor: creation.createdActor,
+              }),
+              sandbox: "required",
+            };
+          }
           const operator =
             operatorAuthority ??
             links.find((link): link is ChannelOperatorDenial => link?.state === "denied") ??
@@ -270,7 +270,6 @@ export function createHostChannelInboundEventContextBuilder<
             channelPrincipal: ownerPrincipal,
             recoveryReference: authority.recoveryReference,
             operatorAuthority,
-            // The owner decision above is fixed at admission; only the ingress lifetime ends it.
             isCurrent: () => owner.isLive() && owner.resolveGatewayContext?.() === gateway,
           });
         };

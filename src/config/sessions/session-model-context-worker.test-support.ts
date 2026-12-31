@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { on } from "node:events";
 import { Worker } from "node:worker_threads";
 import {
   captureSqliteDatabaseAdmissions,
@@ -46,19 +46,18 @@ export async function readModelContextInWorker(
     },
   );
   trackSqliteDatabaseAdmissionWorker(worker);
-  const exited = once(worker, "exit");
   try {
     const results: CompactedContextWorkerResult = [];
     let remaining = input.requests.length;
-    for (let index = 0; remaining > 0; index++) {
-      const [message] = await once(worker, "message");
+    for await (const [message] of on(worker, "message", { close: ["exit"] })) {
       const result = message as CompactedContextWorkerResult[number];
+      const index = results.length;
       results.push(result);
       const next = await afterRead?.(index, result);
       remaining += next ? 0 : -1;
       worker.postMessage(next ?? undefined, []);
     }
-    await exited;
+    assert.equal(remaining, 0, "Transcript worker exited with unanswered reads");
     return results;
   } finally {
     await worker.terminate();

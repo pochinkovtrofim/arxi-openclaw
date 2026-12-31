@@ -9,6 +9,7 @@ export type ToolHookRequesterSource = {
   chatType?: string;
   senderId?: string | null;
   senderIsOwner?: boolean;
+  memberRoleIds?: readonly string[];
   agentAccountId?: string;
   messageChannel?: string;
   messageProvider?: string;
@@ -51,6 +52,7 @@ export function buildToolHookRequester(
     ...(source.agentAccountId ? { accountId: source.agentAccountId } : {}),
     ...(senderId ? { senderId } : {}),
     ...(source.senderIsOwner !== undefined ? { senderIsOwner: source.senderIsOwner } : {}),
+    ...(source.memberRoleIds?.length ? { roleIds: Object.freeze([...source.memberRoleIds]) } : {}),
   } satisfies PluginHookToolRequesterContext;
   return Object.keys(requester).length > 0 ? requester : undefined;
 }

@@ -1,7 +1,3 @@
-/**
- * Plugin-registered MCP connection resolvers: lookup and per-requester resolve.
- * Resolved url/headers are credentials — never log, fingerprint, or persist them.
- */
 import crypto from "node:crypto";
 import { filterStringRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -47,14 +43,12 @@ function retainResolverObservation(
     try {
       authority.assertCurrent();
     } catch (error) {
-      // The live assertion can run inside admission diagnostics; never leak provider credentials.
       throw new McpConnectionAuthorityError(
         isRecord(error) && error.code === "MCP_AUTHORIZATION_RETIRED" ? "retired" : "unavailable",
       );
     }
   };
   return {
-    // An opaque grant is unique only within its issuing connector, not across plugins.
     authorizationId: JSON.stringify([issuer.pluginId, issuer.serverName, authorizationId]),
     assertCurrent,
     revalidate: async () => {
@@ -72,7 +66,6 @@ function retainResolverObservation(
         );
         assertCurrent();
       } catch (error) {
-        // Resolver errors may contain credentials. Preserve only the public authority disposition.
         throw new McpConnectionAuthorityError(
           isRecord(error) && error.code === "MCP_AUTHORIZATION_RETIRED" ? "retired" : "unavailable",
         );
@@ -97,7 +90,6 @@ type McpServerConnectionResolverEntry = OpenClawPluginMcpServerConnectionResolve
   pluginId: string;
 };
 
-/** Per-server bound on plugin resolve(); stalled providers must not hang getOrCreate. */
 const MCP_CONNECTION_RESOLVER_TIMEOUT_MS = 10_000;
 /**
  * How long a full-set requester runtime may skip re-resolve while active.
@@ -144,17 +136,8 @@ export function resolveMcpConnectionRevalidateMs(): number {
   return MCP_CONNECTION_REVALIDATE_MS;
 }
 
-/**
- * Ephemeral per-process HMAC key for connection digests. Never exported, logged,
- * or persisted — dies with the process so digests are not offline-guessable.
- */
 let connectionDigestKey: Buffer | undefined;
 
-/**
- * Ephemeral keyed digest of resolved connection material for rotation detection.
- * HMAC-SHA256 with a process-local random key — not a plain hash of credentials.
- * Never log or persist the preimage (urls/headers) or the key.
- */
 export function hashMcpResolvedConnections(
   connections: ReadonlyMap<string, McpServerConnectionResolved>,
 ): string {
@@ -179,7 +162,6 @@ class McpResolverTimeoutError extends Error {
   }
 }
 
-/** Returns registered connection resolvers keyed by server name (deterministic order). */
 function listMcpServerConnectionResolversByServerName(): Map<
   string,
   McpServerConnectionResolverEntry
@@ -232,8 +214,6 @@ export function partitionMcpServersByConnectionScope<T>(mcpServers: Record<strin
     const server = isRecord(rawServer) ? rawServer : undefined;
     const oauth = server && isRecord(server.oauth) ? server.oauth : undefined;
     if (server?.auth === "oauth" && oauth?.identity === "per-requester") {
-      // Config-declared requester OAuth must stay out of anonymous/static runs.
-      // Resolver lookup here would erase OAuth and could expose a shared connection.
       requesterScopedServerNames.push(serverName);
       oauthRequesterServerNames.push(serverName);
       continue;
@@ -245,8 +225,6 @@ export function partitionMcpServersByConnectionScope<T>(mcpServers: Record<strin
     }
     staticServerEntries.push([serverName, rawServer]);
   }
-  // Data-property construction preserves every own key from unvalidated inputs,
-  // including "__proto__", without invoking Object.prototype's legacy setter.
   const staticServers = Object.fromEntries(staticServerEntries);
   return {
     staticServers,
@@ -256,24 +234,14 @@ export function partitionMcpServersByConnectionScope<T>(mcpServers: Record<strin
   };
 }
 
-/**
- * Debug-proxy capture and log redaction match registered exact values, not
- * header names alone. Resolver output is credential material (auth headers,
- * signed-URL query tokens), so register it before it can reach any transport.
- */
 function registerResolvedConnectionSecrets(connection: McpServerConnectionResolved): void {
   for (const value of Object.values(connection.headers ?? {})) {
     registerSecretValueForRedaction(value);
-    // Scheme-prefixed values ("Bearer <token>"): the bare token can appear
-    // alone in captured payloads, so register it separately.
     const bareToken = value.trim().split(/\s+/).at(-1);
     if (bareToken && bareToken !== value) {
       registerSecretValueForRedaction(bareToken);
     }
   }
-  // The full resolved URL is itself credential material (session/signed paths,
-  // e.g. /sessions/<token>/mcp): transport connect errors from fetch/undici
-  // embed it verbatim, so exact-value registration must cover the whole string.
   registerSecretValueForRedaction(connection.url);
   try {
     const url = new URL(connection.url);
@@ -283,9 +251,7 @@ function registerResolvedConnectionSecrets(connection: McpServerConnectionResolv
     if (url.password) {
       registerSecretValueForRedaction(url.password);
     }
-  } catch {
-    // Invalid URLs never reach a transport; nothing to redact.
-  }
+  } catch {}
 }
 
 /**
@@ -392,7 +358,6 @@ export async function resolveRequesterScopedMcpConnections(params: {
             { ref: false },
           );
         } catch (error) {
-          // A timed-out resolver may still create an observation; its eventual result owns cleanup.
           if (error instanceof McpResolverTimeoutError) {
             void resolving.then(releaseResolverObservation).catch(() => {
               logWarn("bundle-mcp: late resolver authority cleanup failed");
@@ -465,15 +430,12 @@ export async function resolveRequesterScopedMcpConnections(params: {
         return { serverName, connection };
       } catch (error) {
         if (params.retainAuthority) {
-          // Resolver errors may contain credentials; do not retain the untrusted cause.
           throw new McpConnectionAuthorityError(
             isRecord(error) && error.code === "MCP_AUTHORIZATION_RETIRED"
               ? "retired"
               : "unavailable",
           );
         }
-        // External plugin boundary: never fail the whole MCP run for one resolver.
-        // Fixed classification only — no dynamic error text (plugin-controlled / secret-bearing).
         const kind =
           error instanceof McpResolverTimeoutError ? "resolver timeout" : "resolver error";
         params.onUnavailable?.({
@@ -495,7 +457,6 @@ export async function resolveRequesterScopedMcpConnections(params: {
       }
     }),
   );
-  // Assemble in sorted name order for deterministic map iteration.
   for (const entry of settled) {
     if (entry) {
       resolved.set(entry.serverName, entry.connection);
@@ -504,10 +465,6 @@ export async function resolveRequesterScopedMcpConnections(params: {
   return resolved;
 }
 
-/**
- * Apply resolved connection fields for transport construction only.
- * Does not mutate the original static config object.
- */
 export function applyMcpConnectionOverride(
   rawServer: unknown,
   override: McpServerConnectionResolved,
@@ -521,8 +478,6 @@ export function applyMcpConnectionOverride(
   }
   const transport = resolveConfiguredMcpTransport(base);
   base.transport = !transport || transport === "stdio" ? "streamable-http" : transport;
-  // Resolver-supplied headers are the auth surface; strip static OAuth so the
-  // transport layer does not drop Authorization from overrides.
   delete base.auth;
   delete base.oauth;
   delete base.type;
@@ -531,10 +486,6 @@ export function applyMcpConnectionOverride(
   return base;
 }
 
-/**
- * Fingerprint shape for requester-scoped servers: identity + filters only.
- * Never includes resolved or static url/headers credentials.
- */
 export function redactMcpServersForFingerprint(
   mcpServers: Record<string, unknown>,
   requesterScopedServerNames: ReadonlySet<string>,
@@ -579,7 +530,6 @@ export function buildMcpRequesterRuntimeCacheKey(params: {
   runtimeGeneration?: string | null;
   traceId?: string | null;
 }): string {
-  // Composite key for requester-scoped runtimes. Static runtimes keep bare sessionId.
   return JSON.stringify({
     sessionId: params.sessionId,
     messageChannel: normalizeOptionalString(params.messageChannel) ?? "",

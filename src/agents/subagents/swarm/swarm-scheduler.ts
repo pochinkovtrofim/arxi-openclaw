@@ -14,9 +14,7 @@ type SwarmRemovalReason = "cancelled" | "shutdown";
 
 type SwarmLaunch = {
   start: () => Promise<void>;
-  /** True once failure is durable or the row no longer owns queued work. */
   onStartFailure: (error: unknown) => boolean | Promise<boolean>;
-  /** Release preparation only after an abandoned launch can no longer use it. */
   onRemoved?: (reason: SwarmRemovalReason) => Promise<void>;
   lifecycleOwner?: object;
   signal?: AbortSignal;
@@ -67,7 +65,6 @@ function bindSwarmLaunchWork<Args extends unknown[], Result>(
   run: (...args: Args) => Result | Promise<Result>,
   owner?: QueuedSwarmRun,
 ): (...args: Args) => Promise<Result> {
-  // Keep activation identity without re-entering its retired request's work scope.
   return AsyncLocalStorage.bind(async (...args: Args) => {
     const work = new AsyncWorkScope();
     if (owner) {
@@ -95,7 +92,6 @@ function bindSwarmLaunchWork<Args extends unknown[], Result>(
 
 const lanes = new Map<string, SwarmGroupLane>();
 const pendingRemovals = new Set<QueuedSwarmRun>();
-// Releasing capacity does not settle an admission or its failure cleanup.
 const pendingLaunches = new Set<QueuedSwarmRun>();
 const runLocations = new Map<
   string,
@@ -159,7 +155,7 @@ function publishCapacityChange(item: QueuedSwarmRun) {
   const waiting = isSwarmRunWaitingForCapacity(item.runId, item.owner);
   if (waiting !== (item.reportedCapacityWait === true)) {
     item.reportedCapacityWait = waiting;
-    notifyGatewayWorkMetricsChanged();
+    notifyGatewayWorkMetricsChanged({ runId: item.runId });
     item.onCapacityChange?.();
   }
 }
@@ -201,9 +197,7 @@ function finalizeRemovedRun(
       }
       return onRemoved !== undefined;
     };
-    // A retained launch can finish after its triggering request's work scope closes.
     item.removal = getAsyncWorkSignal()?.aborted ? cleanup() : trackAsyncWork(cleanup);
-    // Retire claim waits now; removal still joins the admitted launch and its physical tails.
     item.callbackWork?.beginClose();
     void item.removal.then(
       () => pendingRemovals.delete(item),
@@ -223,7 +217,6 @@ async function startQueuedRun(lane: SwarmGroupLane, item: QueuedSwarmRun, launch
   publishCapacityChange(item);
   publishLaneCapacityChange(lane, false);
   try {
-    // Acquiring capacity and invoking launch are one synchronous dispatch boundary.
     await launch.start();
   } catch (error) {
     // Leader failure before streaming must let the next sibling become the new leader.
@@ -245,8 +238,6 @@ async function startQueuedRun(lane: SwarmGroupLane, item: QueuedSwarmRun, launch
     if (failurePersisted) {
       releaseSwarmRun(item.runId);
     }
-    // An unconfirmed launch keeps its slot until shutdown/recovery; never replay
-    // a launch merely because recording its failure did not succeed.
   }
 }
 
@@ -327,8 +318,6 @@ function ensureLane(params: Parameters<typeof reserveSwarmRun>[0]): SwarmGroupLa
   lanes.set(params.groupId, lane);
   lane.limit = params.maxConcurrent;
   for (const runId of params.activeRunIds) {
-    // A live reservation is newer than a restored active snapshot. Reclassifying
-    // it here would leave its queue node behind and block FIFO admission.
     if (runLocations.has(runId)) {
       continue;
     }
@@ -388,7 +377,6 @@ export function reserveSwarmRun(params: {
   return true;
 }
 
-/** Bind a committed registration without transferring a retained reservation to a replacement. */
 export function bindSwarmRunReservation(
   runId: string,
   owner: object,
@@ -399,17 +387,15 @@ export function bindSwarmRunReservation(
     item.owner = owner;
     reservationRevision++;
     item.onCapacityChange = onCapacityChange;
-    notifyGatewayWorkMetricsChanged();
+    notifyGatewayWorkMetricsChanged({ runId });
     publishCapacityChange(item);
   }
 }
 
-/** Retire derived ownership facts only when reservation ownership changes. */
 export function readSwarmReservationRevision(): number {
   return reservationRevision;
 }
 
-/** Includes held/preactivation work and the launch awaiting Gateway acceptance. */
 export function ownsSwarmRunReservation(runId: string, owner: object): boolean {
   return runLocations.get(runId)?.item?.owner === owner;
 }
@@ -418,7 +404,6 @@ export function listSwarmRunReservationIds(): string[] {
   return [...runLocations.keys()];
 }
 
-/** Preparation, cancellation holds, and already-admitted launches are not slot waits. */
 export function isSwarmRunWaitingForCapacity(runId: string, owner: object): boolean {
   const location = runLocations.get(runId);
   return Boolean(
@@ -430,7 +415,6 @@ export function isSwarmRunWaitingForCapacity(runId: string, owner: object): bool
   );
 }
 
-/** Attach launch work to an existing FIFO reservation. */
 export function activateSwarmRun(
   params: SwarmLaunch & {
     groupId: string;
@@ -484,7 +468,7 @@ export function releaseSwarmRun(runId: string): boolean {
   if (location.item?.owner !== undefined) {
     reservationRevision++;
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged({ runId });
   publishLaneCapacityChange(location.lane, previouslyFull);
   pumpLane(location.lane);
   deleteLaneIfIdle(location.lane);
@@ -503,7 +487,7 @@ function removeQueuedSwarmRun(runId: string): boolean {
   if (location.item.owner !== undefined) {
     reservationRevision++;
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged({ runId });
   void finalizeRemovedRun(location.item);
   publishCapacityChange(location.item);
   pumpLane(location.lane);
@@ -511,7 +495,6 @@ function removeQueuedSwarmRun(runId: string): boolean {
   return true;
 }
 
-/** Retire this Gateway's launch resources while leaving durable queued rows available for restart. */
 export async function closeSwarmScheduler(lifecycleOwner?: object): Promise<void> {
   const items = new Set([...pendingRemovals, ...pendingLaunches]);
   for (const location of runLocations.values()) {
@@ -541,12 +524,10 @@ export async function closeSwarmScheduler(lifecycleOwner?: object): Promise<void
   }
 }
 
-/** True only after launch was invoked (or an already-running slot was restored). */
 export function isSwarmRunActive(runId: string): boolean {
   return runLocations.get(runId)?.state === "active";
 }
 
-/** Carry the group's identity and capacity into execution preparation. */
 export function getSwarmRunExecutionLane(runId: string): CommandLaneConfiguration | undefined {
   const location = runLocations.get(runId);
   if (!location || location.state !== "active") {
@@ -559,7 +540,6 @@ export function getSwarmRunExecutionLane(runId: string): CommandLaneConfiguratio
   };
 }
 
-/** Holds this exact reservation, including preparation that has not activated yet. */
 export function holdQueuedSwarmRun(runId: string) {
   const location = runLocations.get(runId);
   if (location?.state !== "queued") {
@@ -582,7 +562,6 @@ export function holdQueuedSwarmRun(runId: string) {
           onRemoved ? bindSwarmLaunchWork(onRemoved) : undefined,
         ),
       };
-      // Retain rejection for removal without an unhandled rejection before withdrawal.
       void item.preparation.onRemoved.catch(() => {});
       return true;
     },
@@ -598,8 +577,6 @@ export function holdQueuedSwarmRun(runId: string) {
       await item.removal?.catch(() => {});
     },
     withdraw() {
-      // A retained durable kill may withdraw only its never-started reservation.
-      // Reused IDs and lanes must not inherit an older cancellation scope.
       return isCurrent() && removeQueuedSwarmRun(runId);
     },
     async settleCancellation() {

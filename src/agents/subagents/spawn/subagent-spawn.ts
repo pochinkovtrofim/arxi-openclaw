@@ -257,6 +257,7 @@ export async function spawnSubagentDirect(
         targetAgentId,
         childSessionKey,
         label: label || undefined,
+        task: params.task,
         incognito,
         requesterInternalKey,
         parentTarget: requestResolution.resolved.requesterTarget,
@@ -272,7 +273,7 @@ export async function spawnSubagentDirect(
         worktree: params.worktree ? params : undefined,
         admissionPatch: admission.childSessionPatch,
         inheritedToolAllowlist: ctx.inheritedToolAllowlist,
-        inheritedToolDenylist: ctx.inheritedToolDenylist,
+        inheritedToolDenylist: delegation.inheritedToolDenylist,
         inheritedToolPolicySource: ctx.inheritedToolPolicySource,
         delegatedToolPolicy,
         modelPatch: plan.initialSessionPatch,
@@ -302,8 +303,6 @@ export async function spawnSubagentDirect(
     }
     const childEntry = preparedSpawnContext.childEntry ?? initialSession.entry;
     if (childEntry) {
-      // Only preparation's committed entry can advance cleanup ownership. A reread
-      // of the key could capture a reset/rebound successor that this spawn does not own.
       provisionalSessionIdentity = captureSubagentSessionCleanupIdentity(childEntry);
     }
     if (requestThreadBinding) {
@@ -332,8 +331,6 @@ export async function spawnSubagentDirect(
       childSessionOrigin =
         mergeDeliveryContext(bindResult.deliveryOrigin, childSessionOrigin) ?? childSessionOrigin;
     }
-    // Binding owns direct delivery. Resolve once afterward so the launch, child
-    // instructions, and requester receipt cannot disagree about completion.
     const completionMode = params.collect
       ? "collector"
       : requestThreadBinding && spawnMode === "session" && hasBoundThreadDeliveryOrigin
@@ -441,7 +438,7 @@ export async function spawnSubagentDirect(
                   targetAgentId,
                   sandbox: sandboxMode,
                   inheritedToolAllowlist: ctx.inheritedToolAllowlist,
-                  inheritedToolDenylist: ctx.inheritedToolDenylist,
+                  inheritedToolDenylist: delegation.inheritedToolDenylist,
                 }),
                 parentExecutionIdentityToken: readParentExecutionIdentity(ctx),
               },
@@ -559,7 +556,6 @@ export async function spawnSubagentDirect(
         await cleanupCreatedSession(emitLifecycleHooks);
       },
     };
-    // The pipeline now owns initialization, dispatch and registration failures.
     cleanupUnlaunchedSession = undefined;
     const runPipeline = () =>
       runSpawnPipeline({
@@ -690,7 +686,6 @@ export async function spawnSubagentDirect(
       await spawnLifecycle.spawned(childRunId);
     }
 
-    // Publish only after preparation releases its hold and exposes the scheduler's capacity state.
     await swarmReservation?.release();
     emitSessionLifecycleEvent({
       sessionKey: childSessionKey,

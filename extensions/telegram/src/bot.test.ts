@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createEmptyPluginRegistry,
   withPluginRuntimeRegistryScope,
@@ -307,6 +308,7 @@ async function createTelegramPluginCallbackHandler(params: {
     params.pluginRoot ? { pluginRoot: params.pluginRoot } : undefined,
   );
   await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     config: params.config ?? {
       channels: { telegram: openDirect() },
@@ -383,16 +385,24 @@ function pinMediaHostname() {
 }
 
 async function createMessageHandler(
-  options: Omit<Parameters<typeof createTelegramBot>[0], "token"> = {},
+  options: Omit<Parameters<typeof createTelegramBot>[0], "token" | "buildContext"> = {},
 ) {
-  await createTelegramBot({ token: "tok", ...options });
+  await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    ...options,
+  });
   return getOnHandler("message") as (ctx: Record<string, unknown>) => Promise<void>;
 }
 
 async function createCallbackHandler(
-  options: Omit<Parameters<typeof createTelegramBot>[0], "token"> = {},
+  options: Omit<Parameters<typeof createTelegramBot>[0], "token" | "buildContext"> = {},
 ) {
-  await createTelegramBot({ token: "tok", ...options });
+  await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    ...options,
+  });
   return getTelegramCallbackHandlerForTests();
 }
 
@@ -712,10 +722,6 @@ describe("createTelegramBot", () => {
   });
   beforeEach(async () => {
     process.env.TZ = "UTC";
-    // Isolate persistent state from the operator's real ~/.openclaw: assembled
-    // turns resolve session/agent bindings through the state DB, and an ambient
-    // Codex session binding fails its generation reclaim, so the embedded agent
-    // drops the turn without replying and reply-wait tests hang to timeout.
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     telegramTestState = await createOpenClawTestState({
@@ -803,7 +809,7 @@ describe("createTelegramBot", () => {
           loadConfig.mockReturnValue(config);
         }
         await installTelegramPollRegistryForTests(entry);
-        await createTelegramBot({ token: "tok" });
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
         await getTelegramPollAnswerHandlerForTests()({
           update: { update_id: updateId },
           me: botInfo,
@@ -891,7 +897,7 @@ describe("createTelegramBot", () => {
         if (checkMembership) {
           getChatSpy.mockResolvedValueOnce({ status: "left" });
         }
-        await createTelegramBot({ token: "tok" });
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
         await getTelegramPollAnswerHandlerForTests()({
           ...(updateId === undefined ? {} : { update: { update_id: updateId } }),
           pollAnswer,
@@ -914,7 +920,7 @@ describe("createTelegramBot", () => {
         makeTelegramPollRegistryEntry({ pollId: "poll-durable-replay", messageId: 326 }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const update = {
         update_id: 9005,
         poll_answer: pollVote("poll-durable-replay", {
@@ -952,7 +958,7 @@ describe("createTelegramBot", () => {
         }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const poll = { id: "poll-closed", is_closed: true };
       await getTelegramPollHandlerForTests()({
         update: { update_id: 9003, poll },
@@ -974,7 +980,7 @@ describe("createTelegramBot", () => {
         }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const update = {
         update_id: 98082,
         poll_answer: pollVote("poll-read-error", { id: 9, first_name: "Ada" }),
@@ -1124,6 +1130,7 @@ describe("createTelegramBot", () => {
       return [];
     });
     await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
       token: "tok",
       config: makeTelegramConfig({
         dmPolicy: "open",
@@ -1262,7 +1269,7 @@ describe("createTelegramBot", () => {
     });
 
     mockTelegramConfig(makeExecApprovalTelegramConfig());
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
 
     await getTelegramCallbackHandlerForTests()(
       makeCallbackContext("cbq-malformed-reserved-approval", "tga1:e:x:req-1", {
@@ -1635,15 +1642,12 @@ describe("createTelegramBot", () => {
     loadConfig.mockReturnValue(freshConfig);
     const callbackHandler = await createCallbackHandler({ config: startupConfig });
 
-    // The old startup default is no longer the live default, so selecting it
-    // must persist an override instead of being cleared as inherited.
     await callbackHandler(
       makeCallbackContext("cbq-model-fresh-cfg-1", "mdl_sel_openai/gpt-5.4", { message_id: 20 }),
     );
 
     expectModelPin(storePath, "gpt-5.4");
 
-    // A model added after startup must also resolve and become the new user pin.
     await callbackHandler(
       makeCallbackContext("cbq-model-fresh-cfg-2", "mdl_sel_openai/gpt-4.1", {
         date: 1_736_380_801,
@@ -2343,8 +2347,6 @@ describe("createTelegramBot", () => {
 
     it("does not retry plugin-owned callback text skipped by inbound policy", async () => {
       const handler = vi.fn(async () => {
-        // The callback was authorized before this policy change; submitText must
-        // still honor the fresh inbound policy without releasing callback dedupe.
         mockTelegramConfig({
           dmPolicy: "open",
           allowFrom: ["*"],

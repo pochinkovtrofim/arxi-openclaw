@@ -23,6 +23,7 @@ import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
 const order = vi.hoisted(() => ({
   events: [] as string[],
   historyGate: undefined as Promise<void> | undefined,
+  workspaceStarted: undefined as (() => void) | undefined,
   failFirstRead: false,
 }));
 
@@ -61,6 +62,7 @@ vi.mock(import("./attempt-workspace-context.js"), async (original) => {
     ...actual,
     async buildCodexWorkspaceBootstrapContext(...args) {
       order.events.push("workspace-bootstrap:start");
+      order.workspaceStarted?.();
       return await actual.buildCodexWorkspaceBootstrapContext(...args);
     },
   } satisfies typeof actual;
@@ -71,6 +73,7 @@ setupRunAttemptTestHooks({ sessionOwner: null });
 afterEach(() => {
   order.events.length = 0;
   order.historyGate = undefined;
+  order.workspaceStarted = undefined;
   order.failFirstRead = false;
   vi.restoreAllMocks();
 });
@@ -162,12 +165,22 @@ describe("Codex attempt history read", () => {
 
   it("loads workspace files while the history read is still running", async () => {
     const gate = createDeferred<void>();
+    const workspace = createDeferred<void>();
     order.historyGate = gate.promise;
+    order.workspaceStarted = workspace.resolve;
     const run = completeTurn(await runParams());
-    await vi.waitFor(() => expect(order.events).toContain("workspace-bootstrap:start"));
-    expect(order.events).not.toContain("history-read:end");
-    gate.resolve();
-    await run;
+    try {
+      await awaitGateBeforeSettlement(
+        workspace.promise,
+        run,
+        "Codex attempt settled before workspace bootstrap",
+      );
+      expect(order.events).toContain("history-read:start");
+      expect(order.events).not.toContain("history-read:end");
+    } finally {
+      gate.resolve();
+      await run;
+    }
     expect(order.events).toContain("history-read:end");
   });
 

@@ -94,7 +94,6 @@ async function createPersonalAccountSessionFixture() {
     { id: "gpt-5.6-luna", name: "GPT 5.6 Luna", provider: "openai" },
   ];
   const gatewayConfig = await getGatewayConfigModule();
-  // Real account setup can warm config IO before the Gateway fixture applies its workspace.
   gatewayConfig.clearRuntimeConfigSnapshot();
   const cfg = gatewayConfig.getRuntimeConfig();
   const context = modelContext(cfg, catalog, clients);

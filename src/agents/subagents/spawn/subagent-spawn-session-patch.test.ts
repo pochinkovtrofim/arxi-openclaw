@@ -372,7 +372,6 @@ it.each(["sqlite", "json"] as const)(
         agentId: "main",
         projection: "full",
       });
-      // A legacy JSON selector must keep the registered suffix owner's routing.
       if (extension === "json") {
         openOpenClawAgentDatabase({
           agentId: "other",

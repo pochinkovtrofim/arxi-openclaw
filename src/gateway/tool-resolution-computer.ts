@@ -7,11 +7,11 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
  * it, and returns the same final tool list. Absent when policy replaced or removed the built
  * computer, so the caller falls back to a full build.
  */
-export function createPairedComputerRebuild(params: {
+export function createPairedComputerRebuild<T>(params: {
   tools: readonly AnyAgentTool[];
   builtComputer: AnyAgentTool | undefined;
-  finalizeTools: (tools: AnyAgentTool[]) => AnyAgentTool[];
-}): ((prepared: PreparedPairedComputerUse) => AnyAgentTool[] | undefined) | undefined {
+  finalizeTools: (tools: AnyAgentTool[]) => T;
+}): ((prepared: PreparedPairedComputerUse) => T | undefined) | undefined {
   const { tools, builtComputer, finalizeTools } = params;
   const index = builtComputer ? tools.indexOf(builtComputer) : -1;
   if (!builtComputer || index < 0) {

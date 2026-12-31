@@ -74,10 +74,7 @@ export type LiveModelRowProjection<T extends ModelDefinitionConfig = ModelDefini
   fallback: ModelProviderConfig,
 ) => readonly T[];
 
-// Bound untrusted catalogs above known provider sizes without allowing unbounded JSON reads.
 const LIVE_MODEL_CATALOG_BODY_MAX_BYTES = 4 * 1024 * 1024;
-// Shared upstream feeds cover many providers and already exceed the ordinary
-// single-provider ceiling; bound this explicitly without weakening that limit.
 const UPSTREAM_PROVIDER_CATALOG_BODY_MAX_BYTES = 8 * 1024 * 1024;
 const LIVE_MODEL_CATALOG_MAX_PAGES = 50;
 
@@ -105,7 +102,6 @@ function selectLiveModelCatalogRequestApiKey(
   ctx: LiveModelCatalogHeaderContext,
 ): string | undefined {
   return (
-    // Explicit discovery credentials are resolved bytes; only apiKey can be a placeholder.
     readLiveModelCatalogString(ctx.discoveryApiKey) ??
     normalizeLiveModelCatalogRequestApiKey(ctx.apiKey)
   );
@@ -154,7 +150,6 @@ async function readLiveModelCatalogJson(
   });
 }
 
-/** Loads one provider from a shared public metadata feed only when explicitly requested. */
 export async function getCachedUpstreamProviderCatalog(
   params: GetCachedUpstreamProviderCatalogParams,
 ): Promise<UpstreamProviderCatalog | undefined> {
@@ -164,8 +159,6 @@ export async function getCachedUpstreamProviderCatalog(
       : (params.timeoutMs ?? getProviderCatalogDiscoveryBudget()?.timeoutMs ?? 15_000),
     () =>
       getCachedLiveCatalogValue({
-        // Provider ids intentionally stay out of this key: sibling providers share
-        // one upstream document and must not download it once per provider.
         keyParts: ["upstream-provider-catalog", params.endpoint],
         ttlMs: params.ttlMs ?? 300_000,
         signal: params.signal,
@@ -174,7 +167,6 @@ export async function getCachedUpstreamProviderCatalog(
           const remainingMs = budget
             ? budget.deadlineMs - performance.now()
             : (params.timeoutMs ?? 15_000);
-          // Zero disables this feed's own timer, but not an enclosing acquisition.
           const timeoutMs = remainingMs === Infinity ? 0 : Math.floor(remainingMs);
           if (timeoutMs <= 0 && remainingMs !== Infinity) {
             throw new Error("Upstream provider catalog acquisition deadline exceeded");
@@ -256,7 +248,6 @@ function resolveLiveModelCatalogNextPage(
       return { status: "next", url: nextUrl.toString() };
     }
   }
-  // Malformed or cross-origin next URLs may still have a usable same-origin cursor.
   let hasMore = false;
   if (record && record.has_more !== false) {
     const nextCursor = readLiveModelCatalogString(record.next_cursor);

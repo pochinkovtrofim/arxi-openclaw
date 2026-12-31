@@ -1,12 +1,11 @@
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { nativeProcessTestEntrypoints } from "./native-process-runtime.test-support.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterAll);
-const child = fileURLToPath(
-  new URL("./state-migrations.outbound-custody.child.test-support.ts", import.meta.url),
-);
+const child = resolveRuntimeWorkerUrl(nativeProcessTestEntrypoints.outboundCustody);
 
 type Report = {
   mode: string;
@@ -24,7 +23,7 @@ let reports: Report[] = [];
 beforeAll(async () => {
   const stateDir = temporary.make("openclaw-doctor-plugin-custody-");
   const result = await runNodeScript(
-    ["--import", "tsx", child, stateDir, "all"],
+    [...resolveRuntimeWorkerArgv(child), stateDir, "all"],
     {
       ...process.env,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",

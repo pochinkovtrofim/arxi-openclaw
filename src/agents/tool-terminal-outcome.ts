@@ -7,16 +7,36 @@ import {
   peekPreExecutionBlockedToolCall,
 } from "./agent-tools.before-tool-call.state.js";
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
+import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
-import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
-import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
-import type { ToolErrorSummary } from "./tool-error-summary.js";
+import {
+  isToolCallDispatcherName,
+  stripOpenClawMcpToolPrefix,
+  unwrapToolCallForDisplay,
+} from "./tool-display-call.js";
+import {
+  buildToolEffectReceipt,
+  consumeToolReadReceipt,
+  isMissingCatalogTarget,
+  readToolEffectReceipt,
+} from "./tool-effect-receipt.js";
+import {
+  isSuccessfulExecExit,
+  resolveCronExecDenial,
+  type ToolErrorSummary,
+} from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
+import { TOOL_DESCRIBE_RAW_TOOL_NAME, TOOL_SEARCH_RAW_TOOL_NAME } from "./tool-search-protocol.js";
 
 const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
+
+function isToolDiscovery(toolName: string): boolean {
+  const name = normalizeToolPolicyName(stripOpenClawMcpToolPrefix(toolName));
+  return name === TOOL_SEARCH_RAW_TOOL_NAME || name === TOOL_DESCRIBE_RAW_TOOL_NAME;
+}
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
   const details = readToolResultDetails(result);
@@ -38,14 +58,13 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
-/** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
 export function createToolTerminalObserver(
   runId: string,
+  cronWork?: RunModelWorkState,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
-  // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
-  // Inspections and their own errors may settle while a publication is still blocked.
+  let pendingCatalogMiss: ToolErrorSummary | undefined;
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
@@ -70,16 +89,24 @@ export function createToolTerminalObserver(
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    const replaySafe = observation.replaySafe ?? mutation.replaySafe;
+    const readCompleted =
+      observation.toolCallId !== undefined &&
+      consumeToolReadReceipt(observation.result, {
+        runId,
+        toolName: observation.toolName,
+        toolCallId: observation.toolCallId,
+        arguments: executedArguments,
+      }) &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      !mutation.mutatingAction;
+    const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
-    // Steering skips and handled message omissions neither fail nor recover earlier work.
     const preservesFailure =
       (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
       (observation.outcome !== "failure" &&
         observation.toolName === "message" &&
         projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
-    // The dispatcher reports the catalog tool its argument reader resolved, so recovery keys
-    // on the target the dispatcher ran, not on its own reading of the arguments.
     const isDispatch = isToolCallDispatcherName(observation.toolName);
     const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
     const dispatchedToolId = dispatchedTool?.id;
@@ -93,14 +120,35 @@ export function createToolTerminalObserver(
       ? asRecord(readToolResultDetails(targetResult)?.receipt)
       : undefined;
     const requestId = typeof receipt?.requestId === "string" ? receipt.requestId : undefined;
-    if (
-      !preservesFailure &&
-      observation.outcome === "success" &&
-      executionStarted &&
-      requestId &&
-      (receipt?.state === undefined || receipt.state === "published")
-    ) {
-      unresolvedPublications.delete(requestId);
+    if (!preservesFailure && observation.outcome === "success" && executionStarted) {
+      if (cronWork?.pendingCronExecDenial) {
+        const name = normalizeLowercaseStringOrEmpty(observation.toolName);
+        const sameTool =
+          name === normalizeLowercaseStringOrEmpty(cronWork.pendingCronExecDenial.toolName);
+        const sessionId = typeof details?.sessionId === "string" ? details.sessionId : undefined;
+        if (sameTool && details?.status === "running" && sessionId) {
+          const exitReceipt = cronWork.trackCronExecExit?.(sessionId);
+          if (exitReceipt || !cronWork.trackCronExecExit) {
+            (cronWork.cronExecRecoverySessions ??= new Map()).set(sessionId, exitReceipt);
+          }
+        }
+        const matchingProcess =
+          name === "process" && sessionId && cronWork.cronExecRecoverySessions?.has(sessionId);
+        if (
+          (sameTool || matchingProcess) &&
+          details &&
+          isSuccessfulExecExit(details.status, details)
+        ) {
+          cronWork.pendingCronExecDenial = undefined;
+          cronWork.cronExecRecoverySessions = undefined;
+        }
+      }
+      if (requestId && (receipt?.state === undefined || receipt.state === "published")) {
+        unresolvedPublications.delete(requestId);
+      }
+      if (pendingCatalogMiss && !isToolDiscovery(observation.toolName)) {
+        pendingCatalogMiss = undefined;
+      }
     }
     if (!preservesFailure && observation.outcome === "failure") {
       const mutatingAction = executionStarted && mutation.mutatingAction;
@@ -111,7 +159,6 @@ export function createToolTerminalObserver(
         ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments }).name
         : undefined;
       const conflicted = executionStarted && receipt?.state === "conflict" ? requestId : undefined;
-      // A dispatch wraps the displayed target error. Keep the recovery message from its text.
       const conflictMessage =
         isDispatch && conflicted
           ? extractToolErrorMessage({ content: asRecord(targetResult)?.content })
@@ -135,8 +182,17 @@ export function createToolTerminalObserver(
         executionStarted,
         mutatingAction,
       };
+      if (cronWork) {
+        const denial = resolveCronExecDenial(failure);
+        if (denial) {
+          cronWork.pendingCronExecDenial = denial;
+          cronWork.cronExecRecoverySessions = undefined;
+        }
+      }
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
+      } else if (isDispatch && isMissingCatalogTarget(observation.result)) {
+        pendingCatalogMiss = failure;
       } else {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
@@ -144,13 +200,6 @@ export function createToolTerminalObserver(
     } else if (
       !preservesFailure &&
       lastToolError &&
-      // A call to a missing tool did nothing and has no name a retry could reuse, so the
-      // next successful executed call recovers it. A dispatch recovers by its catalog target;
-      // one the catalog did not resolve has no target to retry, so any later dispatch
-      // recovers it. A call to a tool the catalog declares replay-safe (read, web_fetch, ...)
-      // that ran and failed changed nothing, so any later successful executed call recovers
-      // it. Otherwise only the same tool recovers: a failed mutation, a call blocked before it
-      // ran, or a tool with no catalog read-only fact (browser, exec).
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
@@ -166,7 +215,8 @@ export function createToolTerminalObserver(
       lastToolError = undefined;
     }
 
-    const unresolved = unresolvedPublications.values().next().value ?? lastToolError;
+    const unresolved =
+      unresolvedPublications.values().next().value ?? lastToolError ?? pendingCatalogMiss;
     return {
       ...(unresolved ? { lastToolError: unresolved } : {}),
       executionStarted,

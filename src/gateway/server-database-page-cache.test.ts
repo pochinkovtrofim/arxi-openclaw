@@ -1,10 +1,10 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import * as hostMemory from "../infra/host-memory.js";
 import type { PageCacheProgress } from "../infra/sqlite-page-cache.worker.js";
 import { runSqliteReadOnlyOperation } from "../infra/sqlite-readonly-worker.js";
 import {
@@ -14,17 +14,8 @@ import {
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as stateContext from "../state/openclaw-state-worker-context.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { warmGatewayDatabasePageCache } from "./server-database-page-cache.js";
-
-// Use the fixture's libuv readings, not the host's live cgroup controller.
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...fs,
-    readFileSync: (...args: Parameters<typeof fs.readFileSync>) =>
-      args[0] === "/proc/self/cgroup" ? "" : fs.readFileSync(...args),
-  };
-});
 
 // mock-isolation: Test family routing without launching the native page-cache reader.
 vi.mock("../infra/sqlite-readonly-worker.js", async (importOriginal) => ({
@@ -44,34 +35,28 @@ const complete: PageCacheProgress = {
   payloadMessages: 0,
 };
 
-beforeEach(() => {
-  vi.spyOn(os, "freemem").mockReturnValue(1024 ** 3);
-  vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   { state: "postgres", agent: "postgres", warmed: [] },
   { state: "postgres", agent: "sqlite", warmed: ["agent"] },
+  { state: "postgres", agent: "sqlite", warmed: ["agent"], firstAgent: "removed" },
+  { state: "postgres", agent: "sqlite", warmed: [], firstAgent: "replaced" },
   { state: "sqlite", agent: "postgres", warmed: ["state"] },
   { state: "sqlite", agent: "sqlite", warmed: ["state", "agent"] },
   { state: "sqlite", agent: "sqlite", warmed: [], pressure: "before" },
   { state: "sqlite", agent: "sqlite", warmed: ["state"], pressure: "during" },
-] as const)("warms eligible databases ($state/$agent, pressure=$pressure)", async (engines) => {
+] as const)("warms eligible databases ($state/$agent/$pressure/$firstAgent)", async (engines) => {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   const pressure = "pressure" in engines ? engines.pressure : undefined;
-  vi.spyOn(process, "constrainedMemory").mockReturnValue(1024 * 1024 * 1024);
-  const availableMemory = vi
-    .spyOn(process, "availableMemory")
-    .mockReturnValue(pressure === "before" ? 128 * 1024 * 1024 : 1024 * 1024 * 1024);
+  const memoryPressure = vi
+    .spyOn(hostMemory, "isMemoryPressureHigh")
+    .mockReturnValue(pressure === "before");
   const stateDir = dirs.make("gateway-page-cache-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   const statePath = resolveOpenClawStateSqlitePath();
-  const agentPaths = ["first.sqlite", "second.sqlite"].map((name) => path.join(stateDir, name));
+  const firstPath = path.join(stateDir, "first.sqlite");
+  const agentPaths = [firstPath, path.join(stateDir, "second.sqlite")];
   mkdirSync(path.dirname(statePath), { recursive: true });
   writeFileSync(statePath, "");
   const databases = agentPaths.map((agentPath, index) => {
@@ -83,6 +68,13 @@ it.each([
         assertExistingDatabaseIdentity(agentPath, identity.key, identity.birthtime),
     };
   });
+  const firstAgent = "firstAgent" in engines ? engines.firstAgent : undefined;
+  if (firstAgent === "removed") {
+    unlinkSync(firstPath);
+  } else if (firstAgent === "replaced") {
+    renameSync(firstPath, path.join(stateDir, "original.sqlite"));
+    writeFileSync(firstPath, "");
+  }
   const stateAdmission = vi.spyOn(stateContext, "captureOpenClawStateReadContext");
   const read = vi.mocked(runSqliteReadOnlyOperation);
   read.mockReset();
@@ -94,7 +86,7 @@ it.each([
       throw new Error("Expected a complete page-cache pass");
     }
     if (pressure === "during") {
-      availableMemory.mockReturnValue(128 * 1024 * 1024);
+      memoryPressure.mockReturnValue(true);
     }
     return {
       ...complete,
@@ -126,7 +118,10 @@ it.each([
           log,
         }),
     );
-    const paths = { state: [statePath], agent: agentPaths };
+    const paths = {
+      state: [statePath],
+      agent: firstAgent === "removed" ? agentPaths.slice(1) : agentPaths,
+    };
     expect(read.mock.calls.map(([pathname]) => pathname)).toEqual(
       engines.warmed.flatMap((family) => paths[family]),
     );
@@ -146,7 +141,7 @@ it.each([
     expect(stateAdmission).toHaveBeenCalledTimes(
       engines.state === "sqlite" && pressure !== "before" ? 1 : 0,
     );
-    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(firstAgent === "replaced" ? 1 : 0);
   } finally {
     await closeOpenClawStateDatabaseByPathAsync(statePath);
   }

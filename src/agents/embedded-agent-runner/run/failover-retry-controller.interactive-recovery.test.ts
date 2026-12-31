@@ -102,6 +102,37 @@ describe("interactive pre-delivery 529/5xx extended retry ladder", () => {
     },
   );
 
+  it.each([
+    { provider: "openrouter", apiKey: "arxi-host-openrouter-v1", elapsed: 160_000, again: false },
+    { provider: "openrouter", apiKey: "arxi-host-openrouter-v1", elapsed: 1_000, again: true },
+    { provider: "openrouter", apiKey: "personal", elapsed: 160_000, again: true },
+    { provider: "other", apiKey: "arxi-host-openrouter-v1", elapsed: 160_000, again: true },
+  ])(
+    "counts stalled attempts against the outage window only for Ro ($provider, $apiKey, $elapsed)",
+    async ({ provider, apiKey, elapsed, again }) => {
+      vi.useFakeTimers();
+      const controller = createRetryController({
+        runtime: {
+          provider,
+          getApiKeyInfo: () => ({ apiKey, mode: "api-key", source: "fixture" }),
+        },
+      });
+      const timeOut = () => {
+        controller.observeAttempt({
+          providerRetryMaxRetries: undefined,
+          providerRequestTimeoutExplicit: false,
+          hasSuccessfulModelResponse: false,
+        });
+        return settleWithFakeTimers(
+          controller.maybeRetryTransient({ reason: "timeout", code: "504" }),
+        );
+      };
+      expect(await timeOut()).toBe(true);
+      vi.advanceTimersByTime(elapsed);
+      expect(await timeOut()).toBe(again);
+    },
+  );
+
   it("activates the 15s/30s/60s ladder when the 90s unstated outage window elapses", async () => {
     vi.useFakeTimers();
     const controller = createRetryController({
@@ -119,10 +150,11 @@ describe("interactive pre-delivery 529/5xx extended retry ladder", () => {
         delays.push(delayMs);
       },
     });
+    // Only the wait itself counts against the outage window. Time spent executing a
+    // resumed attempt is excluded when no fallback exists.
+    expect(delays).toHaveLength(1);
+    vi.advanceTimersByTime(95_000);
     expect(await settleWithFakeTimers(first)).toBe(true);
-
-    // Advance past MAX_TRANSIENT_RETRY_TIME_MS (90s) while retries keep failing.
-    await vi.advanceTimersByTimeAsync(95_000);
 
     for (let i = 0; i < 3; i += 1) {
       const p = controller.maybeRetryTransient({
@@ -138,11 +170,13 @@ describe("interactive pre-delivery 529/5xx extended retry ladder", () => {
 
     // Caps at 3 extended retries.
     expect(
-      await controller.maybeRetryTransient({
-        reason: "overloaded",
-        preDeliveryInteractive: true,
-        failoverEligible: true,
-      }),
+      await settleWithFakeTimers(
+        controller.maybeRetryTransient({
+          reason: "overloaded",
+          preDeliveryInteractive: true,
+          failoverEligible: true,
+        }),
+      ),
     ).toBe(false);
     expect(delays.slice(-3)).toEqual([15_000, 30_000, 60_000]);
   });

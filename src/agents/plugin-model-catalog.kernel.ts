@@ -25,7 +25,6 @@ export type PluginModelCatalogReplacement = {
   catalogs: PersistedPluginModelCatalog[];
 };
 
-/** The caller owns read admission and connection cleanup. */
 export function readPluginModelCatalogEntries(
   db: EngineConnection,
   scope: string,
@@ -43,8 +42,6 @@ export function readPluginModelCatalogEntries(
   if (pluginIds) {
     query = query.where("key", "in", sqliteStringSet(pluginIds));
   }
-  // SQLite binding normalizes lone surrogates; retain exact JS membership so
-  // such a selector cannot return a replacement-character catalog.
   return executeSqliteQuerySync(db, query).rows.flatMap((row) =>
     row.value_json === null || (allowed && !allowed.has(row.key))
       ? []
@@ -52,7 +49,6 @@ export function readPluginModelCatalogEntries(
   );
 }
 
-/** The admitted worker or Doctor transaction owns the connection and commit. */
 export function replacePluginModelCatalogEntriesInDatabase(params: {
   database: EngineConnection;
   planned: ReadonlyMap<string, string>;
@@ -108,7 +104,6 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
   };
   const queueCacheEntry = (scope: string, pluginId: string, contents: string): void => {
     const bytes = Buffer.byteLength(contents) + Buffer.byteLength(pluginId);
-    // A catalog larger than the byte budget is written alone.
     if (pending.length > 0 && pendingBytes + bytes > CATALOG_WRITE_BATCH_BYTES) {
       upsertCacheEntry();
     }
@@ -170,7 +165,6 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
   }
   return {
     changed,
-    // Match SQLite BINARY and the generated PostgreSQL C collation.
     catalogs: [...existingByPluginId]
       .flatMap(([pluginId, contents]) => (contents === null ? [] : [{ pluginId, contents }]))
       .toSorted((left, right) =>

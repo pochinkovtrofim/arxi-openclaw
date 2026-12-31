@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { onTrustedMessageAuditEventForTest } from "../../audit/message-audit-events.test-support.js";
-import type { ChannelOutboundAdapter, ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import {
   beginConversationDeliveryOperation,
   getConversationDeliveryOperation,
@@ -28,7 +28,6 @@ import {
 import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { PluginHookHandlerMap } from "../../plugins/types.js";
-import { buildConversationRef } from "../../routing/conversation-ref.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
@@ -443,8 +442,6 @@ describe("conversation completion through the real delivery queue", () => {
         if (cleanupStarted) {
           await writer.release();
         }
-        // Gateway has created the operation and captured its target; every real
-        // action/send adapter below must retain those facts through its awaits.
         vi.stubEnv("OPENCLAW_STATE_DIR", replacementRoot);
         return await runMessageAction(input);
       });
@@ -469,7 +466,6 @@ describe("conversation completion through the real delivery queue", () => {
       );
       const { queueId } = custody;
       await custody.writer.entered;
-      // Join the real committed enqueue before checking custody behind the held writer.
       await Promise.race([enqueueCommitted, outcome]);
       await vi.waitFor(() =>
         expect(

@@ -4,9 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { runManagedCommand } from "../../../scripts/lib/managed-child-process.mts";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../infra/runtime-worker-url.js";
+import { sessionNativeProcessEntrypoints } from "./native-process-runtime.test-support.js";
 
-// Eagerly reading 256 MiB of decoded rows and intermediate strings exhausts the
-// production 512 MiB worker. Only the actual accessor/worker boundary proves this.
 it("manually compacts without materializing the full decoded transcript", async () => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "openclaw-compact-memory-"));
   const seeded = path.join(temporary, "seeded");
@@ -16,10 +19,8 @@ it("manually compacts without materializing the full decoded transcript", async 
       bin: process.execPath,
       args: [
         "--max-old-space-size=256",
-        "--import",
-        "./scripts/tsx.mjs",
-        fileURLToPath(
-          new URL("./session-manual-compact-memory.fixture.test-support.ts", import.meta.url),
+        ...resolveRuntimeWorkerArgv(
+          resolveRuntimeWorkerUrl(sessionNativeProcessEntrypoints.manualCompactMemory),
         ),
         seeded,
       ],
@@ -36,7 +37,6 @@ it("manually compacts without materializing the full decoded transcript", async 
         });
       },
     });
-    // Distinguish a product memory failure from import/bootstrap/fixture failure.
     expect(await readFile(seeded, "utf8"), output).toBe("seeded");
     expect(result, output).toBe(0);
     expect(output).toContain("manual compact bounded-memory regression passed");

@@ -13,7 +13,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendLiveSessionHandle,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
@@ -50,7 +50,7 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 
 const nativeSessionId = "5b1d1f7e-0c1a-4f53-9d1e-6f0a3c2b9e11";
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
-const sent: Array<Pick<CliBackendExecuteContext, "args" | "env">> = [];
+const sent: Array<Pick<CliBackendExecuteContextV2, "args" | "env">> = [];
 
 beforeEach(() => {
   sent.length = 0;
@@ -64,9 +64,10 @@ beforeEach(() => {
         pluginId: "anthropic",
         config: { ...backend.config, command: process.execPath },
         runtimeArtifact: undefined,
+        validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push({ args: [...input.args], env: { ...input.env } });
             yield { type: "result", subtype: "success", result: "ok", session_id: nativeSessionId };
           },

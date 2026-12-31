@@ -5,16 +5,55 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { findLegacyConfigIssues } from "../config/legacy.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { runPostSessionPluginDoctorStateRepairs } from "../infra/state-migrations.plugin-doctor.js";
-import {
-  applyPluginDoctorCompatibilityMigrations,
-  listPluginDoctorLegacyConfigRules,
-  listPluginDoctorSessionRouteStateOwners,
-  listPluginDoctorStateMigrationEntries,
-} from "./doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import { clearPluginDoctorContractRegistryCache } from "./doctor-contract-registry.test-fixtures.js";
 import { writeArtifacts as writeDoctorFiles } from "./public-surface.test-support.js";
 
 const tempDirs = createTempDirTracker();
+
+it("discovers a bundled Synology Chat config repair through its manifest", async () => {
+  const pluginId = "synology-chat";
+  const { env, pluginRoot } = fixture(pluginId);
+  // Ro omits Synology Chat. Only its declared repair should be loaded here.
+  writeDoctorFixture(path.join(pluginRoot, pluginId), pluginId, {
+    "openclaw.plugin.json": {
+      channels: [pluginId],
+      doctorContract: { configRepair: true },
+    },
+    "package.json": channelPackage(pluginId),
+    "index.cjs": "throw new Error('unexpected channel runtime load');\n",
+    "setup-entry.cjs": "throw new Error('unexpected channel setup load');\n",
+    "doctor-contract-api.cjs": `exports.normalizeCompatibilityConfig = ({ cfg }) => {
+      const config = structuredClone(cfg);
+      const channel = config.channels?.["synology-chat"];
+      const changes = [];
+      if (channel?.dmPolicy === "pairing") {
+        channel.dmPolicy = "allowlist";
+        changes.push("channels.synology-chat.dmPolicy: changed pairing to allowlist");
+      }
+      return { config, changes };
+    };`,
+  });
+  const cfg = { channels: { [pluginId]: { dmPolicy: "pairing", allowedUserIds: ["42"] } } };
+  const contracts = await readPluginDoctorContracts({
+    config: cfg,
+    env: {
+      ...env,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
+      OPENCLAW_BUNDLED_PLUGINS_DIR: pluginRoot,
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+    },
+    pluginIds: [pluginId],
+    surface: "configRepair",
+  });
+  const result = contracts.applyCompatibilityMigrations(cfg);
+  expect(result.changes).toEqual([expect.stringContaining("changed pairing to allowlist")]);
+  expect(result.config.channels?.[pluginId]).toEqual({
+    dmPolicy: "allowlist",
+    allowedUserIds: ["42"],
+  });
+  expect(contracts.applyCompatibilityMigrations(result.config).changes).toEqual([]);
+});
 
 function writeDoctorFixture(
   pluginRoot: string,
@@ -296,7 +335,12 @@ describe("doctor contract registry load-path plugins", () => {
       fs.mkdirSync(path.dirname(sourcePath), { recursive: true });
       fs.writeFileSync(sourcePath, JSON.stringify(state), "utf8");
 
-      const entries = listPluginDoctorStateMigrationEntries({ config, env, pluginIds: [pluginId] });
+      const entries = await readPluginDoctorContracts({
+        config,
+        env,
+        pluginIds: [pluginId],
+        surface: "stateMigrations",
+      });
       expect(entries.map((entry) => entry.pluginId)).toEqual([pluginId]);
       const entry = entries[0];
       if (!entry) {
@@ -342,7 +386,7 @@ describe("doctor contract registry load-path plugins", () => {
         label,
       });
     const detectPreview = async () => {
-      const [entry] = listPluginDoctorStateMigrationEntries(setup);
+      const [entry] = await readPluginDoctorContracts({ ...setup, surface: "stateMigrations" });
       if (!entry) {
         throw new Error("missing selected legacy setup-entry migration");
       }
@@ -363,9 +407,10 @@ describe("doctor contract registry load-path plugins", () => {
       prefix: "load-path",
     },
     { pluginId: "dist-doctor", write: writeDistDoctorPlugin, key: "distOnly", prefix: "dist" },
-  ])("discovers $pluginId warning rules", ({ pluginId, write, key, prefix }) => {
+  ])("discovers $pluginId warning rules", async ({ pluginId, write, key, prefix }) => {
     const input = fixture(pluginId, write);
-    const rules = listPluginDoctorLegacyConfigRules(input);
+    const contracts = await readPluginDoctorContracts({ ...input, surface: "configRepair" });
+    const rules = contracts.legacyConfigRules();
     expect(rules).toEqual([
       {
         path: ["plugins", "entries", pluginId, "config", key],
@@ -379,7 +424,7 @@ describe("doctor contract registry load-path plugins", () => {
           message: "load-path doctor contract warning",
         },
       ]);
-      const result = applyPluginDoctorCompatibilityMigrations(input.config, input);
+      const result = contracts.applyCompatibilityMigrations(input.config);
       expect(result.changes).toEqual(["configured load-path doctor contract LLM policy"]);
       expect(result.config.plugins?.entries?.[pluginId]).toHaveProperty("llm", {
         allowModelOverride: true,
@@ -388,7 +433,7 @@ describe("doctor contract registry load-path plugins", () => {
     }
   });
 
-  it("loads preserved runtime-doctor exports from a released package contract", () => {
+  it("loads preserved runtime-doctor exports from a released package contract", async () => {
     const pluginId = "legacy-runtime-doctor";
     const input = fixture(pluginId, (pluginRoot) =>
       writeLegacyRuntimeDoctorPlugin({
@@ -409,7 +454,8 @@ describe("doctor contract registry load-path plugins", () => {
       }),
     );
 
-    expect(listPluginDoctorLegacyConfigRules(input)).toEqual([
+    const contracts = await readPluginDoctorContracts({ ...input, surface: "configRepair" });
+    expect(contracts.legacyConfigRules()).toEqual([
       {
         path: ["plugins", "entries", pluginId, "config", "legacyDoctor"],
         message: `${pluginId} legacy doctor contract loaded`,
@@ -437,7 +483,7 @@ describe("doctor contract registry load-path plugins", () => {
         providerIds: ["legacy-provider"],
       },
     },
-  ])("discovers $source session route-state owners from load paths", ({ source, owner }) => {
+  ])("discovers $source session route-state owners from load paths", async ({ source, owner }) => {
     const input = fixture(owner.id, (root, id) => {
       const owners = { sessionRouteStateOwners: [owner] };
       writeDoctorFixture(
@@ -448,9 +494,9 @@ describe("doctor contract registry load-path plugins", () => {
           : { "doctor-contract-api.cjs": commonJs(owners) },
       );
     });
-    expect(listPluginDoctorSessionRouteStateOwners(input)).toEqual([
-      { runtimeIds: [], cliSessionKeys: [], authProfilePrefixes: [], ...owner },
-    ]);
+    expect(
+      await readPluginDoctorContracts({ ...input, surface: "sessionRouteStateOwners" }),
+    ).toEqual([{ runtimeIds: [], cliSessionKeys: [], authProfilePrefixes: [], ...owner }]);
   });
 
   it("validates frozen live post-session actions without applying candidate-only refusal", async () => {

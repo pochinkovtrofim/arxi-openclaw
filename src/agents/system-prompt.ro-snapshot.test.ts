@@ -68,6 +68,13 @@ describe.each(["owner", "group"] as const)("Ro's %s prompt", (target) => {
     expect(Buffer.byteLength(base, "utf8")).toBeLessThanOrEqual(shape.baseBudget);
   });
 
+  it("leaves progress updates to the channel for routine tools", () => {
+    for (const text of [renderPrompt(), renderBase()]) {
+      expect(text).toContain("Run routine tools silently");
+      expect(text).not.toContain("Before each tool batch");
+    }
+  });
+
   it("carries no guidance written for an OpenClaw operator", () => {
     for (const text of [renderPrompt(), renderBase()]) {
       expect(text).toContain("the host installs and restarts this runtime by itself");

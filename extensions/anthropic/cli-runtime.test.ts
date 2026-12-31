@@ -3,7 +3,7 @@ import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendMessageInjection,
   CliBackendToolPermissionResult,
   CliBackendTurnStatus,
@@ -17,6 +17,7 @@ import {
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as cliProcess from "./cli-process.js";
 import { CLAUDE_PROTOCOL_FIXTURE } from "./cli-runtime.protocol.test-support.js";
 import {
   collectClaudeCli,
@@ -52,11 +53,11 @@ const denied = (): CliBackendToolPermissionResult => ({
   behavior: "deny",
   message: "Fixture denied.",
 });
-const allowInput: NonNullable<CliBackendExecuteContext["requestToolPermission"]> = async ({
+const allowInput: NonNullable<CliBackendExecuteContextV2["requestToolPermission"]> = async ({
   toolInput,
 }) => ({ behavior: "allow", updatedInput: toolInput });
 const permission = (
-  handler: CliBackendExecuteContext["requestToolPermission"] = async () => denied(),
+  handler: CliBackendExecuteContextV2["requestToolPermission"] = async () => denied(),
 ) => vi.fn(handler);
 async function createContext(
   scenario = "normal",
@@ -70,7 +71,7 @@ async function createContext(
       systemPrompt: SYSTEM,
       liveSession,
       requestToolPermission: permission(),
-      requestUserInput: vi.fn<CliBackendExecuteContext["requestUserInput"]>(async () => ({
+      requestUserInput: vi.fn<CliBackendExecuteContextV2["requestUserInput"]>(async () => ({
         status: "cancelled",
         message: "No question expected.",
       })),
@@ -81,20 +82,32 @@ async function createContext(
   return { ...context, liveSession };
 }
 const collect = (
-  context: CliBackendExecuteContext,
-  overrides?: Partial<CliBackendExecuteContext>,
+  context: CliBackendExecuteContextV2,
+  overrides?: Partial<CliBackendExecuteContextV2>,
 ) => collectClaudeCli(overrides ? { ...context, ...overrides } : context);
 const runDetail = async (
-  context: CliBackendExecuteContext,
-  overrides?: Partial<CliBackendExecuteContext>,
+  context: CliBackendExecuteContextV2,
+  overrides?: Partial<CliBackendExecuteContextV2>,
 ) => resultDetail(await collect(context, overrides));
-const fixtureFile = (context: CliBackendExecuteContext, name: string) =>
+const fixtureFile = (context: CliBackendExecuteContextV2, name: string) =>
   path.join(context.cwd, name);
-const readFixture = (context: CliBackendExecuteContext, name: string) =>
+const readFixture = (context: CliBackendExecuteContextV2, name: string) =>
   readFile(fixtureFile(context, name), "utf8");
-const releaseFixture = (context: CliBackendExecuteContext, name: string) =>
+const releaseFixture = (context: CliBackendExecuteContextV2, name: string) =>
   writeFile(fixtureFile(context, `${name}.release`), "release");
-function expectRetired(context: CliBackendExecuteContext, pid: number) {
+
+it("sends opening input and approved images without rewriting mentions", async () => {
+  const prompt = "@alice inspect @/private/config.json";
+  const context = await createContext("normal", {
+    prompt,
+    images: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
+  });
+  expect((await runDetail(context)).user).toEqual([
+    { type: "text", text: prompt },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+  ]);
+});
+function expectRetired(context: CliBackendExecuteContextV2, pid: number) {
   expect(context.liveSession?.current()).toBeUndefined();
   expect(() => process.kill(pid, 0)).toThrow();
 }
@@ -119,9 +132,9 @@ function expectFinalResults(records: Record<string, unknown>[], count?: number) 
 }
 
 async function expectWarmResume(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   detail: Record<string, unknown>,
-  overrides: Partial<CliBackendExecuteContext> = {},
+  overrides: Partial<CliBackendExecuteContextV2> = {},
 ) {
   const handle = context.liveSession?.current();
   expect(handle?.isIdle()).toBe(true);
@@ -132,7 +145,10 @@ async function expectWarmResume(
   return next;
 }
 
-async function startInjection(scenario: string, overrides: Partial<CliBackendExecuteContext> = {}) {
+async function startInjection(
+  scenario: string,
+  overrides: Partial<CliBackendExecuteContextV2> = {},
+) {
   let injection: CliBackendMessageInjection | undefined;
   const context = await createContext(scenario, {
     ...overrides,
@@ -151,7 +167,7 @@ async function startInjection(scenario: string, overrides: Partial<CliBackendExe
 }
 
 async function fixtureReadyBeforeSettlement(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   fileName: string,
   operation: PromiseLike<unknown>,
   signal: AbortSignal,
@@ -160,7 +176,6 @@ async function fixtureReadyBeforeSettlement(
   const recorded = async () => {
     expect(await readFile(readyPath, "utf8")).toBe("ready");
   };
-  // The fixture writes this record before replying; receipt and protocol pipes are unordered.
   const settled = Promise.resolve(operation).then(recorded, async (error: unknown) => {
     try {
       await recorded();
@@ -308,7 +323,6 @@ describe("Claude native stdio boundary", () => {
         };
       } else if (failure === "unconfirmed cleanup") {
         vi.spyOn(stdio, "createOwnedStdioProcess").mockRejectedValueOnce(reason);
-        // Harness teardown must not join this deliberately unconfirmed exit.
         register.mockImplementation(() => {});
       }
       const context = await createContext("normal", { liveSession });
@@ -386,8 +400,6 @@ describe("Claude native stdio boundary", () => {
       const context = await createContext(scenario);
       const first = await runDetail(context, { prompt: "first input" });
       expect(first.childLaunched).toBe(true);
-      // The child would resume its Agent during a later input and act with that input's
-      // tool and MCP authority, so the process cannot stay warm.
       expect(context.liveSession.current()).toBeUndefined();
       const next = await runDetail(context, { prompt: "next input", useResume: true });
       expect(next).toMatchObject({ childLaunched: true, turn: 1 });
@@ -396,9 +408,6 @@ describe("Claude native stdio boundary", () => {
   );
 
   it("retires the process after a failed turn instead of keeping it warm", async () => {
-    // A turn that ended in an error result (for example a usage
-    // limit) was kept warm for the 10-minute idle window like a successful one, so repeated
-    // failures piled up idle `claude` processes.
     const context = await createContext("foreground-error");
     const records = await collect(context);
     expect(records.at(-1)).toMatchObject({ type: "result", is_error: true });
@@ -448,7 +457,6 @@ describe("Claude native stdio boundary", () => {
         );
         await expectWarmResume(context, detail, { requestToolPermission: async () => denied() });
       }
-      // Host policy, not the stale-run guard, answered the notification turn's hook.
       expect(detail.notificationDecision).toMatchObject({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -507,7 +515,6 @@ describe("Claude native stdio boundary", () => {
       const context = await createContext(scenario, {
         requestToolPermission: allowInput,
       });
-      // Native sends nothing after this result; holding it would wait for the no-output watchdog.
       const records = await withinTest(collect(context), signal);
       expectFinalResults(records, 1);
       expect(records.at(-2)).toMatchObject({
@@ -547,11 +554,15 @@ describe("Claude native stdio boundary", () => {
     const records = await collect(context);
     const interim = records.filter((record) => record.openclaw_interim_result === true);
     expect(interim).toHaveLength(1);
+    expect(records.at(-1)).toMatchObject({ openclaw_current_input_task: true });
     for (const record of records) {
       const line = sourceLines.get(record);
-      // An interim result is the runtime's own version of the native record.
-      expect(line === undefined ? record : JSON.parse(line)).toEqual(record);
-      expect(line === undefined).toBe(interim.includes(record));
+      // Projected results must not reuse the original line without their annotations.
+      if (interim.includes(record) || Object.hasOwn(record, "openclaw_current_input_task")) {
+        expect(line).toBeUndefined();
+      } else {
+        expect(JSON.parse(line!)).toEqual(record);
+      }
     }
   });
 
@@ -752,7 +763,6 @@ describe("Claude native stdio boundary", () => {
       privateContext: "private prefix\n\nprivate suffix",
       permission: { behavior: "deny" },
     });
-    // OpenClaw's prompt replaces Claude Code's default prompt instead of extending it.
     expect(detail.initialize).not.toHaveProperty("appendSystemPrompt");
     expect(
       await expectWarmResume(context, detail, {
@@ -837,7 +847,16 @@ describe("Claude native stdio boundary", () => {
   });
 
   it.each([
-    ["mcp-hook", "hookDecision", { continue: true }],
+    [
+      "mcp-hook",
+      "hookDecision",
+      {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          updatedInput: { file_path: "fixture.txt" },
+        },
+      },
+    ],
     ["mcp-elicitation", "elicitation", { action: "decline" }],
   ] as const)("leaves %s controls outside host permissions", async (scenario, field, expected) => {
     const context = await createContext(scenario);
@@ -1024,6 +1043,35 @@ describe("Claude native stdio boundary", () => {
     expectFinalResults(await running, 1);
   });
 
+  it("reports written input before Claude settles it", async () => {
+    const { injection } = await startInjection("steer-refused");
+    const onInputWritten = vi.fn();
+    await expect(
+      injection.queueMessage("late input", async (submit) => submit(), { onInputWritten }),
+    ).rejects.toThrow("Claude CLI refused the injected input.");
+    expect(onInputWritten).toHaveBeenCalledOnce();
+  });
+
+  it("does not report input whose native write fails", async () => {
+    const createOwner = cliProcess.createClaudeCliProcessOwner;
+    let child: Awaited<ReturnType<ReturnType<typeof createOwner>["spawn"]>> | undefined;
+    vi.spyOn(cliProcess, "createClaudeCliProcessOwner").mockImplementation((...args) => {
+      const owner = createOwner(...args);
+      const spawn = owner.spawn.bind(owner);
+      vi.spyOn(owner, "spawn").mockImplementation(
+        async (options) => (child = await spawn(options)),
+      );
+      return owner;
+    });
+    const { injection } = await startInjection("steer-refused");
+    expectDefined(child?.stdin, "Claude CLI input pipe").destroy?.();
+    const onInputWritten = vi.fn();
+    await expect(
+      injection.queueMessage("lost input", async (submit) => submit(), { onInputWritten }),
+    ).rejects.toThrow("stdin is not writable");
+    expect(onInputWritten).not.toHaveBeenCalled();
+  });
+
   it("rejects injected input when authority fails at the write", async () => {
     const { context, injection } = await startInjection("steer-merged");
     await expect(
@@ -1152,7 +1200,9 @@ describe("Claude native stdio boundary", () => {
     );
   });
 
-  it("replaces a process that hangs in its start, once, before the prompt is sent", async ({ signal }) => {
+  it("replaces a process that hangs in its start, once, before the prompt is sent", async ({
+    signal,
+  }) => {
     const stages: string[] = [];
     const context = await createContext("hung-start", {
       sessionId: SESSION_ID,
@@ -1190,6 +1240,13 @@ describe("Claude native stdio boundary", () => {
       },
     });
     expect(resultDetail(records).turn).toBe(1);
+  });
+
+  it("keeps the turn when one tool result echoes a large image batch", async () => {
+    const records = await collect(await createContext("large-image-tool-result"));
+    const echo = records.find((record) => record.type === "user");
+    expect(JSON.stringify(echo).length).toBeGreaterThan(12_000_000);
+    expect(records.at(-1)).toMatchObject({ type: "result", result: "inspected" });
   });
 
   it.each([

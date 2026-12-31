@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { resetFileLockStateForTest } from "../../plugin-sdk/file-lock.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { reclaimArxiHostRefresh } from "./arxi-host-refresh.js";
 import { getOAuthProviderRuntimeMocks } from "./oauth-common-mocks.test-support.js";
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
@@ -77,6 +78,7 @@ async function inLease(run: (dirs: { lease: string; main: string }) => Promise<v
       } finally {
         // A settlement outlives its caller and resolves the lease from the environment.
         await work.drain();
+        await cleanupSessionStateForTest({ stateDir });
       }
     },
   );

@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createMediaAssistantTextCoercer } from "../../media-understanding/assistant-text.js";
 import { providerSupportsNativePdfDocument } from "../../media-understanding/defaults.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
@@ -43,8 +44,8 @@ import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { optionalFiniteNumberSchema } from "../schema/typebox.js";
 import { completeWithPreparedSimpleCompletionModel } from "../simple-completion-execution.js";
 import { prepareSimpleCompletionModel } from "../simple-completion-runtime.js";
-import { sanitizeContentBlocksImages } from "../tool-images.js";
 import type { ToolFsPolicy } from "../tool-fs-policy.js";
+import { sanitizeContentBlocksImages } from "../tool-images.js";
 import { textResult, ToolInputError, type AnyAgentTool } from "./common.js";
 import { coerceImageModelConfig } from "./image-tool.helpers.js";
 import {
@@ -286,12 +287,9 @@ export function createPdfTool(options?: {
       resolvedInput: string;
       rewrittenFrom?: string;
     }> = [];
-    // A downloaded PDF is web content: its analysis taints the turn like web_fetch.
     let loadedRemotePdf = false;
 
     for (const pdfRaw of pdfInputs) {
-      // Stop before starting the next sequential download when the run was
-      // aborted, so a dead run cannot keep pulling remote PDFs.
       signal?.throwIfAborted();
       const trimmed = normalizeMediaReferenceSource(pdfRaw);
       const refInfo = classifyMediaReferenceSource(trimmed, { allowDataUrl: false });
@@ -331,9 +329,13 @@ export function createPdfTool(options?: {
           : {
               localRoots,
               ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
-              ...(isHttpUrl ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS } : {}),
+              ...(isHttpUrl
+                ? {
+                    readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                    bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                  }
+                : {}),
               ssrfPolicy: remoteMediaSsrfPolicy,
-              // An aborted run must disconnect its in-flight download.
               ...(signal ? { requestInit: { signal } } : {}),
             }),
       });
@@ -357,8 +359,6 @@ export function createPdfTool(options?: {
       }
       const extractedAll: PdfExtractedContent[] = [];
       for (const pdf of loadedPdfs) {
-        // Extraction is sequential and can be CPU-heavy. Do not start the next
-        // document after the owning agent run has been cancelled.
         signal?.throwIfAborted();
         const extracted = await extractPdfContent({
           ...(signal ? { signal } : {}),
@@ -376,7 +376,6 @@ export function createPdfTool(options?: {
       return extractionCache;
     };
 
-    // Do not issue a paid PDF-model call for an already-aborted run.
     signal?.throwIfAborted();
     const {
       config: requestedConfig,
@@ -407,7 +406,6 @@ export function createPdfTool(options?: {
           },
           { abortSignal: signal },
         );
-        // The execution owns even a late acquisition before setup can admit cleanup work.
         onAcquired(lease);
         runtimeLease = lease;
         return lease.snapshot;
@@ -599,7 +597,6 @@ export function createPdfTool(options?: {
                 );
               }
 
-              // Encode only native requests, once across retries, after checking cancellation.
               assertModelCurrent();
               const pdfs = (nativePdfs ??= loadedPdfs.map(({ buffer }) => ({
                 base64: buffer.toString("base64"),
@@ -647,7 +644,6 @@ export function createPdfTool(options?: {
               model,
               loadedRemotePdf,
             );
-            // A run cancelled mid-dispatch must not buy another provider call.
             assertModelCurrent();
             const completion = trackAsyncWork(() =>
               completeWithPreparedSimpleCompletionModel({
@@ -655,6 +651,7 @@ export function createPdfTool(options?: {
                 auth,
                 context,
                 cfg: effectiveCfg,
+                agentId,
                 options: {
                   maxTokens: resolvePdfToolMaxTokens(model.maxTokens),
                   signal: modelSignal,
@@ -662,7 +659,9 @@ export function createPdfTool(options?: {
                 assertCurrent: assertModelCurrent,
               }),
             );
-            const message = modelSignal ? await abortable(modelSignal, completion) : await completion;
+            const message = modelSignal
+              ? await abortable(modelSignal, completion)
+              : await completion;
             assertModelCurrent();
             const text = coercePdfAssistantText({ message, provider, model: modelId });
             return {

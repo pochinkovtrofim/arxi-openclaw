@@ -75,8 +75,6 @@ function failShared(shared: SharedObservation, error: unknown, capacityCode?: st
   shared.shareable = false;
   const isolate = shared.members.size > 1;
   if (isolate) {
-    // Retry separately: one unreadable scope or an oversized union must not disable peers.
-    // Mark every member before unavailable callbacks synchronously retire memberships.
     for (const member of shared.members) {
       member.isolate();
     }
@@ -110,8 +108,6 @@ function refreshShared(shared: SharedObservation): Promise<void> {
     .then(async () => {
       while (shared.refreshRequested && shared.members.size) {
         shared.refreshRequested = false;
-        // Serialize updates and read live membership after each awaited scan.
-        // setScopes also baselines changed exclusion policies and notifies new members.
         await shared.subscription.setScopes(sharedScopes(shared.members));
       }
     })
@@ -149,8 +145,6 @@ function acquireObservation(
       const ready = shared.refreshing ?? shared.subscription.ready;
       return {
         shared,
-        // A ready subscription won't replay its baseline for the joining member.
-        // Publish only to that member, after the caller enrolls its observation.
         ready:
           !shared.refreshing && shared.subscription.health().state === "ready"
             ? ready.then(() => {
@@ -177,7 +171,6 @@ function acquireObservation(
       maxDirectories: 1_000_000,
       maxEntries: 1_000_000,
       maxPendingPaths: MEMORY_WATCH_MAX_PATHS,
-      // The last member owns close; an individual agent must not abort its peers.
       exclude: (file) => {
         for (const active of members) {
           if (!active.policy.exclude(active.group, file)) {
@@ -353,7 +346,6 @@ export class MemoryFileWatcher {
                 entry.member.group = group;
                 continue;
               }
-              // Re-admit changed scopes so the shared 128-scope budget stays bounded.
               await this.retire([entry]);
               if (!this.canObserve) {
                 return;
@@ -421,7 +413,6 @@ export class MemoryFileWatcher {
       if (admitted) {
         throw error;
       }
-      // Native notifications can arrive after admission closes but before cleanup joins them.
       this.retryExhausted = true;
       this.unavailable(error);
       clearTimeout(this.watchTimer);
@@ -442,7 +433,6 @@ export class MemoryFileWatcher {
       const file = this.policy.select(group, change.path, change.type === "structural");
       if (file) {
         structural ||= change.type === "structural";
-        // Only selected file facts refresh recovery, not peer or whole-scope events.
         if (hint.reason === "event" || hint.reason === "reconcile") {
           this.retries = 0;
         }
@@ -591,9 +581,6 @@ export class MemoryFileWatcher {
             const invalidate = this.pendingSettledInvalidation;
             this.pendingSettledInvalidation = false;
             await this.options.runInBackgroundContext(() => {
-              // A foreground scan may have consumed the initial dirty while a selected
-              // file was still changing. Overflow retains this follow-up even without
-              // path details; an undetailed baseline alone needs no second invalidation.
               if (invalidate) {
                 this.options.onDirty?.();
               }
@@ -607,7 +594,6 @@ export class MemoryFileWatcher {
               this.unavailable(error);
             }
             if (!this.closed) {
-              // Do not spin indefinitely on a persistent metadata/indexing failure.
               this.pendingChange = this.revision !== revision;
               log.warn("memory sync failed (watch): " + String(error));
             }

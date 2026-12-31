@@ -323,6 +323,31 @@ describe("manifest model suppression", () => {
     }
   });
 
+  it.each(["minimax-m2.7", "minimax-m2.7:cloud", "mistral-large-3:675b", "nemotron-3-nano:30b"])(
+    "blocks retired Ollama Cloud model %s on the hosted route only",
+    (id) => {
+      setPlugins(
+        suppressionPlugin("ollama-cloud", [
+          {
+            provider: "ollama-cloud",
+            model: id,
+            reason: "Retired. Run openclaw models list --refresh --provider ollama-cloud.",
+            when: { baseUrlHosts: ["ollama.com"] },
+          },
+        ]),
+      );
+      const resolver = buildManifestBuiltInModelSuppressionResolver({ env: process.env });
+      const input = { provider: "ollama-cloud", id };
+      for (const baseUrl of [undefined, "https://ollama.com", "https://ollama.com/v1"]) {
+        expect(resolver({ ...input, baseUrl })).toMatchObject({
+          suppress: true,
+          errorMessage: expect.stringContaining("openclaw models list --refresh"),
+        });
+      }
+      expect(resolver({ ...input, baseUrl: "https://ollama-proxy.example/v1" })).toBeUndefined();
+    },
+  );
+
   it.each([
     "subscription.example",
     { baseUrlHosts: [] },

@@ -6,15 +6,20 @@ import { createMockServerResponse, withServer } from "openclaw/plugin-sdk/test-e
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleAdminHttpRpcRequest } from "./handler.js";
 
-const { dispatchGatewayMethod } = vi.hoisted(() => ({ dispatchGatewayMethod: vi.fn() }));
+const { dispatchGatewayMethod, revalidateGatewayMethodRequest } = vi.hoisted(() => ({
+  dispatchGatewayMethod: vi.fn(),
+  revalidateGatewayMethodRequest: vi.fn(),
+}));
 // mock-isolation: Exercise HTTP handling with synthetic dispatch results, without a live Gateway.
-vi.mock("openclaw/plugin-sdk/gateway-method-runtime", () => ({ dispatchGatewayMethod }));
+vi.mock("openclaw/plugin-sdk/gateway-method-runtime", () => ({
+  dispatchGatewayMethod,
+  revalidateGatewayMethodRequest,
+}));
 
 vi.mock("node:timers", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:timers")>();
   return {
     ...actual,
-    // Use the test clock for the reader's captured Node timers and 30-second flush deadline.
     setTimeout: (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
       globalThis.setTimeout(callback, delay, ...args),
     clearTimeout: (...args: Parameters<typeof actual.clearTimeout>) =>
@@ -57,7 +62,6 @@ async function withHttpServer(run: (url: string, requestStarted: Promise<void>) 
 async function readSocketResponse(socket: Socket): Promise<string> {
   let response = "";
   socket.setEncoding("utf8").on("data", (chunk) => (response += chunk.toString()));
-  // A reset can follow buffered rejection bytes; collect until the server closes.
   socket.on("error", () => {});
   await new Promise<void>((resolve) => {
     socket.once("close", () => resolve());
@@ -72,6 +76,12 @@ function expectRejectedBody(body: unknown, message: string) {
 
 describe("admin-http-rpc plugin handler", () => {
   beforeEach(() => dispatchGatewayMethod.mockReset());
+
+  it("does not dispatch when request authority expired while the body was read", async () => {
+    revalidateGatewayMethodRequest.mockRejectedValueOnce(new Error("authority expired"));
+    await expect(invoke({ id: "cfg", method: "config.get" })).rejects.toThrow("authority expired");
+    expect(dispatchGatewayMethod).not.toHaveBeenCalled();
+  });
 
   it("returns the allowlist without dispatching through the Gateway", async () => {
     const result = await invoke({ id: "1", method: "commands.list" });

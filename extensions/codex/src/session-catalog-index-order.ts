@@ -6,7 +6,21 @@ export type CodexCatalogOrderKey = Pick<
   "threadId" | "updatedAt" | "recencyAt" | "sourceOrder"
 >;
 
-export type CodexCatalogOrderedRow = { row: CodexCatalogIndexRow; searchText: string };
+export type CodexCatalogOrderedRow = {
+  row: CodexCatalogIndexRow;
+  searchText: string;
+  searchMask: number;
+};
+
+// An absent code unit rules out a substring. Collisions only cost an extra
+// includes() check, so the normalized title remains the source of truth.
+export function catalogTitleMask(text: string): number {
+  let mask = 0;
+  for (let i = 0; i < text.length; i++) {
+    mask |= 1 << (text.charCodeAt(i) & 31);
+  }
+  return mask;
+}
 
 export function codexCatalogRowRecency(row: CodexCatalogOrderKey): number {
   return row.recencyAt ?? row.updatedAt ?? 0;
@@ -20,7 +34,6 @@ export function compareCodexCatalogRows(a: CodexCatalogOrderKey, b: CodexCatalog
   );
 }
 
-/** Admission and restoration share the archived-oldest eviction policy. */
 export function retainCodexCatalogRow(
   rows: Map<string, CodexCatalogIndexRow>,
   candidate: CodexCatalogIndexRow,
@@ -44,7 +57,6 @@ export function retainCodexCatalogRow(
   return oldest;
 }
 
-/** Stable positions keep issued cursors independent of later native page offsets. */
 export class CodexCatalogOrdering {
   private nextEventOrder = -1;
   private readonly ordered: CodexCatalogOrderedRow[] = [];
@@ -73,18 +85,19 @@ export class CodexCatalogOrdering {
     }
     const session = row.page.sessions[0];
     if (!row.archived && session) {
+      const searchText = (session.name ?? session.fallbackName ?? "")
+        .toLocaleLowerCase()
+        .normalize("NFC");
       this.ordered.splice(this.positionOf(row), 0, {
         row,
-        searchText: (session.name ?? session.fallbackName ?? "")
-          .toLocaleLowerCase()
-          .normalize("NFC"),
+        searchText,
+        searchMask: catalogTitleMask(searchText),
       });
     }
   }
 
   remove(row: CodexCatalogIndexRow): void {
     const position = this.positionOf(row);
-    // Retention can evict an incoming row before it enters the display view.
     if (this.ordered[position]?.row.threadId === row.threadId) {
       this.ordered.splice(position, 1);
     }
@@ -113,7 +126,6 @@ export class CodexCatalogOrdering {
   }
 
   captureBatch(hasCompleteSnapshot: boolean) {
-    // Initial retries retain positive native positions; later refreshes reserve a newer block.
     const base = hasCompleteSnapshot ? this.nextEventOrder - CODEX_CATALOG_MAX_ROWS : 0;
     if (hasCompleteSnapshot) {
       this.nextEventOrder = base - 1;

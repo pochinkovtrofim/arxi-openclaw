@@ -8,28 +8,24 @@ const tableBlock = { type: "table" };
 const quoteBlock = { type: "blockquote", blocks: [{ type: "paragraph" }] };
 const listBlock = { type: "list", items: [{ blocks: [{ type: "paragraph" }] }] };
 
+function afterTable(name: string, markdown: string, block: { type: string }) {
+  return {
+    name: `table then ${name}`,
+    markdown: `${table}\n\n${markdown}`,
+    blocks: [tableBlock, block],
+  };
+}
+
 describe("native table block boundaries", () => {
   it.each([
-    {
-      name: "table then blockquote",
-      markdown: `${table}\n\n> After`,
-      blocks: [tableBlock, quoteBlock],
-    },
-    {
-      name: "table then list",
-      markdown: `${table}\n\n- After`,
-      blocks: [tableBlock, listBlock],
-    },
+    afterTable("blockquote", "> After", quoteBlock),
+    afterTable("list", "- After", listBlock),
     {
       name: "blockquote then table",
       markdown: `> Before\n\n${table}`,
       blocks: [quoteBlock, tableBlock],
     },
-    {
-      name: "table then paragraph",
-      markdown: `${table}\n\nAfter`,
-      blocks: [tableBlock, { type: "paragraph" }],
-    },
+    afterTable("paragraph", "After", { type: "paragraph" }),
     {
       name: "list then table",
       markdown: `- Before\n\n${table}`,

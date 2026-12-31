@@ -1,4 +1,3 @@
-// Proves preparation seeds saved history into a fresh Claude CLI session unless another login already ran it.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,7 +31,6 @@ vi.mock("../sandbox.js", () => ({ ensureSandboxWorkspaceForSession: vi.fn(async 
 // mock-isolation: no global hook runner may observe or alter the prepared run.
 vi.mock("../../plugins/hook-runner-global.js", () => ({ getGlobalHookRunner: vi.fn(() => null) }));
 
-// The operator's opt-in to sending the native token to Anthropic's profile endpoint.
 const attestNativeLogin: OpenClawConfig = {
   plugins: { entries: { anthropic: { config: { historyRecovery: { attestNativeLogin: true } } } } },
 };
@@ -45,7 +43,6 @@ const trustSingleOwnerHost: OpenClawConfig = {
 
 describe("native Claude login history on preparation", () => {
   let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
-  // The synthetic token names its account to the stub profile endpoint.
   const login = (expiresAt = Date.parse("2030-01-01T00:00:00Z")) => {
     const dir = path.join(fixture.session.dir, "claude-config");
     const writeJson = (name: string, value: unknown) =>
@@ -148,7 +145,6 @@ describe("native Claude login history on preparation", () => {
         ...params,
         preparedRunAdmission: admission,
       });
-      // Releases the session sharing read the prepared backend retains.
       await context.preparedBackend.cleanup?.();
       return context;
     } finally {
@@ -170,7 +166,6 @@ describe("native Claude login history on preparation", () => {
   });
 
   it("never sends the native token to Anthropic unless the operator opted in", async () => {
-    // The login that wrote history was identified; this one cannot be, so it gets none.
     const context = await prepareAfterTurn({}, Date.parse("2031-01-01T00:00:00Z"));
     expect(context.cliHistoryAdmission?.replaysHistory).toBe(false);
     expect(context.openClawHistoryPrompt).toBeUndefined();
@@ -224,6 +219,7 @@ describe("native Claude login history on preparation", () => {
       content: "Barca vs City tonight",
       timestamp: Date.parse("2026-12-08T18:21:00.000Z"),
     });
+    if (!keptId) throw new Error("Missing retained turn for day compaction");
     await manager.appendCompactionAsync(
       "2026-12-07: Discussed weekend plans.",
       keptId,

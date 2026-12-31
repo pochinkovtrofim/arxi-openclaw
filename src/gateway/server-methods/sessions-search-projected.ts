@@ -8,6 +8,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { withAgentRosterFactsBatch } from "../../agents/agent-scope-config.js";
 import { captureLifecycleDatabaseScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { takeSessionSpreadSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
 import { transcriptSearchLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionStoreTarget } from "../../config/sessions/targets.js";
@@ -27,7 +28,6 @@ import {
 } from "../session-utils-list.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
-/** Search all selected resident metadata; only matching rows cross the wire. */
 export async function searchProjectedSessionTranscripts(params: {
   query: string;
   limit?: number;
@@ -35,6 +35,9 @@ export async function searchProjectedSessionTranscripts(params: {
   personalPins?: ReadonlyMap<string, number> | null;
   context: GatewayRequestContext;
   client: GatewayClient | null;
+  onPhase?: (
+    phase: "prepareSelection" | "select" | "transcripts" | "titles" | "rows" | "response",
+  ) => void;
   onResult: (result: SessionsSearchResult) => void;
 }) {
   const projection = requireSessionRowProjection(params.context);
@@ -108,21 +111,19 @@ export async function searchProjectedSessionTranscripts(params: {
       );
   return projection.withSelectionPreparation(async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
+      params.onPhase?.("prepareSelection");
       do {
         await projection.prepareSelection(selection);
         if (params.scope.search?.trim()) {
-          searchIdentities = await prepareSessionSearchIdentityNames(
-            projection,
-            params.scope,
-            true,
-          );
+          searchIdentities = await prepareSessionSearchIdentityNames(projection, params.scope);
         }
       } while (
         projection.needsSelectionPreparation(selection) ||
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       );
+      params.onPhase?.("select");
       const selected = select();
-      // Filter every physical store before LIMIT. Never dispatch an empty key set.
+      params.onPhase?.("transcripts");
       const pages = await Promise.all(
         Array.from(selected.stores, async ([path, { target, rows }]) => ({
           path,
@@ -132,6 +133,7 @@ export async function searchProjectedSessionTranscripts(params: {
               sessionKeys: [...rows.keys()],
               query: params.query,
               match: "prefix",
+              recentWindow: true,
               includeMatchLines: hasGatewayClientCap(
                 params.client?.connect.caps,
                 GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
@@ -151,17 +153,14 @@ export async function searchProjectedSessionTranscripts(params: {
       ) {
         continue;
       }
-      // Reacquire viewer identity, roles, sharing, and presentation after the await.
-      // A changed scope invalidates the entire page, including counts and truncation.
+      params.onPhase?.("select");
       const current = select();
       if (!sameSelection(selected, current)) {
         continue;
       }
       const hits = matchingHits(current, pages);
-      const matches = hits.slice(0, limit);
+      const matches = takeSessionSpreadSearchHits(hits, limit, ({ row }) => row);
       const matchedRows = new Set(matches.map(({ row }) => row));
-      // Resolve only missing titles for distinct, admitted hits on the globally ranked page.
-      // Reuse the physical stores that produced those hits, not a store inferred from a key.
       type HitRow = (typeof matches)[number]["row"];
       const untitledByStore = new Map<SessionStoreTarget, HitRow[]>();
       const rowsWithCurrentHits = new Set(
@@ -190,6 +189,7 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       const titles = new Map<HitRow, string>();
       if (untitledByStore.size) {
+        params.onPhase?.("titles");
         const { withSessionHistoryWorkerDatabase } =
           await import("../../config/sessions/session-transcript-worker-runtime.js");
         const signal = getAsyncWorkSignal();
@@ -216,7 +216,6 @@ export async function searchProjectedSessionTranscripts(params: {
               transcriptSearchLane,
             ).catch(() => {
               signal?.throwIfAborted();
-              // Optional naming must not discard otherwise valid search hits.
               return [];
             });
             for (const [index, title] of read.entries()) {
@@ -227,6 +226,7 @@ export async function searchProjectedSessionTranscripts(params: {
           }),
         );
       }
+      params.onPhase?.("rows");
       const published = await withReadySessionRows(
         projection,
         () => {

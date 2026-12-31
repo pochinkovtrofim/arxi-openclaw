@@ -1,6 +1,5 @@
-// Keep host service effects isolated while exercising the real Doctor repair flow.
 import "../flows/doctor-health.test-support.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,6 +12,7 @@ import {
 } from "../cli/update-cli/update-command-migrate.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import * as doctorHealth from "../flows/doctor-health.js";
+import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration-artifact.js";
 import {
   listSessionSqliteMigrationManifestPaths,
   readSessionSqliteMigrationManifest,
@@ -39,6 +39,7 @@ import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.
 import * as configFlow from "./doctor-config-flow.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import { retireUnrecordedStartupMigrationBackups } from "./doctor-migration-backup-artifacts.js";
+import { doctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
 import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
@@ -89,7 +90,6 @@ function seedSchema19Agent(stateDir: string, unsafe = false): string {
   );
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
-  // The released installation has shared history before this immutable agent snapshot.
   openOpenClawStateDatabase({ env });
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
@@ -174,13 +174,11 @@ describe("container image replacement Doctor repair and startup readiness", () =
       ).toBe(true);
       const legacyBackup = `${databasePath}.pre-startup-migration-legacy.bak`;
       fs.writeFileSync(legacyBackup, "older unrecorded backup");
-      // Session archives and schema backups share a destination and the cleanup verifier.
       const store = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
       fs.mkdirSync(path.dirname(store), { recursive: true });
       fs.writeFileSync(store, "{}");
       await runDoctorSessionSqlite({ env, cfg: {}, agent: "main", store, mode: "import" });
       await cleanupSessionStateForTest({ stateDir });
-      // A later update counts once its external supervisor accepts it, not at migration.
       const now = Date.now;
       const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 1000);
       vi.spyOn(doctorHealth, "runDoctorHealthFlow").mockResolvedValue();
@@ -261,11 +259,18 @@ describe("container image replacement Doctor repair and startup readiness", () =
       fs.writeFileSync(uncovered[1]!, "unrecorded backup");
       fs.utimesSync(uncovered[1]!, new Date(beforeGroup), new Date(beforeGroup));
       const assertCurrent = vi.fn();
-      const result = retireUnrecordedStartupMigrationBackups({
-        env,
-        runStartedAtMs: completedAt + 5000,
-        assertCurrent,
-      });
+      const retireLegacy = () =>
+        retireUnrecordedStartupMigrationBackups({
+          env,
+          runStartedAtMs: completedAt + 5000,
+          assertCurrent,
+        });
+      const archive = earlier.targets[0]!.completedMoves[0]!.archivePath;
+      fs.renameSync(archive, `${archive}.held`);
+      expect(retireLegacy().retired).toEqual([]);
+      expect(legacy.filter((file) => fs.existsSync(file))).toEqual(legacy);
+      fs.renameSync(`${archive}.held`, archive);
+      const result = retireLegacy();
       expect(result.warnings).toEqual([]);
       expect(result.retired.toSorted()).toEqual(legacy.toSorted());
       expect(assertCurrent).toHaveBeenCalledTimes(2);
@@ -279,48 +284,55 @@ describe("container image replacement Doctor repair and startup readiness", () =
         "awaiting-later-completed-update",
         "awaiting-later-completed-update",
       ]);
-      const laterRun = (
-        runId: string,
-        completed: boolean,
-        covers: (target: (typeof earlier.targets)[number]) => boolean = () => true,
-      ) => {
-        const manifest = structuredClone(earlier);
-        manifest.targets = manifest.targets.filter(covers);
-        manifest.runId = runId;
-        manifest.startedAt = new Date(completedAt + 1000).toISOString();
-        if (completed) {
-          manifest.completedAt = new Date(completedAt + 2000).toISOString();
-        } else {
-          delete manifest.completedAt;
-        }
-        for (const target of manifest.targets) {
-          target.plannedMoves = [];
-          target.completedMoves = [];
-        }
+      const originals = earlier.targets.map((target) => target.completedMoves[0]!.archivePath);
+      const backupId = randomUUID();
+      const manifest = structuredClone(earlier);
+      manifest.runId = `startup-migration-${backupId}`;
+      manifest.startedAt = new Date(completedAt + 1000).toISOString();
+      const verifiedAt = new Date(completedAt + 2000).toISOString();
+      const record = () =>
         writeSessionSqliteMigrationManifest({
           manifest,
-          manifestPath: path.join(path.dirname(manifestPath!), `${runId}.json`),
+          manifestPath: path.join(path.dirname(manifestPath!), `${manifest.runId}.json`),
         });
+      const expectGroupHeld = async () => {
+        record();
+        const { artifacts } = await inspect();
+        expect(
+          artifacts.filter((item) => originals.includes(item.path)).map((item) => item.outcome),
+        ).toEqual(["protected", "protected"]);
       };
-      // A later group that covered only the shared registry cannot release the agent backup.
-      laterRun("startup-migration-shared-only", true, (target) =>
-        target.sqlitePath.endsWith(path.join("state", "openclaw.sqlite")),
-      );
-      expect(
-        (await inspect()).artifacts.every(
-          (item) => item.reason === "awaiting-later-completed-update",
-        ),
-      ).toBe(true);
-      // An unverified later migration is not proof that the earlier generation is obsolete.
-      laterRun("startup-migration-unverified", false);
-      expect(
-        (await inspect()).artifacts.every(
-          (item) => item.reason === "awaiting-later-completed-update",
-        ),
-      ).toBe(true);
-      laterRun("startup-migration-verified", true);
+      const targets = manifest.targets;
+      const backups = targets.map((target) => {
+        const archive = doctorMigrationBackupPath(target.sqlitePath, backupId, "full");
+        fs.copyFileSync(target.sqlitePath, archive);
+        const move = target.completedMoves[0]!;
+        move.archivePath = archive;
+        move.artifact!.identity = readMigrationArtifactIdentity(archive);
+        target.plannedMoves = [move];
+        return archive;
+      });
+      manifest.completedAt = verifiedAt;
+      manifest.targets = targets.filter((target) => target.sqlitePath === sharedPath);
+      expect(manifest.targets).toHaveLength(1);
+      await expectGroupHeld();
+      manifest.targets = targets;
+      delete manifest.completedAt;
+      await expectGroupHeld();
+      manifest.completedAt = verifiedAt;
+      const missing = backups[0]!;
+      const held = `${missing}.held`;
+      fs.renameSync(missing, held);
+      await expectGroupHeld();
+      fs.renameSync(held, missing);
+      record();
       const preview = await inspect();
-      expect(preview.artifacts.map((item) => item.outcome)).toEqual(["candidate", "candidate"]);
+      expect(
+        preview.artifacts
+          .filter((item) => item.outcome === "candidate")
+          .map((item) => item.path)
+          .toSorted(),
+      ).toEqual(originals.toSorted());
       const retired = await retireSessionSqliteRecovery({
         env,
         preview,
@@ -329,11 +341,8 @@ describe("container image replacement Doctor repair and startup readiness", () =
       });
       expect(retired.status).toBe("complete");
       expect(retired.totals.removedFiles).toBe(2);
-      expect(
-        fs
-          .readdirSync(path.dirname(databasePath))
-          .filter((name) => name.includes(".pre-startup-migration-")),
-      ).toEqual([]);
+      expect(originals.filter((file) => fs.existsSync(file))).toEqual([]);
+      expect(backups.filter((file) => fs.existsSync(file))).toEqual(backups);
       expect(fs.existsSync(databasePath)).toBe(true);
     });
   });
@@ -493,7 +502,6 @@ describe("container image replacement Doctor repair and startup readiness", () =
       const fullBackups = backups.filter((name) => !name.endsWith(".scoped.bak"));
       const credentialBackups = backups.filter((name) => name.endsWith(".scoped.bak"));
       expect(fullBackups).toHaveLength(1);
-      // The original full image already covers credential retirement.
       expect(credentialBackups).toEqual([]);
       const before = new DatabaseSync(path.join(path.dirname(databasePath), fullBackups[0]!), {
         readOnly: true,
@@ -609,7 +617,6 @@ describe("container image replacement Doctor repair and startup readiness", () =
             refusal: { code: "step-refused", message: expect.any(String) },
             warnings: expect.arrayContaining([
               expect.stringMatching(
-                // The cause precedes the location so path redaction cannot swallow it.
                 /metadata schema version 18 does not match 19\. Database: .*openclaw-agent\.sqlite$/u,
               ),
             ]),

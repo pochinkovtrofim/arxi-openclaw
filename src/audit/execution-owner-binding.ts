@@ -26,7 +26,6 @@ export function executionOwnerBindingFromAdmission(
   return { contextId: token.contextId, executionId: token.executionId };
 }
 
-/** Adds one exact owner write after admission resolves, never inside the admission callback. */
 export function withPostAdmissionExecutionOwnerBinding(
   prepared: PreparedAgentRunAdmission,
   bind: (context: AdmittedRunContext) => void | Promise<void>,

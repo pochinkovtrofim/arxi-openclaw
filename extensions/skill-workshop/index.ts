@@ -7,9 +7,6 @@ import { setWorkshopRuntime } from "./src/runtime.js";
 import { registerSkillWorkshopTool } from "./src/tool-factory.js";
 import { resetSkillWorkshopViewDedup } from "./src/tool.js";
 
-// Skill Workshop: the per-agent learned skills folder (manifest `agentSkillsDir`), the
-// skill_workshop tool, background review and daily maintenance, /learn skills guidance, the
-// `openclaw skills workshop` CLI and the `skills.workshop.*` Gateway methods.
 export default definePluginEntry({
   id: "skill-workshop",
   name: "Skill Workshop",

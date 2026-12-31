@@ -92,7 +92,7 @@ it.each(["default", "source"])(
   (tree) => {
     const stateDir = makeDir("openclaw-checkout-shadow");
     const installRecords = Object.fromEntries(
-      ["codex", "diffs", "unrelated"].map((id) => {
+      ["codex", "telegram", "unrelated"].map((id) => {
         const pluginDir = path.join(stateDir, "extensions", id);
         writePlugin(pluginDir, id, "js");
         return [id, { source: "path" as const, installPath: pluginDir, sourcePath: pluginDir }];
@@ -115,7 +115,7 @@ it.each(["default", "source"])(
           { origin: "bundled", rootDir: path.join(resolveBundledPluginsDir(env)!, "codex") },
         ],
         ["unrelated", { origin: "global", trustedOfficialInstall: undefined }],
-        ["diffs", { origin: "bundled", rootDir: path.join(checkout, "extensions", "diffs") }],
+        ["telegram", { origin: "bundled", rootDir: path.join(checkout, "extensions", "telegram") }],
       ] as const) {
         expect(registry.plugins.find((plugin) => plugin.id === id)).toMatchObject(expected);
       }
@@ -189,7 +189,6 @@ it.each(
     });
     const source = path.join(pluginRoot, "index.ts");
     const expected = { origin: "bundled", rootDir: pluginRoot, source };
-    // Synthetic trees must deduplicate aliases even when compiled output exists.
     if (!realCheckout) {
       expect(discovery.candidates.filter((candidate) => candidate.idHint === id)).toEqual([
         expect.objectContaining({

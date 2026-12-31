@@ -46,6 +46,7 @@ import { runWithSessionControllerCleanup } from "../../sessions/session-controll
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import {
   isCliDayContextNearBudget,
   isCliDayContextOverBudget,
@@ -89,14 +90,14 @@ export type SessionMaintenanceRequest = {
   compactionRequestBudget?: CompactionRequestBudget;
   /** A Claude Code conversation: its only step is the day compaction, ahead or near the budget. */
   cliDayMemory?: boolean;
+  compactionPending?: true;
 };
 
-/** Prepare the original complete source cohort before handing data to the synchronous scheduler. */
 export async function prepareSessionMaintenanceRequest(
   request: Omit<SessionMaintenanceRequest, "sourceTarget" | "sourceIdentities">,
 ): Promise<SessionMaintenanceRequest | undefined> {
   const sessionKey = request.prepared.sessionKey;
-  if (!sessionKey || request.oneShotCliRun) {
+  if (!sessionKey || request.oneShotCliRun || isIncognitoSessionKey(sessionKey)) {
     return undefined;
   }
   try {
@@ -135,7 +136,6 @@ export async function prepareSessionMaintenanceRequest(
   }
 }
 
-/** Copy data only: turn callbacks, tool grants, delivery context and writer custody stay behind. */
 export function createSessionMaintenanceFollowup(params: {
   run: Pick<
     FollowupRun["run"],
@@ -150,6 +150,7 @@ export function createSessionMaintenanceFollowup(params: {
     | "conversationToolPolicy"
     | "requesterOrigin"
     | "operatorProfileId"
+    | "sessionUserProfileId"
     | "conversationId"
     | "messageThreadId"
     | "groupId"
@@ -170,6 +171,7 @@ export function createSessionMaintenanceFollowup(params: {
   provider: string;
   model: string;
   auth: Pick<FollowupRun["run"], "authProfileId" | "authProfileIdSource">;
+  operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { run, sessionEntry } = params;
   return {
@@ -192,6 +194,7 @@ export function createSessionMaintenanceFollowup(params: {
       conversationToolPolicy: run.conversationToolPolicy,
       requesterOrigin: run.requesterOrigin,
       operatorProfileId: run.operatorProfileId,
+      sessionUserProfileId: run.sessionUserProfileId,
       conversationId: run.conversationId,
       messageThreadId: run.messageThreadId,
       groupId: run.groupId,
@@ -210,8 +213,8 @@ export function createSessionMaintenanceFollowup(params: {
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,
     },
-    // A pre-compaction flush resolves the source turn's audience from this, not the run's grant.
     memoryAudienceSenderIsOwner: run.senderIsOwner === true,
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   };
 }
 
@@ -499,7 +502,6 @@ function startSessionMaintenance(
                         sessionId: request.sessionId,
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
-                        // Post-turn upkeep must not look like the finished turn restarting.
                         projectSessionActive: false,
                       },
                       async (operation, operationSignal) => {
@@ -519,6 +521,7 @@ function startSessionMaintenance(
                           } = await loadSessionStoreRuntime();
                           let entry: SessionEntry | undefined;
                           const admission = await beginSessionEffect({
+                            producer: "agent-session-maintenance",
                             agentId: followupRun.run.agentId,
                             scope: prepared.storePath,
                             identities: [sessionKey, request.sessionId],
@@ -604,6 +607,7 @@ function startSessionMaintenance(
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
+                                compactionPending: request.compactionPending,
                                 defaultModel: followupRun.run.model,
                                 sessionEntry: current,
                                 sessionStore,
@@ -683,25 +687,8 @@ function startSessionMaintenance(
                                 }
                                 return;
                               }
-                              const flushed = await flushMemory(entry);
-                              // Flush reports aborted attempts as failed outcomes; cancellation still forbids compaction.
+                              await flushMemory(entry);
                               assertTurnCurrent();
-                              entry = flushed.sessionEntry ?? entry;
-                              followupRun.run.sessionId = entry.sessionId;
-                              followupRun.run.timeoutMs = budget.remainingMs();
-                              assertTurnCurrent();
-                              await memory.runSessionCompactionIfNeeded({
-                                ...maintenanceParams(entry),
-                                // The completed user is canonical history; do not reserve its input twice.
-                                compactionRequestBudget: request.compactionRequestBudget
-                                  ? { ...request.compactionRequestBudget, pendingTokens: 0 }
-                                  : undefined,
-                                agentHarnessId: request.agentHarnessId,
-                                authorize: () => {
-                                  assertTurnCurrent();
-                                  return true;
-                                },
-                              });
                             });
                           } finally {
                             admission.release();

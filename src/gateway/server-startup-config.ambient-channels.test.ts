@@ -14,15 +14,16 @@ import { resolveGatewayReloadPluginActivationCandidate } from "./plugin-activati
 import { loadGatewayStartupConfigSnapshot } from "./server-startup-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+// Environment-only activation consults the installed channel package as well as this snapshot.
 const metadata = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: "discord", channels: ["discord"] }],
+  plugins: [{ id: "telegram", channels: ["telegram"] }],
 });
 
 beforeEach(() => {
   const root = tempDirs.make("openclaw-ambient-channels-");
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-  vi.stubEnv("DISCORD_BOT_TOKEN", "fake-token-for-test");
+  vi.stubEnv("TELEGRAM_BOT_TOKEN", "fake-token-for-test");
 });
 
 afterEach(() => {
@@ -33,8 +34,8 @@ afterEach(() => {
 it.each<[string, AmbientEnvTriggerPolicy, OpenClawConfig["channels"], boolean]>([
   ["default env-only suppression", "suppress", {}, false],
   ["ambient opt-in", "allow", {}, true],
-  ["explicit channel config", "suppress", { discord: { dmPolicy: "pairing" } }, true],
-  ["explicit disable with opt-in", "allow", { discord: { enabled: false } }, false],
+  ["explicit channel config", "suppress", { telegram: { dmPolicy: "pairing" } }, true],
+  ["explicit disable with opt-in", "allow", { telegram: { enabled: false } }, false],
 ])(
   "preserves %s through initial config loading and reload",
   async (_name, ambientEnvTriggers, channels, enabled) => {
@@ -59,7 +60,7 @@ it.each<[string, AmbientEnvTriggerPolicy, OpenClawConfig["channels"], boolean]>(
     });
 
     for (const config of [startup.snapshot.config, reload]) {
-      expect(config.channels?.discord?.enabled === true).toBe(enabled);
+      expect(config.channels?.telegram?.enabled === true).toBe(enabled);
       expect(
         activatedChannelIds({
           config,
@@ -68,12 +69,12 @@ it.each<[string, AmbientEnvTriggerPolicy, OpenClawConfig["channels"], boolean]>(
           manifestRecords: metadata.plugins,
           ambientEnvTriggers,
         }),
-      ).toEqual(enabled ? ["discord"] : []);
+      ).toEqual(enabled ? ["telegram"] : []);
     }
     expect(startup.snapshot.sourceConfig).toBe(sourceConfig);
     expect(sourceConfig.channels).toEqual(channels);
     if (Object.keys(channels ?? {}).length === 0) {
-      expect(sourceConfig.channels?.discord).toBeUndefined();
+      expect(sourceConfig.channels?.telegram).toBeUndefined();
       expect(log.info).toHaveBeenCalledTimes(enabled ? 1 : 0);
     }
   },
@@ -81,12 +82,12 @@ it.each<[string, AmbientEnvTriggerPolicy, OpenClawConfig["channels"], boolean]>(
 
 it("does not treat generated channel enablement as authored consent", () => {
   const params = {
-    config: { channels: { discord: { enabled: true } } },
+    config: { channels: { telegram: { enabled: true } } },
     activationSourceConfig: { channels: {} },
     env: process.env,
     manifestRecords: metadata.plugins,
     includePersistedAuthState: false,
   };
-  expect(listAmbientOnlyConfiguredChannelIds(params)).toEqual(["discord"]);
+  expect(listAmbientOnlyConfiguredChannelIds(params)).toEqual(["telegram"]);
   expect(activatedChannelIds({ ...params, ambientEnvTriggers: "suppress" })).toEqual([]);
 });

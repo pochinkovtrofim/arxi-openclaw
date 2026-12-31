@@ -196,7 +196,7 @@ it.each([
 });
 
 it.each([false, true])(
-  "preserves WhatsApp accounts and returns warning-only results (existing default=%s)",
+  "preserves accounts without routing advice from an uninstalled channel (existing default=%s)",
   async (existingDefault) => {
     state = await createOpenClawTestState({ label: "doctor-whatsapp-routing", applyEnv: true });
     vi.stubEnv("OPENCLAW_OAUTH_DIR", state.statePath("credentials"));
@@ -216,13 +216,7 @@ it.each([false, true])(
     const first = await normalizeAndRepeat(cfg);
     expect(first.config).toEqual(before);
     expect(first.changes).toEqual([]);
-    if (existingDefault) {
-      expect(first.warnings).toEqual([
-        expect.stringContaining('Unqualified WhatsApp operations currently select "default"'),
-      ]);
-    } else {
-      expect(first.warnings).toBeUndefined();
-    }
+    expect(first.warnings).toBeUndefined();
   },
 );
 

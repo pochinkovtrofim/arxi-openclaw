@@ -218,6 +218,7 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
             agentId: this.agentId,
             settings: {
               extraPaths: this.settings.extraPaths,
+              excludePaths: this.settings.excludePaths,
               multimodal: this.settings.multimodal,
               sync: { watchDebounceMs: this.settings.sync.watchDebounceMs },
             },
@@ -232,8 +233,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
             if (!subscription.signal.aborted) {
               log.warn(`memory workspace watcher unavailable: ${String(error)}`);
             } else if (error !== subscription.signal.reason) {
-              // Cancellation is expected; a distinct transport retirement failure
-              // must survive shutdown instead of being mistaken for a joined worker.
               materializeErrorStack(error);
               this.remoteWatchCloseFailure = { error };
             }
@@ -272,8 +271,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
     this.memoryWatchSubscription = undefined;
     const results = await Promise.allSettled([
       (async () => {
-        // Abort only requests remote cancellation. Its transport owns and joins
-        // the worker; retain the subscription until that physical join settles.
         await this.remoteWatchRetirement;
         if (this.remoteWatchCloseFailure) {
           throw this.remoteWatchCloseFailure.error;
@@ -282,7 +279,6 @@ export abstract class MemoryManagerWatchOps extends MemoryManagerSyncBase {
       })(),
       (async () => {
         await this.fileWatcher?.close();
-        // A failed observer retains its rejected retirement join.
         this.fileWatcher = undefined;
       })(),
       (async () => {

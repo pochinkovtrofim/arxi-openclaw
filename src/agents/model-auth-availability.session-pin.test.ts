@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   createApiKeyCredential as apiKey,
@@ -15,6 +15,7 @@ import {
   mockRouteResolverFactory,
 } from "./model-auth-availability.test-support.js";
 import { providerConfig } from "./model-auth.fixtures.test-support.js";
+import * as openaiRoutes from "./openai-model-routes.js";
 import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 
 const subscription = (overrides: Parameters<typeof oauth>[0] = {}) =>
@@ -157,7 +158,7 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
           sessionAuthProfileSource: "user",
         }),
       ).toThrow(
-        state === "missing"
+        state !== "drifted-provider"
           ? expect.objectContaining({
               code: "selected_auth_profile_unavailable",
               message: `Selected auth profile "${pin}" is unavailable.`,
@@ -387,6 +388,59 @@ describe("session account pin admission", () => {
     ).toMatchObject({ availability: true, selectedProfileId: pin });
   });
 });
+
+it.each(["ready", "expired"])(
+  "distinguishes a pinned API key from a remembered key for a subscription-only preference (%s)",
+  (state) => {
+    const fencedRoutes = {
+      ...dualRoutes,
+      preferredAuthRequirement: "subscription" as const,
+      keepAuthRequirement: true,
+    };
+    mockRouteResolverFactory(routeResolverFactory(fencedRoutes));
+    using routes = vi.spyOn(openaiRoutes, "resolveOpenAIModelRoutes").mockReturnValue(fencedRoutes);
+    const provider = "openai";
+    const modelId = "gpt-5.4";
+    const pin = "openai:key";
+    const env = { OPENAI_API_KEY: "fixture-env-key" };
+    const store = authStore({
+      "openai:plan": subscription({
+        provider,
+        ...(state === "expired" ? { refreshExpiresAt: Date.now() - 1 } : {}),
+      }),
+      [pin]: apiKey(provider, "fixture-key"),
+    });
+    const resolver = createModelAuthAvailabilityResolver({ cfg: {}, env, authStore: store });
+    const ref = { modelId, preferredProfileId: pin };
+    const prepare = (source: "auto" | "user") =>
+      prepareAgentRuntimeAuth({
+        provider,
+        modelId,
+        env,
+        config: {},
+        authProfileStore: store,
+        sessionAuthProfileId: pin,
+        sessionAuthProfileSource: source,
+      }).attempts.map(({ profileId, plan }) => [profileId, plan.modelRoute?.authRequirement]);
+
+    expect(resolver.evaluateModelAuth(provider, ref)).toMatchObject({
+      availability: state === "ready",
+      selectedRoute: { authRequirement: "subscription" },
+    });
+    if (state === "expired") {
+      expect(() => prepare("auto")).toThrow(/expired.*Sign in again/);
+    } else {
+      expect(prepare("auto")).toEqual([["openai:plan", "subscription"]]);
+    }
+    expect(resolver.evaluateModelAuth(provider, { ...ref, pinnedProfileId: pin })).toMatchObject({
+      availability: true,
+      selectedProfileId: pin,
+      selectedRoute: { authRequirement: "api-key" },
+    });
+    expect(prepare("user")).toEqual([[pin, "api-key"]]);
+    expect(routes).toHaveBeenCalled();
+  },
+);
 
 describe("OpenAI materialized route readiness", () => {
   it.each(["automatic", "pinned", "unavailable", "no-preference"] as const)(

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { doctorDatabasePort } from "../../commands/doctor-database-port.js";
+import { createColdPluginFixture } from "../../plugins/test-helpers/cold-plugin-fixtures.js";
 import { readBackupEngine } from "../../snapshot/database-backup.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -24,10 +25,16 @@ import {
 import * as recovery from "../database-port-recovery.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 
-const config = {
-  database: { engine: "sqlite" as const },
-  plugins: { entries: { matrix: { enabled: false } } },
-};
+function stateConfig(state: OpenClawTestState) {
+  return {
+    database: { engine: "sqlite" as const },
+    plugins: {
+      load: { paths: [state.path("plugin")] },
+      entries: { matrix: { enabled: false } },
+    },
+  };
+}
+
 const key = { device_id: "synthetic-device", role: "operator" };
 type Store = { env: NodeJS.ProcessEnv; shared: string; local: string; token: string };
 
@@ -35,7 +42,24 @@ async function fixture(run: (state: OpenClawTestState, stores: Store[]) => Promi
   await withOpenClawTestState(
     { scenario: "minimal", prefix: "port-local-credentials-" },
     async (state) => {
-      await state.writeConfig(config);
+      // A disabled plugin can still own stored data. Use its backup declaration without loading it.
+      const rootDir = state.path("plugin");
+      fs.mkdirSync(rootDir);
+      const plugin = createColdPluginFixture({
+        rootDir,
+        pluginId: "matrix",
+        manifest: {
+          backupResources: [
+            {
+              disposition: "include",
+              scope: "state",
+              relativePath: "matrix",
+              databaseFamily: "state",
+            },
+          ],
+        },
+      });
+      await state.writeConfig(stateConfig(state));
       const roots = [
         state.stateDir,
         state.statePath("matrix", "accounts", "active", "matrix.example__user", "0123456789abcdef"),
@@ -66,6 +90,7 @@ async function fixture(run: (state: OpenClawTestState, stores: Store[]) => Promi
           });
         }
         await run(state, stores);
+        expect(fs.existsSync(plugin.runtimeMarker)).toBe(false);
       } finally {
         vi.restoreAllMocks();
         await closeOpenClawStateDatabaseAsync();
@@ -110,7 +135,7 @@ describe("database port local credential ownership", () => {
   it("explains a copied state file's receipt mismatch without offering nonexistent recovery", async () => {
     await fixture(async (state, stores) => {
       await state.writeConfig({
-        ...config,
+        ...stateConfig(state),
         database: { postgres: { connection: "postgres://synthetic.invalid/unused" } },
       });
       const store = stores[0]!;
@@ -143,7 +168,7 @@ describe("database port local credential ownership", () => {
       const discovered = await discoverBackupDatabasePaths({
         stateDir: state.stateDir,
         env: state.env,
-        config,
+        config: stateConfig(state),
       });
       expect(discovered).toEqual(
         expect.arrayContaining(stores.flatMap((store) => [store.shared, store.local])),

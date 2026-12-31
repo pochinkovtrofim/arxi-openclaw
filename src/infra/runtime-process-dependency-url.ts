@@ -6,7 +6,6 @@ import { isEmbeddedStandaloneModule, resolveStandaloneNpmCliPath } from "../../c
 import { runtimeProcessDependencyEntrypoints } from "./runtime-process-dependency-manifest.ts";
 import { pluginRuntimeProcessManifest } from "./runtime-process-manifest.ts";
 
-/** Resolve dependency programs from the calling package, preserving its installed dependencies. */
 export function resolveRuntimeDependencyEntrypointUrl(
   name: keyof typeof runtimeProcessDependencyEntrypoints,
   moduleUrl: string,

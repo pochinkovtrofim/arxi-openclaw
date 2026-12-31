@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  SKILL_READ_CHANGED_MESSAGE,
+  SKILL_READ_UNAVAILABLE_MESSAGE,
+} from "../../../skills/skill-read-error.js";
+import {
   buildPayloads,
   makePayloadAssistant as makeAssistant,
   makePayloadToolAssistant,
   expectSinglePayloadText,
   expectSingleToolErrorPayload,
 } from "./payloads.test-helpers.js";
-import { buildFailureWarning } from "./tool-error-warning.js";
+import { createToolFailureWarningPayload } from "./tool-error-warning.js";
 
 describe("embedded run tool warnings", () => {
   const makeStoppedAssistant = (text = "") =>
@@ -17,19 +21,29 @@ describe("embedded run tool warnings", () => {
     });
 
   function warning(
-    lastToolError: Parameters<typeof buildFailureWarning>[0]["lastToolError"],
-    options: Partial<Omit<Parameters<typeof buildFailureWarning>[0], "lastToolError">> = {},
+    lastToolError: Parameters<typeof createToolFailureWarningPayload>[0]["lastToolError"],
+    options: Partial<
+      Omit<Parameters<typeof createToolFailureWarningPayload>[0], "lastToolError">
+    > = {},
   ) {
-    return buildFailureWarning({
+    return createToolFailureWarningPayload({
       lastToolError,
       hasUserFacingReply: false,
       useMarkdown: true,
       verboseLevel: "full",
       ...options,
-    });
+    })?.text;
   }
   const execWarning = (meta: string, useMarkdown = true, error = "Command exited with code 1") =>
     warning({ toolName: "exec", meta, error, mutatingAction: true }, { useMarkdown });
+
+  it.each([SKILL_READ_CHANGED_MESSAGE, SKILL_READ_UNAVAILABLE_MESSAGE])(
+    "keeps skill recovery visible when the assistant gives no answer",
+    (error) => {
+      expect(warning({ toolName: "read", error }, { verboseLevel: "off" })).toBe(`⚠️ ${error}`);
+      expect(warning({ toolName: "read", error }, { hasUserFacingReply: true })).toBeUndefined();
+    },
+  );
 
   it.each([
     ["browser", "Browser", "connection timeout", "on"],

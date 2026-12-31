@@ -1,4 +1,3 @@
-// Proxy capture coverage tests cover capture coverage accounting and summaries.
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -13,7 +12,13 @@ describe("debug proxy coverage report", () => {
     expect(report.summary.proxyOnly).toBeGreaterThan(0);
     const entryIds = new Set(report.entries.map((entry) => entry.id));
     expect(entryIds.has("provider-transport-fetch")).toBe(true);
-    expect(entryIds.has("feishu-client-http")).toBe(true);
+    expect(entryIds.has("telegram-fetch")).toBe(true);
+    expect(report.entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "codex-inference-ws", status: "proxy-only" }),
+        expect.objectContaining({ id: "otel-export-https", status: "proxy-only" }),
+      ]),
+    );
   });
 
   it("reports existing source modules for every transport seam", () => {

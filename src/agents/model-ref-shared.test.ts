@@ -106,7 +106,6 @@ it("invokes the retained normalizer from the packaged runtime layout", async () 
       }
     }
     const bridgePath = path.join(dist, "model-reference.js");
-    // Exercise the dist-root layout, not the source-relative bridge path.
     await build({
       stdin: {
         contents: `export * from "./src/agents/provider-model-normalization.runtime.ts";

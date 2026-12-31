@@ -44,6 +44,7 @@ function createRawCronHost() {
       storePath: "/test/jobs.json",
       jobs: 1,
       nextWakeAtMs: null,
+      reauthorizationRequired: 0,
     }),
     enqueueRun: async () => ({ ok: true, enqueued: true, runId: "test-run" }),
     list: async () => [job],

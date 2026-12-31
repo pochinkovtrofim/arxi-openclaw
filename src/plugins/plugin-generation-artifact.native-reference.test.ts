@@ -300,12 +300,14 @@ it.each([
 
 it("captures native companions into state on another filesystem", async ({ skip }) => {
   await withOpenClawTestState({ label: "native-cross-device" }, async (state) => {
-    const fixture = createFixture(state.path("image"), true);
-    let captureState: string | undefined;
+    // Shared memory can hold the small plugin but may be below the capture volume's free-space floor.
+    const captureState = state.path("capture");
+    fs.mkdirSync(captureState);
+    let sourceDir: string | undefined;
     for (const parent of ["/dev/shm", "/tmp", "/var/tmp"]) {
       try {
-        if (fs.statSync(parent).dev !== fs.statSync(fixture.root).dev) {
-          captureState = fs.mkdtempSync(path.join(parent, "openclaw-native-state-"));
+        if (fs.statSync(parent).dev !== fs.statSync(captureState).dev) {
+          sourceDir = fs.mkdtempSync(path.join(parent, "openclaw-native-image-"));
           break;
         }
       } catch (error) {
@@ -318,11 +320,12 @@ it("captures native companions into state on another filesystem", async ({ skip 
         }
       }
     }
-    if (!captureState) {
-      skip("requires a writable filesystem distinct from the plugin source");
+    if (!sourceDir) {
+      skip("requires a writable filesystem distinct from the capture state");
       return;
     }
     try {
+      const fixture = createFixture(sourceDir, true);
       fixture.index.installRecords = {
         "fixture-package": { source: "archive", installPath: fixture.installRoot },
       };
@@ -343,10 +346,13 @@ it("captures native companions into state on another filesystem", async ({ skip 
       const captured = artifact.resolve(companion);
       expect(readText(captured)).toBe("native companion sentinel");
       expect(fs.statSync(captured).dev).toBe(fs.statSync(captureState).dev);
+      expect(fs.realpathSync(captured).startsWith(fs.realpathSync(captureState) + path.sep)).toBe(
+        true,
+      );
       expect(fs.statSync(companion).nlink).toBe(1);
       expect(fs.realpathSync(captured)).not.toBe(companion);
     } finally {
-      fs.rmSync(captureState, { recursive: true, force: true });
+      fs.rmSync(sourceDir, { recursive: true, force: true });
     }
   });
 });
@@ -381,9 +387,13 @@ it("keeps temporary native inspections from hardlinking rehearsal companions", a
   });
 });
 
-it.each(["state root", "temporary placement", "publication root"] as const)(
+it.each([
+  ["state root", [0, 0]],
+  ["temporary placement", [1, 1]],
+  ["publication root", [0, null]],
+] as const)(
   "keeps native admission in its selected %s within one cache",
-  async (change) => {
+  async (change, persistedCaptureIndexes) => {
     await withOpenClawTestState({ label: "native-admission-storage" }, async (state) => {
       const runtimeTemp = state.path("capture-temp");
       fs.mkdirSync(runtimeTemp);
@@ -391,16 +401,17 @@ it.each(["state root", "temporary placement", "publication root"] as const)(
         const fixture = createFixture(state.path("installed"), false);
         const otherState = state.path("other-state");
         const firstRoots = resolvePluginInstallRoots(state.env);
-        const scopes = [false, true].map((second) => ({
+        const scopes = persistedCaptureIndexes.map((expectedIndex, index) => ({
+          expectedIndex,
           storage: {
-            stateDir: second && change === "state root" ? otherState : state.stateDir,
+            stateDir: index === 1 && change === "state root" ? otherState : state.stateDir,
             placement:
-              second && change === "temporary placement"
+              index === 1 && change === "temporary placement"
                 ? ("temporary" as const)
                 : ("state" as const),
           },
           roots:
-            second && change === "publication root"
+            index === 1 && change === "publication root"
               ? { ...firstRoots, stateDir: otherState }
               : firstRoots,
         }));
@@ -435,12 +446,17 @@ it.each(["state root", "temporary placement", "publication root"] as const)(
           }
           expect(capturedPaths[0]).not.toBe(capturedPaths[1]);
           await settlePluginNativeAdmissions(cache);
-          for (const [index, { roots }] of scopes.entries()) {
+          for (const { roots, expectedIndex } of scopes) {
             const persisted = await readPersistedInstalledPluginIndex({ stateDir: roots.stateDir });
+            expect(persisted?.plugins).toHaveLength(1);
             const receipt = Object.values(persisted?.plugins[0]?.sourceAdmissions ?? {})[0];
-            const expected =
-              change === "publication root" ? capturedPaths[index] : capturedPaths[1];
-            expect(receipt?.nativeArtifacts[fixture.filename]?.capturedPath).toBe(expected);
+            if (expectedIndex === null) {
+              expect(receipt).toBeUndefined();
+            } else {
+              expect(receipt?.nativeArtifacts[fixture.filename]?.capturedPath).toBe(
+                capturedPaths[expectedIndex],
+              );
+            }
           }
           expectBytes(capturedPaths[0]!, fixture.bytes);
         } finally {

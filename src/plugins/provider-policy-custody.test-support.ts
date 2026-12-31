@@ -37,7 +37,6 @@ export function writeArceePolicyPlugin(pluginRoot: string) {
   });
 }
 
-/** Doctor reads model identity under source custody; an official npm provider owns that policy. */
 export async function withInstalledOfficialProviderCustody<T>(
   root: string,
   run: (snapshot: PluginMetadataSnapshot) => Promise<T>,

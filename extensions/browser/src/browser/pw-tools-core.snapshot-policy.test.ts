@@ -56,8 +56,10 @@ describe("browser snapshot navigation policy", () => {
 
   it("preserves proxy routing when rechecking an AI snapshot's current URL", async () => {
     const ariaSnapshot = vi.fn(async () => 'button "Tickets"');
+    const evaluateAll = vi.fn(async () => []);
     pageState.page = createSnapshotPage({
       url: vi.fn(() => "https://example.com/tickets"),
+      locator: () => ({ evaluateAll }),
       ariaSnapshot,
     });
     const options = {
@@ -80,6 +82,7 @@ describe("browser snapshot navigation policy", () => {
       browserProxyMode: options.browserProxyMode,
     });
     expect(sessionMocks.assertPageNavigationCompletedSafely).toHaveBeenCalledBefore(ariaSnapshot);
+    expect(ariaSnapshot).toHaveBeenCalledBefore(evaluateAll);
   });
 
   it.each([

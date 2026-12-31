@@ -1,5 +1,4 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveEffectiveCompactionMode } from "../agent-settings.js";
 import { resolveModelExtraParamSources } from "../model-extra-params.js";
 import { PROMPT_CACHE_TTL_MS, resolveCacheRetention } from "./prompt-cache-retention.js";
 
@@ -50,21 +49,16 @@ export function resolveColdCacheCompaction(params: {
     ...(retention === "long" ? { aheadMs: ttlMs - COLD_CACHE_AHEAD_LEAD_MS } : {}),
   };
 }
-
-/**
- * Safeguard hands compaction to the reply path's explicit preflight, which a cron run never
- * takes. A persistent cron session compacts at its own window, or earlier when its prompt
- * cache has expired since the last run.
- */
-export function resolveAttemptCompactionPolicy(
-  attempt: { trigger?: string; config?: OpenClawConfig; provider: string; modelId: string },
-  agentId: string,
+/** A persistent scheduled session can stop paying to rewrite an expired, long prefix. */
+export function shouldCompactColdCache(
+  policy: ReturnType<typeof resolveColdCacheCompaction>,
+  contextTokens: number,
+  messages: readonly { role: string; timestamp?: number }[],
+  now = Date.now(),
 ) {
-  const { trigger, config: cfg, provider, modelId } = attempt;
-  return trigger === "cron"
-    ? {
-        compactionMode: undefined,
-        coldCache: resolveColdCacheCompaction({ cfg, provider, modelId, agentId }),
-      }
-    : { compactionMode: resolveEffectiveCompactionMode(cfg), coldCache: undefined };
+  if (!policy || contextTokens < policy.minTokens) {
+    return false;
+  }
+  const last = messages.findLast((message) => message.role === "assistant");
+  return typeof last?.timestamp === "number" && now - last.timestamp >= policy.ttlMs;
 }

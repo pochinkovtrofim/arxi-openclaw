@@ -69,7 +69,6 @@ function* recentSessions(db: DatabaseSync, since: number) {
     .limit(1);
   let cursor: { updated_at: number; session_key: string } | undefined;
   for (let visited = 0; visited < 4096; visited++) {
-    // Separate index seeks avoid rescanning earlier keys when many sessions share a timestamp.
     const sameTimestamp = cursor
       ? executeSqliteQueryTakeFirstSync(
           db,
@@ -140,7 +139,6 @@ function* agentHotPages(
     }
     yield;
   }
-  // Finish the metadata pass before spending its remaining budget on recent payload pages.
   for (const row of recentSessions(db, now - PAYLOAD_RECENT_MS)) {
     const { rows: tail } = executeSqliteQuerySync(
       db,
@@ -152,7 +150,6 @@ function* agentHotPages(
         .orderBy("message_position", "desc")
         .limit(MAX_PAYLOAD_MESSAGES),
     );
-    // Empty selections also consume I/O; admit payload reads only after pacing this lookup.
     yield;
     for (let offset = 0; offset < tail.length; offset += PAYLOAD_BATCH_MESSAGES) {
       const sequences = tail
@@ -236,8 +233,6 @@ function* warm(
       progress.residency &&
       progress.residency.sizeBytes > input.maxBytes
     ) {
-      // A partial sequential scan repeats the same prefix without warming the whole store.
-      // Leave that I/O budget for the remaining databases instead.
       progress.complete = true;
       progress.limited = true;
       yield { ...update() };
@@ -276,7 +271,6 @@ function* warm(
             progress.limited = true;
             break;
           }
-          // Pace bytes, not sessions: small index reads need no individual IPC round trip.
           if (bytes - reportedBytes >= CHUNK_BYTES) {
             reportedBytes = bytes;
             yield { ...progress };

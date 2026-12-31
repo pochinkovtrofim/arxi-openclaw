@@ -156,7 +156,7 @@ it("ends the wait once a CLI run holds input it reads only after its blocked too
       }),
       signal: new AbortController().signal,
       context: {
-        params: { cwd: "/tmp" },
+        params: { cwd: "/tmp", workspaceDir: "/tmp", runId: "local-run" },
         backendResolved: { id: "claude-cli" },
       },
     }),

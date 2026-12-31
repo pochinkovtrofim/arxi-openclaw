@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
+import { assertCronScriptToolScopes } from "./script-activation.js";
 import {
   cronJobNeedsCreatorReauthorization,
   readCronFailureRepairToolsAllow,
@@ -140,4 +142,13 @@ describe("a failing job's own tools for its repair turn", () => {
     expect(read()).toBeUndefined();
     expect(readCronFailureRepairToolsAllow(undefined, "job-1")).toBeUndefined();
   });
+});
+
+it("admits a read-only condition with an exact session tool grant", () => {
+  expect(() =>
+    assertCronScriptToolScopes(
+      { scopes: ["operator.sessions.read"] },
+      exactToolGrant(["sessions_list"]),
+    ),
+  ).not.toThrow();
 });

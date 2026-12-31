@@ -49,7 +49,6 @@ import type { DoctorHealthFlowContext } from "./doctor-health-contributions.js";
 import * as startup from "./doctor-health-startup.js";
 import { publishDoctorUpdateResult } from "./doctor-health-update-result.js";
 
-/** Runs the full interactive doctor flow against the provided or default runtime. */
 export async function runDoctorHealthFlow(
   runtime?: RuntimeEnv,
   options: DoctorOptions = {},
@@ -67,7 +66,6 @@ export async function runDoctorHealthFlow(
   const run = () =>
     withDeferredDebugProxyCapture(async (resumeCapture) => {
       let preparedPreflight = databasePreflight;
-      // Snapshot-time generations must survive Doctor's own pre-maintenance reads.
       const preserveSourceArtifacts = writeAuthority?.databaseGenerations ? true : undefined;
       const preCaptureRehearsalRoot =
         !writeAuthority?.postCoreSchemaRepair && (options.repair === true || options.yes === true)
@@ -99,7 +97,11 @@ export async function runDoctorHealthFlow(
           await startup.withDoctorProgress(
             formatDoctorProgressPhase("Update schema rehearsal"),
             () =>
-              rehearseDeferredUpdateDoctorSchema(rehearsal, runtime, options.fullIntegrityCheck),
+              rehearseDeferredUpdateDoctorSchema(
+                rehearsal,
+                runtime,
+                options.integrityCheck === "full",
+              ),
             options.json !== true,
           );
           return;
@@ -214,7 +216,6 @@ async function runDoctorHealthFlowWithResult(
     const { prepareAutomaticHeartbeatRepair } =
       await import("../commands/doctor-automatic-heartbeat-repair.js");
     const automaticHeartbeatRepair = await prepareAutomaticHeartbeatRepair(options);
-    // Published updater markers opt only custody and backup into maintenance.
     const maintenanceOptions = automaticHeartbeatRepair ? { ...options, repair: true } : options;
     // Standalone Doctor warms archives before stopping the Gateway; update already owns the stop.
     // Ro: with the Gateway already stopped this pass copied a long-lived Owner's 2.2 GB
@@ -244,6 +245,7 @@ async function runDoctorHealthFlowWithResult(
     maintenance = await measure("doctor.maintenance.begin", () =>
       beginDoctorMaintenance({
         options: maintenanceOptions,
+        integrityCheck: options.integrityCheck,
         interactiveRepair,
         root,
         runtime: repairRuntime,
@@ -261,7 +263,7 @@ async function runDoctorHealthFlowWithResult(
           json: options.json,
           reportFindings,
           recovery,
-          fullIntegrityCheck: options.fullIntegrityCheck,
+          fullIntegrityCheck: options.integrityCheck === "full",
           onStandaloneCapture: (stateDir) => captureStateDirs.push(stateDir),
         }),
       }),
@@ -279,8 +281,6 @@ async function runDoctorHealthFlowWithResult(
         options,
         signal: resolveCommandProcessSignal(maintenance?.signal ?? signal),
       });
-      // Explicit repair never offers an update. Its current-state preflight remains
-      // inside maintenance; diagnostic Doctor checks state before update admission.
       if (!maintenance && !updateAdmissionComplete) {
         if (!databasePreflight) {
           await measure("doctor.state-preflight", () =>
@@ -298,7 +298,6 @@ async function runDoctorHealthFlowWithResult(
           return undefined;
         }
       }
-      // An update may supply discovery from before maintenance excluded config publishers.
       const refreshRecoveryInventory =
         maintenance &&
         databasePreflight?.agentDatabaseMigrationDiscovery?.discovery.deletionJournal.status ===
@@ -311,7 +310,6 @@ async function runDoctorHealthFlowWithResult(
             );
       const { recordAgentDatabaseAdmissions } =
         await import("../state/agent-database-admission.js");
-      // Repair owns fresh file decisions until its migration graph finishes.
       if (options.repair !== true && options.yes !== true) {
         recordAgentDatabaseAdmissions(schemas.agentRefusals ?? []);
       }
@@ -348,12 +346,11 @@ async function runDoctorHealthFlowWithResult(
       }
 
       if (maintenance && (options.repair === true || options.yes === true)) {
-        const stateIntegrityCheck = options.fullIntegrityCheck ? "full" : "quick";
         await tracePending("state-database-repair", () =>
-          startup.checkDoctorStateDatabaseRepairPending(stateIntegrityCheck),
+          startup.checkDoctorStateDatabaseRepairPending(options.integrityCheck),
         );
         const repairedState = await measure("doctor.state-database-repair", () =>
-          startup.repairDoctorStateDatabase(effectiveRuntime, stateIntegrityCheck),
+          startup.repairDoctorStateDatabase(effectiveRuntime, options.integrityCheck),
         );
         if (repairedState) {
           schemas = await measure("doctor.database-preflight", () =>
@@ -371,7 +368,7 @@ async function runDoctorHealthFlowWithResult(
         await prepareDoctorMigrationBackups({
           schemas,
           env: process.env,
-          check: options.fullIntegrityCheck ? "full" : "quick",
+          check: options.integrityCheck,
           verifiedSnapshots,
           automaticRepair,
           runtime: effectiveRuntime,
@@ -381,11 +378,7 @@ async function runDoctorHealthFlowWithResult(
 
       await tracePending("state-schema", () => startup.checkDoctorStateSchemaPending(schemas));
       const stateSchemaPreparation = await measure("doctor.state-schema", () =>
-        startup.prepareDoctorStateSchema(
-          schemas,
-          prompter.shouldRepair,
-          options.fullIntegrityCheck ? "full" : "quick",
-        ),
+        startup.prepareDoctorStateSchema(schemas, prompter.shouldRepair, options.integrityCheck),
       );
       await tracePending("runtime-checks", () =>
         startup.checkDoctorRuntimeChecksPending(schemas, root, prompter),
@@ -430,7 +423,6 @@ async function runDoctorHealthFlowWithResult(
         : undefined;
       schemas = retriedJournal?.schemas ?? schemas;
       sqliteNoCow = retriedJournal?.nocow ?? sqliteNoCow;
-      // Relocation changes the inspected scope; unchanged fleets retain their prepared facts.
       const admissionSchemas =
         schemas.agentDatabaseMigrationDiscovery &&
         schemas.agentDatabaseMigrationDiscovery.stateDir !== resolveStateDir()
@@ -438,7 +430,6 @@ async function runDoctorHealthFlowWithResult(
               prepareDoctorDatabasePreflight({ cfg: configResult.cfg }),
             )
           : schemas;
-      // Only the migration owner can clear a refusal by quarantining its verified copy.
       const recoveredPaths = new Set(
         configResult.stateMigrationStepReceipts?.flatMap((receipt) =>
           receipt.id === "media-persistence" ? (receipt.recoveredAgentDatabasePaths ?? []) : [],
@@ -470,7 +461,6 @@ async function runDoctorHealthFlowWithResult(
         ...recovery,
         stateDirExistedAtStart,
         gatewayMaintenanceActive: maintenance !== undefined,
-        // Doctor restores the Gateway it stopped; an updater owns its own stop and restart.
         ...(maintenance && !repairMode.updateInProgress && !writeAuthority
           ? { afterRestartContributions: [] }
           : {}),
@@ -492,7 +482,6 @@ async function runDoctorHealthFlowWithResult(
       const { runDoctorHealthContributions } = await import("./doctor-health-contributions.js");
       await measure("doctor.contributions", () => runDoctorHealthContributions(ctx));
       if (startup.isDoctorRepairRefused(ctx)) {
-        // The refusal summary below closes Doctor's report; complete it first.
         await (
           await import("./doctor-health-contributions.js")
         ).runDoctorAfterRestartContributions(ctx);
@@ -589,7 +578,6 @@ async function runDoctorHealthFlowWithResult(
       const findings = collectPluginLoadHealthFindings(diagnostics);
       renderStructuredHealthFindings(ctx, findings);
       pluginWarnings.push(...findings.map((finding) => `${finding.checkId}: ${finding.message}`));
-      // Advisory notices, such as open tool schemas, come from plugins that still loaded.
       pluginLoadFailed = findings.some((finding) => finding.severity === "error");
     }
     showDoctorHealthSummary(ctx);
@@ -642,8 +630,6 @@ async function runDoctorHealthFlowWithResult(
     ) {
       showDoctorHealthSummary(healthContext ?? startupFindings);
       writeAuthority?.assertCurrent();
-      // Admission restored its service, or heartbeat conversion rolled back
-      // before its config writer committed. Pending source data remains intact.
       const { recordDeferredUpdateDoctorWarning, recordUpdateDoctorRefusal } =
         await import("../commands/doctor-update-refusal.js");
       recordUpdateDoctorRefusal(error.message);
@@ -733,8 +719,6 @@ async function runDoctorHealthFlowWithResult(
         startupWarnings: startupFindings.updateWarnings,
       });
     }
-    // The default runtime exits synchronously; finish native recovery and release
-    // maintenance leases before handing it an exit code.
     if (exitCode !== undefined) {
       requestExit(effectiveRuntime, exitCode);
     }

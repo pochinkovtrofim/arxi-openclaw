@@ -1,9 +1,9 @@
 import { createTestEntrypoint } from "./runtime-entrypoint.test-support.ts";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.ts";
+export { nativeWorkerLifecycleEntrypoint } from "./worker-native-lifecycle.runtime.test-support.ts";
 
 const entrypoint = createTestEntrypoint(import.meta.url, "infra");
 
-// Native process probes start their deadlines after the invocation owner prepares these modules.
 export const nativeProcessTestEntrypoints = {
   acpClient: entrypoint("../acp/client", "acp/client.js"),
   backupDatabaseDiscovery: runtimeProcessEntrypoints.backupDatabaseDiscovery,
@@ -11,6 +11,9 @@ export const nativeProcessTestEntrypoints = {
   updatePostgresState: runtimeProcessEntrypoints.updatePostgresState,
   tailscale: entrypoint("tailscale"),
   diagnosticsTimeline: entrypoint("diagnostics-timeline"),
+  managedCommandCustody: entrypoint("update-managed-command-custody"),
+  outboundCustody: entrypoint("state-migrations.outbound-custody.child.test-support"),
+  turnObjectCensus: entrypoint("turn-object-census.test-support"),
   fsSafeCore: entrypoint("fs-safe"),
   fsSafeEnv: entrypoint("fs-safe-env"),
   configEnvVars: entrypoint("../config/config-env-vars", "config/config-env-vars.js"),

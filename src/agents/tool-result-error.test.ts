@@ -13,7 +13,6 @@ import {
 } from "./tool-result-error.js";
 import { ToolInputError } from "./tools/common.js";
 
-// Bun's built-in Undici shim does not carry the installed package's error codes.
 const requireUndiciPackage = createRequire(
   createRequire(import.meta.url).resolve("undici/package.json"),
 );

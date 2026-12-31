@@ -169,7 +169,6 @@ it.each([true, false])(
     const discovery = UpdateStateSchemaInspectionPlanSchema.parse(
       await runWorker({ ...input, mode: "discover" }),
     );
-    // Published 2026.9.x drivers strip ownership when parsing the candidate plan.
     const inspectionPlan = UpdateStateSchemaInspectionPlanSchema.parse({
       ...discovery,
       files: discovery.files.map(([identity, { spellings }]) => [identity, { spellings }]),
@@ -187,7 +186,6 @@ it.each([true, false])(
     }
     expect(versions).not.toContainEqual(expect.objectContaining({ path: workboard }));
     expect(versions).toHaveLength(hasDiscoveryRecord ? 2 : 1);
-    // The released 2026.9.36 verifier treats every present non-shared row as an agent.
     const flagged = versions
       .filter((entry) => entry.path !== shared && entry.userVersion !== null)
       .filter((entry) => entry.userVersion !== OPENCLAW_AGENT_SCHEMA_VERSION)
@@ -229,8 +227,6 @@ it("legacy replies still expose wrong-schema agents to the released 2026.11.3 ve
     UpdateCandidateStateSnapshotSchema.shape.versions.parse(response);
   const legacy = parse(await runWorker(input));
   expect(legacy).not.toContainEqual(expect.objectContaining({ path: workboard }));
-  // The released verifier treats every non-shared, present row as an agent database
-  // (src/cli/update-cli/update-command-migrated.ts at 847611dcaa3b).
   const flagged = legacy
     .filter((entry) => entry.path !== shared && entry.userVersion !== null)
     .filter((entry) => entry.userVersion !== OPENCLAW_AGENT_SCHEMA_VERSION)

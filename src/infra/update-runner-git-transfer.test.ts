@@ -117,12 +117,12 @@ it.each([
   },
 );
 
-// Windows forcibly terminates children instead of delivering the handled POSIX signal.
 it
   .skipIf(process.platform === "win32")
   .each([
     "inventory",
     "inventory-closed",
+    "large-inventory",
     "missing-pack",
     "large-pack",
     "retry",
@@ -141,6 +141,7 @@ it
   fs.mkdirSync(source);
   const env = {
     ...process.env,
+    LC_ALL: "C",
     GIT_CONFIG_GLOBAL: gitNullConfigPath(),
     GIT_CONFIG_NOSYSTEM: "1",
   };
@@ -173,17 +174,14 @@ it
       : [source, install]),
   );
   if (failure === "missing-before") {
-    const missing = await runCommandWithTimeout(
-      ["git", "--no-lazy-fetch", "-C", install, "cat-file", "-e", `${beforeSha}:base`],
-      commandOptions,
-    );
-    expect(missing.code).not.toBe(0);
+    const blob = await sourceGit("rev-parse", `${beforeSha}:base`);
+    const inventory = await git(install, "rev-list", "--objects", "--missing=print", beforeSha);
+    expect(inventory.split("\n")).toContain(`?${blob}`);
   }
   for (let index = 0; index < 250; index++) {
     write(`object-${index}`, payload(String(index), failure === "configured-limit" ? 320 : 8));
   }
   if (largePack) {
-    // Uncompressed Git objects keep this sparse fixture above the old pack cap.
     await sourceGit("config", "core.compression", "0");
     write("large-payload", "");
     fs.truncateSync(path.join(source, "large-payload"), 257 * 1024 * 1024);
@@ -210,11 +208,8 @@ it
         expect(result.code).toBe(0);
         expect(result.stdout.length).toBeGreaterThan(41 * 12);
         boundedExitObserved = true;
-        // A bounded transport may report incomplete output after normal child closure.
         return { ...result, stdout: result.stdout.slice(0, 41 * 12), outputLimitExceeded: true };
       }
-      // The child emits real Git output and handles termination with exit zero.
-      // This is legal process behavior; exit status alone cannot admit its tail.
       const script = `const { spawnSync } = require("node:child_process");
         process.on("SIGTERM", () => process.exit(0));
         const result = spawnSync(process.argv[1], process.argv.slice(2), { encoding: "utf8" });
@@ -228,6 +223,13 @@ it
       expect(result).toMatchObject({ code: 0, outputLimitExceeded: true });
       boundedExitObserved = true;
       return result;
+    }
+    if (failure === "large-inventory" && argv.includes("rev-list")) {
+      return runCommandWithTimeout(argv, {
+        ...options,
+        env,
+        maxOutputBytes: options.maxOutputBytes ?? 41 * 12,
+      });
     }
     if (argv.includes("index-pack")) {
       expect(options.input).toBeUndefined();
@@ -270,7 +272,6 @@ it
     JSON.stringify(results.filter((entry) => entry.exitCode !== 0)),
   );
   await using admitted = transfer;
-  // The pinned descriptor must outlive the staging pathname in every successful transfer.
   const packName = fs.readdirSync(source).find((name) => name.endsWith(".pack"))!;
   fs.unlinkSync(path.join(source, packName));
   expect(await admitted.importInto(step(install))).toBe(true);
@@ -281,11 +282,18 @@ it
       warnings: [expect.stringContaining("Large Git update pack")],
     });
   }
-  if (!["large-pack", "missing-before", "legacy-git", "configured-limit"].includes(failure)) {
-    expect(packBytes).toBeLessThan(baseBytes.length);
+  const probe = await runCommandWithTimeout(["git", "--no-lazy-fetch", "version"], commandOptions);
+  if (probe.code !== 0) {
+    expect(probe.stderr).toContain("unknown option: --no-lazy-fetch");
   }
-  if (failure === "missing-before" || failure === "legacy-git") {
-    expect(packBytes).toBeGreaterThan(baseBytes.length);
+  const canInspect = failure !== "legacy-git" && probe.code === 0;
+  expect(results.some((step) => step.name === "git-retained-object-availability")).toBe(canInspect);
+  if (!largePack && failure !== "configured-limit") {
+    if (canInspect && failure !== "missing-before") {
+      expect(packBytes).toBeLessThan(baseBytes.length);
+    } else {
+      expect(packBytes).toBeGreaterThan(baseBytes.length);
+    }
   }
   if (failure === "cleanup-uncertain" || failure === "cleanup-io") {
     const error =

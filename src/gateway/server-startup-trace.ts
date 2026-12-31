@@ -60,6 +60,8 @@ const STARTUP_PROGRESS_PHASES = new Set([
   "runtime.early.discovery",
   "runtime.early.lazy-runtime-imports",
   "runtime.early.skills-listener",
+  "gateway.active-work-import",
+  "runtime.post-attach",
   "post-attach.system-ca",
   "plugins.runtime-post-bind",
   "plugins.runtime-attach",
@@ -74,6 +76,10 @@ const STARTUP_PROGRESS_PHASES = new Set([
   "sidecars.channels",
   "sidecars.plugin-services",
   "runtime.worker-pool-metrics",
+  "post-attach.durable-processes",
+  "post-attach.agent-deletions",
+  "post-attach.subagent-registry",
+  "post-attach.restart-discovery",
   "ready",
 ]);
 
@@ -185,7 +191,6 @@ export function createGatewayStartupTrace(
     ];
     recordGatewayRestartTraceSpan(`restart.ready.${name}`, durationMs, totalMs, metrics);
     if (logEnabled || (serviceOutcome && durationMs >= 250)) {
-      // Bootstrap steps are replayed later; current memory would misattribute their peak.
       const memory = name.startsWith("process.bootstrap.")
         ? ""
         : ` ${formatGatewayStartupMemoryUsage()}`;

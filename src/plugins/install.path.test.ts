@@ -51,6 +51,68 @@ function exists(root: string, ...parts: string[]) {
   return fs.existsSync(path.join(root, ...parts));
 }
 
+it("preserves install input before plugin target creation", async () => {
+  const { pluginDir } = setupNativePluginInstallFixture();
+  const extensionsDir = path.join(pluginDir, "state", "extensions");
+  const result = await installPluginFromPath({ path: pluginDir, extensionsDir, mode: "update" });
+  expect(result).toMatchObject({
+    ok: false,
+    code: "invalid_install_target",
+    error: expect.stringContaining("where the install is staged"),
+  });
+  expect(exists(pluginDir, "state")).toBe(false);
+  const link = await installPluginFromPath({ path: pluginDir, extensionsDir, dryRun: true });
+  expect(link).toMatchObject({ ok: true });
+});
+
+it.each(["native", "bundle"])("preserves install input for %s archives", async (kind) => {
+  const { pluginDir, extensionsDir } =
+    kind === "native"
+      ? setupNativePluginInstallFixture()
+      : setupBundleInstallFixture({ bundleFormat: "claude", name: "Guarded Bundle" });
+  const target = path.join(extensionsDir, kind === "native" ? "symlink-plugin" : "guarded-bundle");
+  fs.mkdirSync(target, { recursive: true });
+  const input = path.join(target, "local.tgz");
+  const bytes = fs.readFileSync(await archive(pluginDir));
+  fs.writeFileSync(input, bytes);
+  const result = await installPluginFromPath({ path: input, extensionsDir, mode: "update" });
+  expect(result).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("inside the install directory"),
+  });
+  expect(fs.readFileSync(input)).toEqual(bytes);
+});
+
+it.runIf(process.platform !== "win32").each(["native", "bundle"])(
+  "preserves outward %s archive links",
+  async (kind) => {
+    const { pluginDir, extensionsDir } =
+      kind === "native"
+        ? setupNativePluginInstallFixture()
+        : setupBundleInstallFixture({ bundleFormat: "claude", name: "Guarded Bundle" });
+    const target = path.join(
+      extensionsDir,
+      kind === "native" ? "symlink-plugin" : "guarded-bundle",
+    );
+    fs.mkdirSync(target, { recursive: true });
+    const input = path.join(target, "local.tgz");
+    const external = await archive(pluginDir);
+    const marker = path.join(target, "marker.txt");
+    fs.writeFileSync(marker, "old");
+    const bytes = fs.readFileSync(external);
+    fs.symlinkSync(external, input, "file");
+    const result = await installPluginFromPath({ path: input, extensionsDir, mode: "update" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`archive is not a regular file: ${input}`),
+    });
+    expect(fs.readFileSync(marker, "utf8")).toBe("old");
+    expect(fs.lstatSync(input).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(input)).toBe(external);
+    expect(fs.readFileSync(external)).toEqual(bytes);
+  },
+);
+
 it.each(["directory", "archive"] as const)(
   "retains caller-owned rollback and staged artifact review for a %s",
   async (source) => {
@@ -113,6 +175,26 @@ it.each(["native plugin", "bundle"] as const)(
     expect(exists(extensionsDir, pluginId)).toBe(false);
   },
 );
+
+it("keeps a local archive stored inside the plugin it updates", async () => {
+  const { pluginDir, extensionsDir } = setupNativePluginInstallFixture();
+  const targetDir = path.join(extensionsDir, "symlink-plugin");
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.writeFileSync(path.join(targetDir, "marker.txt"), "old");
+  const archivePath = await packToArchive({
+    pkgDir: pluginDir,
+    outDir: targetDir,
+    outName: "plugin.tgz",
+  });
+
+  const result = await installPluginFromPath({ path: archivePath, extensionsDir, mode: "update" });
+  expect(result).toMatchObject({
+    ok: false,
+    error: expect.stringContaining(`source ${archivePath} is inside the install directory`),
+  });
+  expect(exists(targetDir, "plugin.tgz")).toBe(true);
+  expect(fs.readFileSync(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+});
 
 it("rejects managed plain file plugin installs through path install", async () => {
   const baseDir = suiteTempRootTracker.makeTempDir();

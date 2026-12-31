@@ -4,13 +4,18 @@ import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/mod
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
+import { decisionBatchV1ToV2 } from "../decisions/compatibility.js";
 import type { DecisionProviderContextV2 } from "../decisions/provider-context.js";
+import type { DecisionProviderV1 } from "../decisions/provider-types.js";
 import type { DecisionRuntimeV2 } from "../decisions/runtime-types.js";
-import type { DecisionBatchResultV2 } from "../decisions/types-v2.js";
+import { evaluateDecision, evaluateDecisionV2InRegistry } from "../decisions/runtime.js";
+import * as legacy from "../decisions/runtime.test-support.js";
+import type { DecisionBatchResultV2, DecisionBatchV2 } from "../decisions/types-v2.js";
 import {
   createContext,
   createOperatorClient,
 } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
 import {
   assertProviderAuthAuthority,
   getProviderAuthAuthority,
@@ -29,11 +34,14 @@ import {
 import { executePreparedDecision } from "./decision-inference.js";
 import * as harness from "./decision-inference.test-support.js";
 import * as modelAuth from "./model-auth-provider.js";
+import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
+import * as builtIn from "./model-profiles/built-in.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import {
   getModelProviderRequestTransport,
   resolveProviderRequestHeaders,
 } from "./provider-request-config.js";
+import { createDecisionTool } from "./tools/decision-tool.js";
 
 const roots = useAutoCleanupTempDirTracker(afterEach);
 const traceKey = Symbol.for("openclaw.test.decision-prepared-path");
@@ -52,9 +60,11 @@ const catalogTransport = {
   baseUrl: "https://catalog.fixture.invalid/v1",
 };
 const nativeModel = { id: "native", name: "Native fixture" };
+
 type Trace = {
   calls: number;
   context?: DecisionProviderContextV2;
+  batch?: DecisionBatchV2;
   onDispatch?: () => void;
   prepare?: () => Promise<void>;
   exchange?: () => Promise<void>;
@@ -88,6 +98,7 @@ it.each([
   "profile",
   "missing",
   "exchange",
+  "exchange-local",
   "exchange-bearer",
   "exchange-bearer-override",
   "legacy-exchange",
@@ -181,7 +192,10 @@ it.each([
             ? "async prepareRuntimeAuthV2(context) { trace.exchangeCalls = (trace.exchangeCalls ?? 0) + 1; trace.preparedApi=context.model.api; trace.preparedCapability=context.capability; trace.preparedModelKeys=Object.keys(context.model); await trace.exchange?.(); return " +
               JSON.stringify({
                 apiKey: "synthetic-exchanged-token",
-                baseUrl: "https://entitlement.fixture.invalid/v1",
+                baseUrl:
+                  authScope === "exchange-local"
+                    ? "https://entitlement.localhost/v1"
+                    : "https://entitlement.fixture.invalid/v1",
                 request: {
                   headers: { "x-fixture-entitlement": "synthetic-entitlement" },
                   auth: exchangedRequestAuth,
@@ -192,7 +206,13 @@ it.each([
               ? "prepareRuntimeAuth(context) { trace.exchangeCalls = (trace.exchangeCalls ?? 0) + 1; return { apiKey: context.apiKey }; },"
               : "") +
           "} ,",
-        'async evaluate(batch, context) { trace.calls++; trace.context=context; trace.onDispatch?.(); await trace.work; trace.beforeRequest?.(context); if (!context.isAdmissible()) return { status: "unavailable", reason: "unsupported-input" }; await trace.fetch?.("https://dispatch.fixture.invalid/v1/decisions", { method: "POST" }); let reads = 0; return { status: "ok", get result() { trace.resultReads = ++reads; if (trace.resultOverride) return trace.resultOverride.value; return { model: context.model.id, answers: { q: reads === 1 ? { type: "boolean", answer: null } : { type: "boolean", probabilityTrue: 0.75 } }, usage: trace.usage }; } }; }',
+        'async evaluate(batch, context) { trace.calls++; trace.context=context; trace.batch=batch; trace.onDispatch?.(); await trace.work; trace.beforeRequest?.(context); if (!context.isAdmissible()) return { status: "unavailable", reason: "unsupported-input" }; await trace.fetch?.("https://dispatch.fixture.invalid/v1/decisions", { method: "POST" }); let reads = 0; return { status: "ok", get result() { trace.resultReads = ++reads; if (trace.resultOverride) return trace.resultOverride.value; return { model: context.model.id, answers: { q: reads === 1 ? ' +
+          JSON.stringify({
+            type: "boolean",
+            answer: null,
+            ...(authScope === "plugin-route-fresh" ? { probabilityTrue: 0.75 } : {}),
+          }) +
+          ' : { type: "boolean", probabilityTrue: 0.75 } }, usage: trace.usage }; } }; }',
         "}); trace.evaluate = api.runtime.decisions.evaluateV2; } };",
       ].join("\n"),
     );
@@ -205,7 +225,6 @@ it.each([
       });
     }
     if (authScope === "profile") {
-      // A synthetic key exists only in the operation agent store: no config/env credential.
       await profileState!.writeAuthProfiles({
         version: 1,
         profiles: {
@@ -223,6 +242,12 @@ it.each([
         },
       },
     );
+    if (authScope === "plugin-route-fresh") {
+      cfg.agents = {
+        defaults: { ...cfg.agents?.defaults, modelProfile: "openclaw/base" },
+        entries: { main: { modelProfile: "auto" } },
+      };
+    }
     if (!pluginAuth) {
       cfg.models = {
         providers: {
@@ -294,7 +319,6 @@ it.each([
           .mockImplementationOnce(async (...args) => {
             const prepared = await originalPrepare(...args);
             now += 200;
-            // Real authority I/O completes before the host's remaining-budget timer starts.
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             return prepared;
           });
@@ -337,7 +361,6 @@ it.each([
           if (deadlinePhase === "provider") {
             expect(trace.context?.signal.aborted).toBe(true);
           }
-          // Deadline cancellation retains the slot until catalog/provider work really settles.
           expect(settled).toBe(false);
           expect(providerHost.inspect(cfg).activeRequests).toBe(1);
           release.resolve();
@@ -364,10 +387,21 @@ it.each([
           requestTransportOverrides: "none" as const,
         };
         const original = modelRoutes.resolveProviderModelRoutes;
-        const selected = {
+        const selected: ProviderModelRouteCandidate = {
           ...candidate,
           ...(authScope === "plugin-route-fresh"
-            ? { inference: { chat: false, decision } }
+            ? {
+                inference: {
+                  chat: false,
+                  decision: {
+                    ...decision,
+                    protocol: "selected-decision",
+                    reasoning: { modes: ["auto", "off"] },
+                    questions: { boolean: { probabilities: "boolean", abstention: true } },
+                    limits: { maxStateAndQuestionTokens: 32000 },
+                  },
+                },
+              }
             : authScope === "plugin-route-cleared"
               ? { inference: { chat: false } }
               : {}),
@@ -392,7 +426,6 @@ it.each([
         trace.beforeRequest = (context) => {
           expect(context.auth.apiKey).toBe("synthetic-prepared-token");
           expect(getProviderAuthAuthority(context.model)).toBeTypeOf("function");
-          // Revoke the captured prepared owner; a replaced root registry cannot revoke retained work.
           const prepared = getPluginRuntimeGenerationRegistry();
           expect(prepared).toBeDefined();
           const provider = prepared!.providers.find((entry) => entry.provider.id === id)!.provider;
@@ -422,6 +455,7 @@ it.each([
                 signal: options.signal,
                 deadlineMonotonicMs: performance.now() + options.timeoutMs,
                 isAdmissible: () => admitted,
+                resolveReasoning: () => options.reasoning,
               });
               if (outcome.status === "ok") {
                 throw new Error("Revoked prepared admission unexpectedly returned a result");
@@ -434,6 +468,25 @@ it.each([
           textBatch(),
           harness.decisionOptions(authScope === "profile" ? { agentId: "main" } : {}),
         );
+      if (authScope === "exchange-local") {
+        const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
+        resolve.mockImplementationOnce(
+          harness.decisionProfiles({ requirements: { route: { endpointClasses: ["custom"] } } }),
+        );
+        await expect(evaluateFixture()).rejects.toThrow(
+          "does not satisfy model profile fixture/decision requirements",
+        );
+        expect(trace.exchangeCalls).toBe(1);
+        expect(trace.calls).toBe(0);
+        expect(usageEvents).toEqual([]);
+        resolve.mockImplementationOnce(
+          harness.decisionProfiles({ requirements: { route: { endpointClasses: ["local"] } } }),
+        );
+        await expect(evaluateFixture()).resolves.toMatchObject({ status: "ok" });
+        expect(trace.context?.model.baseUrl).toBe("https://entitlement.localhost/v1");
+        expect(trace.calls).toBe(1);
+        return;
+      }
       const outcome = await evaluateFixture();
       const rejectedRoute =
         authScope.startsWith("plugin-route-") && authScope !== "plugin-route-fresh";
@@ -510,7 +563,6 @@ it.each([
       if (authScope === "plugin") {
         expect(usageEvents[1]?.costUsd).toBe(0.0002);
       } else {
-        // API normalization and exchanged endpoints both invalidate catalog-route prices.
         expect(usageEvents[1]).not.toHaveProperty("costUsd");
       }
       if (exchange) {
@@ -619,7 +671,182 @@ it.each([
       await expect(pending).rejects.toThrow("fixture cancelled");
       expect(usageEvents).toHaveLength(2);
       expect(registry.decisionProviders[0]!.host.inspect(cfg).activeRequests).toBe(0);
+      if (authScope === "plugin-route-fresh") {
+        trace.resultOverride = {
+          value: { model: "native", answers: { q: { type: "boolean", probabilityTrue: 0.75 } } },
+        };
+        const batch = { state: "placeholder", questions: { q: { type: "boolean" as const } } };
+        await expect(
+          evaluateDecision(batch, harness.decisionOptions(), {
+            prepareState: async (limits, signal) => {
+              expect(limits).toEqual({ maxStateAndQuestionTokens: 32000 });
+              signal.throwIfAborted();
+              return { evidence: "bounded after route preparation" };
+            },
+          }),
+        ).resolves.toMatchObject({ status: "ok" });
+        expect(trace.batch?.state).toEqual({
+          type: "json",
+          value: { evidence: "bounded after route preparation" },
+        });
+        const calls = trace.calls;
+        await expect(
+          evaluateDecision(batch, harness.decisionOptions(), {
+            prepareState: async () => undefined,
+          }),
+        ).resolves.toEqual(harness.unavailable("unsupported-input"));
+        expect(trace.calls).toBe(calls);
+        delete trace.resultOverride;
+
+        const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile").mockImplementation(
+          harness.decisionProfiles({
+            reasoning: "off",
+            requirements: {
+              capabilities: ["decision"],
+              route: {
+                protocols: ["selected-decision"],
+                endpointClasses: ["custom"],
+              },
+            },
+          }),
+        );
+        const run = (reasoning?: DecisionProviderContextV2["reasoning"]) =>
+          evaluate(textBatch(), harness.decisionOptions({ agentId: "main", reasoning }));
+        await expect(run()).resolves.toMatchObject({ status: "ok" });
+        expect(trace.context?.reasoning).toBe("off");
+        await expect(run("auto")).resolves.toMatchObject({ status: "ok" });
+        expect(trace.context?.reasoning).toBe("auto");
+        resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "on" }));
+        await expect(run("off")).resolves.toMatchObject({ status: "ok" });
+        expect(trace.context?.reasoning).toBe("off");
+        await expect(evaluateFixture()).resolves.toMatchObject({ status: "ok" });
+        expect(trace.context?.reasoning).toBeUndefined();
+
+        const dispatchedCalls = trace.calls;
+        const billed = usageEvents.length;
+        await expect(run("on")).resolves.toEqual(harness.unavailable("unsupported-input"));
+        resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "on" }));
+        const unsupportedDefault = run();
+        await expect(unsupportedDefault).rejects.toThrow(
+          'does not support model profile fixture/decision reasoning "on"',
+        );
+        await expect(unsupportedDefault).rejects.toSatisfy(isRecordedModelFallbackStop);
+        for (const requirements of [
+          { route: { protocols: ["fixture"] } },
+          { route: { endpointClasses: ["local"] } },
+          { route: { credentialKinds: ["api-key"] } },
+          { route: { credentialKinds: ["oauth"] } },
+          { capabilities: ["tool-calls"] },
+        ] as const) {
+          resolve.mockImplementationOnce(harness.decisionProfiles({ requirements }));
+          await expect(run("off")).rejects.toThrow(
+            "does not satisfy model profile fixture/decision requirements",
+          );
+        }
+        resolve.mockRestore();
+        const incompatible = {
+          name: "AgentProfilesError",
+          message: "Explicit profile does not apply",
+          issues: ["openclaw/gpt-5:mismatch:task"],
+        };
+        setRuntimeConfigSnapshot({
+          ...cfg,
+          agents: {
+            ...cfg.agents,
+            entries: { chat: { modelProfile: "openclaw/gpt-5" } },
+          },
+        });
+        const tool = createDecisionTool("chat");
+        await expect(
+          tool!.execute("incompatible-profile", { contractVersion: 2, ...textBatch() }),
+        ).rejects.toMatchObject(incompatible);
+        setRuntimeConfigSnapshot({
+          ...cfg,
+          agents: {
+            defaults: { ...cfg.agents?.defaults, modelProfile: "openclaw/gpt-5" },
+            entries: { main: { modelProfile: "fixture/missing" } },
+          },
+        });
+        await expect(run()).rejects.toThrow("Unknown profile: fixture/missing");
+        await expect(evaluateFixture()).rejects.toMatchObject(incompatible);
+        await expect(
+          evaluateDecision(
+            { state: "evidence", questions: textBatch().questions },
+            harness.decisionOptions(),
+          ),
+        ).rejects.toMatchObject(incompatible);
+        expect(trace.calls).toBe(dispatchedCalls);
+        expect(usageEvents).toHaveLength(billed);
+        expect(registry.decisionProviders[0]!.host.inspect(cfg).activeRequests).toBe(0);
+      }
       await resetPreparedModelRuntimeSnapshotsForTest();
     });
   },
 );
+
+it("checks profiles for both callers without extending the V1 provider context", async () => {
+  const evaluate = vi.fn<DecisionProviderV1["evaluate"]>(async () => legacy.answer);
+  const host = legacy.registered(evaluate);
+  const usage = harness.trackDecisionUsage();
+  const model = "fixture-v1@fixture:agent";
+  const cfg = {
+    agents: {
+      defaults: { decisionModel: `fixture/${model}`, modelProfile: "openclaw/gpt-5" },
+      entries: { main: { modelProfile: "auto" }, other: { modelProfile: "fixture/missing" } },
+    },
+  };
+  const runV1 = (agentId?: string) => host.run({ ...legacy.options(), agentId }, cfg);
+  const runV2 = (agentId?: string, reasoning?: DecisionProviderContextV2["reasoning"]) =>
+    evaluateDecisionV2InRegistry(
+      decisionBatchV1ToV2(legacy.batch)!,
+      { ...legacy.options(), agentId, reasoning },
+      host.registry,
+      cfg,
+    );
+  for (const run of [runV1, runV2]) {
+    const incompatible = run();
+    await expect(incompatible).rejects.toMatchObject({
+      name: "AgentProfilesError",
+      issues: ["openclaw/gpt-5:mismatch:task"],
+    });
+    await expect(incompatible).rejects.toSatisfy(isRecordedModelFallbackStop);
+    await expect(run("other")).rejects.toThrow("Unknown profile: fixture/missing");
+  }
+  expect(evaluate).not.toHaveBeenCalled();
+  expect(usage).toEqual([]);
+  await expect(runV1("main")).resolves.toMatchObject({ status: "ok" });
+  const target = { provider: "fixture", modelId: "fixture-v1" };
+  const resolve = vi
+    .spyOn(builtIn, "resolveBuiltInModelProfile")
+    .mockImplementation(harness.decisionProfiles({ reasoning: "on" }, target));
+  const unsupported = runV2("main");
+  await expect(unsupported).rejects.toThrow(
+    'does not support model profile fixture/decision reasoning "on"',
+  );
+  await expect(unsupported).rejects.toSatisfy(isRecordedModelFallbackStop);
+  await expect(runV2("main", "auto")).resolves.toMatchObject({ status: "ok" });
+  resolve.mockImplementation(
+    harness.decisionProfiles({ requirements: { route: { protocols: ["fixture"] } } }, target),
+  );
+  await expect(runV1("main")).rejects.toThrow(
+    "does not satisfy model profile fixture/decision requirements",
+  );
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  for (const [input, context] of evaluate.mock.calls) {
+    expect(input).toStrictEqual(legacy.batch);
+    expect(context).toStrictEqual({
+      model,
+      agentId: "main",
+      signal: expect.any(AbortSignal),
+      deadlineMonotonicMs: expect.any(Number),
+      isAdmissible: expect.any(Function),
+    });
+  }
+  expect(usage).toMatchObject([
+    { provider: "fixture", model: "fixture-v1", agentId: "main" },
+    { provider: "fixture", model: "fixture-v1", agentId: "main" },
+  ]);
+  const health = host.registry.decisionProviders[0]!.host.inspect(cfg);
+  expect(health).toMatchObject({ activeRequests: 0, successCount: 2 });
+  expect(health.reasons).toEqual({});
+});

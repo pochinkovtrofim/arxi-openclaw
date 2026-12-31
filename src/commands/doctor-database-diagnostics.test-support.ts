@@ -10,7 +10,7 @@ import { formatDatabaseStoreDiagnostic } from "../infra/database-engine/diagnost
 import type { DatabaseStoreDiagnostic } from "../infra/database-engine/diagnostics.js";
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
 import type { PortDescriptor } from "../infra/database-engine/port-descriptor.js";
-import { databasePortProviders } from "../infra/database-engine/port-provider.js";
+import { requireDatabasePortProvider } from "../infra/database-engine/port-provider.js";
 import { materializeDatabasePort } from "../infra/database-engine/port.worker.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
@@ -20,6 +20,7 @@ import {
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { writeDoctorPlugin } from "./doctor-bundled-plugin.test-support.js";
 import { inspectDoctorDatabaseEngines } from "./doctor-database-engine-inspection.js";
 import {
   buildStatusDatabaseStoreRows,
@@ -31,9 +32,6 @@ const fixtureAdmissionPaths = new Set<string>();
 export const diagnosticPaths = {
   state: "state/openclaw.sqlite",
   agent: "agents/main/agent/openclaw-agent.sqlite",
-  workboard: "plugins/workboard/workboard.sqlite",
-  logbook: "logbook/logbook.sqlite",
-  "team-reports": "plugins/team-reports/team-reports.sqlite",
 };
 export const matrixRoot =
   "matrix/accounts/retained/server__user/1111111111111111/state/openclaw.sqlite";
@@ -77,23 +75,14 @@ function initializeSqlite(file: string, descriptor: PortDescriptor) {
     db.prepare("INSERT INTO schema_meta VALUES ('primary', 'agent', ?, 'main', NULL, 1, 1)").run(
       OPENCLAW_AGENT_SCHEMA_VERSION,
     );
-  } else if (descriptor.id === "workboard") {
-    db.prepare("INSERT INTO workboard_schema_migrations VALUES (?, 1)").run(
-      `schema-${descriptor.version}`,
-    );
-  } else if (descriptor.id === "team-reports") {
-    db.exec(
-      `INSERT INTO team_reports_schema_migrations VALUES ('schema-${descriptor.version}', 1)`,
-    );
   }
 }
 
 export async function createDiagnosticStores(root: string) {
   const descriptors = new Map<string, PortDescriptor>();
-  for (const provider of databasePortProviders) {
-    const descriptor = await provider.loadDescriptor();
-    descriptors.set(provider.id, descriptor);
-    const relative = diagnosticPaths[provider.id as keyof typeof diagnosticPaths];
+  for (const [family, relative] of Object.entries(diagnosticPaths)) {
+    const descriptor = await requireDatabasePortProvider(family).loadDescriptor();
+    descriptors.set(family, descriptor);
     initializeSqlite(path.join(root, relative), descriptor);
   }
   initializeSqlite(path.join(root, matrixRoot), descriptors.get("state")!);
@@ -107,7 +96,6 @@ export async function createDiagnosticStores(root: string) {
   return descriptors;
 }
 
-/** Populate actual owner admissions, independently from Doctor's inspection worker. */
 async function admittedStatusOutput(
   root: string,
   config: OpenClawConfig,
@@ -177,7 +165,6 @@ function snapshotStoreSchema(store: DatabaseStoreDiagnostic) {
   if (current === undefined) {
     return store;
   }
-  // Keep unknowns and migration state exact; only validated current versions vary on upgrades.
   const normalize = (version: number | null) => {
     if (version !== null) {
       assert.equal(version, current, `${store.family} schema at ${store.path}`);
@@ -211,11 +198,36 @@ function mapOneOrMany<T, U>(value: T | T[], map: (item: T) => U): U | U[] {
 }
 
 export async function inspectDiagnosticStores(root: string, config = diagnosticConfig()) {
+  const id = "matrix-inbound-dedupe-to-claimable-dedupe";
+  const env = await writeDoctorPlugin(root, {
+    id: "matrix",
+    backupResources: [
+      { disposition: "include", scope: "state", relativePath: "matrix", databaseFamily: "state" },
+    ],
+    doctorContract: { stateMigrations: [{ id }] },
+  });
+  fs.writeFileSync(
+    path.join(env.OPENCLAW_BUNDLED_PLUGINS_DIR, "matrix/doctor-contract-api.js"),
+    `import { DatabaseSync } from "node:sqlite";
+export const stateMigrations = [{
+  id: ${JSON.stringify(id)},
+  label: "Matrix inbound dedupe markers",
+  sqliteOnly: { family: "state" },
+  detectLegacyState() {
+    const db = new DatabaseSync(${JSON.stringify(path.join(root, matrixRoot))}, { readOnly: true });
+    try {
+      const marker = db.prepare("SELECT 1 FROM plugin_state_entries WHERE plugin_id = 'matrix' AND namespace = 'inbound-dedupe' LIMIT 1").get();
+      return marker ? { preview: ["Legacy dedupe marker"] } : null;
+    } finally { db.close(); }
+  },
+  migrateLegacyState() { throw new Error("Inspection must not migrate state"); },
+}];`,
+  );
   return (
     await inspectDoctorDatabaseEngines({
       config,
       stateDir: root,
-      env: { OPENCLAW_STATE_DIR: root, HOME: path.join(root, "home") },
+      env: { ...env, OPENCLAW_STATE_DIR: root, HOME: path.join(root, "home") },
     })
   ).stores!;
 }
@@ -329,7 +341,6 @@ export async function diagnosticOutput(
       assert(!text.includes(parsed.password), "diagnostics must not expose credentials");
     }
   }
-  // Verify the complete Status output after checking redaction across the original report.
   const { status: observedStatus, ...physical } = JSON.parse(text) as Record<string, unknown>;
   assert.deepStrictEqual(observedStatus, expectedAdmittedStatus(expectedStatus));
   return physical;

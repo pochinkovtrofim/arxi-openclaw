@@ -225,6 +225,25 @@ describe("rendered skills diagnostics", () => {
     ],
     [
       {
+        toolNames: ["message"],
+        contextFiles: [{ path: "/workspace/MEMORY.md", content: `## Skills\n${catalog}` }],
+      },
+      false,
+      true,
+    ],
+    [
+      {
+        toolNames: ["message"],
+        contextFiles: [
+          { path: "/workspace/AGENTS.md", content: "House rules" },
+          { path: "/workspace/USER.md", content: `## Skills\n${catalog}` },
+        ],
+      },
+      false,
+      true,
+    ],
+    [
+      {
         toolNames: ["read"],
         promptContribution: { stablePrefix: "# Project Context\nProvider guidance." },
       },
@@ -258,8 +277,11 @@ describe("rendered skills diagnostics", () => {
       tools: [],
     });
     const files = systemPrompt.indexOf("\n# Project Context\n");
-    const tooling = systemPrompt.lastIndexOf("\n## Tooling\nTools policy-filtered.");
+    const tooling = systemPrompt.lastIndexOf(
+      "\n## Tooling\nTools allowed by policy. Call each by its exact name.",
+    );
     expect(files).toBeGreaterThan(0);
+    expect(tooling).toBeGreaterThan(files);
     expect(report.systemPrompt.projectContextChars).toBe(tooling - files);
     expect(report.skills.promptChars).toBe(catalog.length);
   });
@@ -267,7 +289,6 @@ describe("rendered skills diagnostics", () => {
   it("keeps exact skill identities in the compact skills_read catalog and its report", () => {
     const names = ["release  notes", "team:deploy", "deploy (prod)", "deploy (stage)", 'say "hi"'];
     const skills = names.map((name) => createFixtureSkillEntry(name).skill);
-    // A description quoting catalog XML must not be mistaken for catalog structure.
     skills[1] = {
       ...skills[1]!,
       description: "Explain <skill><name>example</name></skill> elements",
@@ -286,13 +307,11 @@ describe("rendered skills diagnostics", () => {
       '- "team:deploy": Explain <skill><name>example</name></skill> elements',
     );
     expect(systemPrompt).not.toContain("<location>");
-    // Embedded runs report the rendered catalog; /context and CLI backends pass the stored one.
     for (const skillsPrompt of [rendered, stored]) {
       const report = makeReport({ systemPrompt, skillsPrompt }).skills;
       expect(report.entries.map(({ name }) => name)).toEqual(names);
       expect(report.promptChars).toBe(rendered.length);
     }
-    // With skills_search usable the catalog renders names only and the report still finds it.
     const namesOnly = buildAgentSystemPrompt({
       workspaceDir: "/workspace",
       toolNames: ["skills_read", "skills_search"],

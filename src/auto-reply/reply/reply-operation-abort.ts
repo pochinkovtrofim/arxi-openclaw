@@ -1,6 +1,7 @@
 import { isFallbackSummaryError } from "../../agents/model-fallback-attempt.js";
 import {
   isAgentRunDirectAbortReason,
+  isAgentRunResetAbortReason,
   isAgentRunRestartAbortReason,
   isAgentRunSupersededAbortReason,
   isSessionPlacementSettlementClosedError,
@@ -55,6 +56,9 @@ export function resolveReplyOperationTerminationFields(
   signal: AbortSignal | undefined,
   replyOperation?: ReplyOperation,
 ) {
+  if (isAgentRunResetAbortReason(replyOperation?.abortSignal?.reason)) {
+    return resolveAgentRunAbortLifecycleFields(replyOperation?.abortSignal);
+  }
   const ownerReason = resolveReplyOperationAbortReason(replyOperation);
   return {
     ...resolveAgentRunErrorLifecycleFields(error, signal),
@@ -77,8 +81,10 @@ export function resolveReplyOperationAbortReason(
   error?: unknown,
   signal: AbortSignal | undefined = replyOperation?.abortSignal,
 ): "user" | "restart" | "superseded" | undefined {
+  if (isAgentRunResetAbortReason(replyOperation?.abortSignal?.reason)) {
+    return "user";
+  }
   const errorStopReason = resolveAgentRunErrorLifecycleFields(error, undefined).stopReason;
-  // Operation-owned settlement precedes the caller signal, which precedes thrown markers.
   return hasReplyOperationAbort(replyOperation, "aborted_for_restart", isAgentRunRestartAbortReason)
     ? "restart"
     : isReplyOperationSuperseded(replyOperation)
@@ -88,7 +94,9 @@ export function resolveReplyOperationAbortReason(
           ? "restart"
           : errorStopReason === "superseded"
             ? "superseded"
-            : isAgentRunDirectAbortReason(error) || isReplyOperationUserAbort(replyOperation)
+            : isAgentRunDirectAbortReason(error) ||
+                isAgentRunResetAbortReason(error) ||
+                isReplyOperationUserAbort(replyOperation)
               ? "user"
               : undefined));
 }

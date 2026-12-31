@@ -42,6 +42,7 @@ export async function startCodexAttemptRuntime(
     startupEnvApiKeyCacheKey,
     bundleMcpThreadConfig,
     nativeToolSurfaceEnabled,
+    hostedWebSearchSurfaceEnabled,
     nativeProviderWebSearchSupport,
     effectiveRuntimeModelId,
     sandboxExecServerEnabled,
@@ -87,11 +88,13 @@ export async function startCodexAttemptRuntime(
         runtime.nativeExecutionPolicy.source?.();
       },
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
+      nativeExecutionPolicy: runtime.nativeExecutionPolicy.policy,
       authority: connection.authority,
       attemptClientFactory,
       callerOwnedAttemptClient,
       bindingStore,
       runtime: connection.options.runtime,
+      preparedRuntimePrompt: runtime.preparedRuntimePrompt,
       appServer: pluginAppServer,
       pluginConfig,
       computerUseConfig,
@@ -113,7 +116,7 @@ export async function startCodexAttemptRuntime(
       effectiveWorkspace,
       effectiveCwd,
       dynamicTools: toolBridge.specs,
-      askUserAvailable: toolBridge.availableTools.some((tool) => tool.name === "ask_user"),
+      askUserAvailable: toolBridge.callableTools.some((tool) => tool.name === "ask_user"),
       persistentWebSearchAllowed: toolState.persistentWebSearchAllowed,
       webSearchAllowed: toolState.webSearchAllowed,
       developerInstructions,
@@ -138,6 +141,8 @@ export async function startCodexAttemptRuntime(
       configuredMcpDynamicSurface: attemptTools.configuredMcp !== undefined,
       configuredMcpOwnershipVersion: attemptTools.configuredMcpOwnershipVersion,
       nativeToolSurfaceEnabled,
+      hostedWebSearchSurfaceEnabled,
+      directToolEndpoint: attemptTools.directToolEndpoint,
       nativeProviderWebSearchSupport,
       sandboxExecServerEnabled,
       sandbox,
@@ -154,7 +159,6 @@ export async function startCodexAttemptRuntime(
       },
       spawnedBy: params.spawnedBy,
     });
-    // Keep cleanup and the active turn on the same state object.
     const state = Object.assign(preparingState, {
       client: startupResult.client,
       thread: startupResult.thread,
@@ -162,7 +166,6 @@ export async function startCodexAttemptRuntime(
     });
     state.runtimeArtifact = startupResult.runtimeArtifact;
     state.turnRoute = startupResult.turnRoute;
-    // Adopt cleanup ownership before any fallible validation of the started thread.
     state.sandboxExecEnvironment = startupResult.sandboxEnvironment;
     state.releaseSharedClientLease = startupResult.releaseSharedClientLease;
     state.restartContextEngineCodexThread = startupResult.restartContextEngineCodexThread;
@@ -178,8 +181,6 @@ export async function startCodexAttemptRuntime(
             timeoutMs: 2500,
           }),
       }).then(
-        // model/list does not expose truncation_policy. Listed models get a modest initial
-        // page; a missing model uses Codex's 10,000-byte fallback (0.172.0 models-manager/src/model_info.rs).
         ({ models }) =>
           models.some((row) => row.model === (thread.model ?? effectiveRuntimeModelId))
             ? 16_000

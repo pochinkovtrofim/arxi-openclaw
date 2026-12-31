@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -9,6 +11,7 @@ import { z } from "zod";
 import type { CodexStdioChild } from "./stdio-worker.js";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
+  findCodexStdioBrokerParent,
   isDeadProcessState,
   ProcessInspectionError,
   readCodexAppServerLinuxBootId,
@@ -20,7 +23,6 @@ const loadPluginStateStoreRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/plugin-state-store-runtime"),
 );
 
-// Startup tolerates transient host load; signal containment retains its shorter budget.
 const PROCESS_REGISTRATION_INSPECTION_MS = 10_000;
 
 const processIdentity = z.object({
@@ -29,16 +31,17 @@ const processIdentity = z.object({
   startedAt: z.string().min(1).max(64),
 });
 const childIdentity = processIdentity.extend({
-  // Durable rows hold only a digest: appServer.args is operator-configurable and
-  // may carry secrets, matching the spawn-identity argsFingerprint precedent.
-  // Unreleased dev/nightly rows stay reapable with identity-only authority instead
-  // of blocking spawns. Require the fingerprint at the next natural schema touch.
   commandFingerprint: z
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
 });
-const registrationSchema = z.object({ parent: processIdentity, child: childIdentity }).strict();
+const registrationSchema = z
+  .object({
+    parent: processIdentity.extend({ broker: processIdentity.optional() }),
+    child: childIdentity,
+  })
+  .strict();
 type ProcessRegistration = z.infer<typeof registrationSchema>;
 const registrationCleanup = new WeakMap<object, Promise<void>>();
 const linuxStartIdentity = /^([a-f0-9-]{36}):\d+$/;
@@ -48,7 +51,6 @@ const processReaper = resolveGlobalSingleton(
   () => new KeyedAsyncQueue(),
 );
 
-/** Join bookkeeping after the transport owner has observed physical exit. */
 export async function waitForCodexAppServerProcessRegistrationCleanup(
   child: object,
 ): Promise<void> {
@@ -65,7 +67,6 @@ async function openProcessRegistrationStore() {
   return createPluginStateKeyedStore<ProcessRegistration>("codex", {
     namespace: "app-server-processes",
     maxEntries: 512,
-    // Expiration or eviction could forget a child that still owns a native turn.
     overflowPolicy: "reject-new",
     env,
   });
@@ -73,8 +74,6 @@ async function openProcessRegistrationStore() {
 
 async function reapRegisteredCodexAppServerOrphans() {
   const store = await openProcessRegistrationStore();
-  // Reread each caller's store after prior cleanup settles; never cache success
-  // across registration changes or let a failed boot sweep poison a new turn.
   await processReaper.enqueue("orphans", () => sweepRegisteredCodexAppServerOrphans(store));
   return store;
 }
@@ -82,7 +81,6 @@ async function reapRegisteredCodexAppServerOrphans() {
 async function sweepRegisteredCodexAppServerOrphans(
   store: Awaited<ReturnType<typeof openProcessRegistrationStore>>,
 ): Promise<void> {
-  // Loading durable registrations can include cold database-worker startup.
   const entries = await store.entries();
   const deadline = performance.now() + PROCESS_REGISTRATION_INSPECTION_MS;
   const currentLinuxBootId =
@@ -107,12 +105,23 @@ async function sweepRegisteredCodexAppServerOrphans(
       await store.delete(entry.key);
       continue;
     }
+    const owners = registration.parent.broker
+      ? [registration.parent, registration.parent.broker]
+      : [registration.parent];
     const snapshot = await readCodexAppServerProcessSnapshot(deadline, [
-      registration.parent.pid,
+      ...owners.map(({ pid }) => pid),
       registration.child.pid,
     ]);
-    const parent = snapshot.find((row) => row.pid === registration.parent.pid);
-    if (parent?.startedAt === registration.parent.startedAt && !isDeadProcessState(parent.state)) {
+    if (
+      owners.every((owner) =>
+        snapshot.some(
+          (row) =>
+            row.pid === owner.pid &&
+            row.startedAt === owner.startedAt &&
+            !isDeadProcessState(row.state),
+        ),
+      )
+    ) {
       continue;
     }
     const child = snapshot.find((row) => row.pid === registration.child.pid);
@@ -125,7 +134,6 @@ async function sweepRegisteredCodexAppServerOrphans(
       try {
         command = await readCodexAppServerProcessCommand(child, deadline);
       } catch (error) {
-        // A matching live process still needs its command verified before containment.
         const current = (
           await readCodexAppServerProcessSnapshot(deadline, [registration.child.pid])
         ).find((row) => row.pid === registration.child.pid);
@@ -140,9 +148,6 @@ async function sweepRegisteredCodexAppServerOrphans(
         command !== undefined &&
         fingerprintProcessCommand(command) !== registration.child.commandFingerprint
       ) {
-        // macOS lstart has second granularity: a replacement can inherit pid +
-        // startedAt. A different command revokes kill authority; Linux already
-        // uses tick-granular start identities.
         await store.delete(entry.key);
         continue;
       }
@@ -164,8 +169,6 @@ export function createCodexAppServerProcessReaperService(): OpenClawPluginServic
       if (process.platform === "win32") {
         return;
       }
-      // Boot cleanup is best-effort promptness. The before-spawn check remains
-      // authoritative and fails closed without delaying Gateway startup.
       pendingSweep = (async () => {
         try {
           await reapRegisteredCodexAppServerOrphans();
@@ -180,7 +183,6 @@ export function createCodexAppServerProcessReaperService(): OpenClawPluginServic
   };
 }
 
-/** Reap previous owners before spawn; commit this child's identity before initialization. */
 export async function prepareCodexAppServerProcessRegistration(): Promise<
   (child: CodexStdioChild) => Promise<void>
 > {
@@ -195,48 +197,70 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
       throw new ProcessInspectionError("unavailable");
     }
     const deadline = performance.now() + PROCESS_REGISTRATION_INSPECTION_MS;
-    const snapshot = await readCodexAppServerProcessSnapshot(deadline, [child.pid]);
+    const generation = child.brokerGeneration;
+    const snapshot = await readCodexAppServerProcessSnapshot(
+      deadline,
+      generation ? [child.pid, generation.pid] : [child.pid],
+    );
     const parent = snapshot.find((row) => row.pid === process.pid);
     const spawned = snapshot.find((row) => row.pid === child.pid);
-    if (!parent || !spawned || spawned.ppid !== process.pid) {
+    const broker =
+      spawned && generation && findCodexStdioBrokerParent(snapshot, spawned, generation);
+    if (!parent || !spawned || (spawned.ppid !== process.pid && !broker)) {
       throw new Error(
         "Cannot register the Codex child process: its direct-parent identity is unavailable. Retry.",
       );
     }
     const command = await readCodexAppServerProcessCommand(spawned, deadline, "startup");
-    if (child.exitCode !== null || child.signalCode !== null) {
+    if (child.closed || child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
         "Cannot register the Codex child process command: the child exited during inspection. Retry.",
       );
     }
     const key = randomUUID();
     const value = {
-      parent: processIdentity.parse(parent),
+      parent: {
+        ...processIdentity.parse(parent),
+        ...(broker ? { broker: processIdentity.parse(broker) } : {}),
+      },
       child: childIdentity.parse({
         ...spawned,
         commandFingerprint: fingerprintProcessCommand(command),
       }),
     };
-    // Observe exit before yielding to the database worker. Deletion must follow
-    // insertion settlement even when the child exits while admission is queued.
-    const exited = new Promise<void>((resolve) => {
-      child.once("exit", () => resolve());
+    const { cleanup, settleRegistration } = runInDetachedAsyncContext(() => {
+      const { promise: registrationSettled, resolve: settle } = createDeferred<void>();
+      const retire = (async () => {
+        const exited = await new Promise<boolean>((resolve) => {
+          const onExit = () => {
+            child.off("close", onClose);
+            resolve(true);
+          };
+          const onClose = () => {
+            child.off("exit", onExit);
+            resolve(false);
+          };
+          child.once("exit", onExit);
+          if (generation) {
+            child.once("close", onClose);
+          }
+        });
+        await registrationSettled;
+        if (exited) {
+          try {
+            await store.delete(key);
+          } catch {}
+        }
+      })();
+      return { cleanup: retire, settleRegistration: settle };
     });
-    const registered = store.register(key, value);
-    const cleanup = (async () => {
-      await exited;
-      await registered.catch(() => undefined);
-      try {
-        await store.delete(key);
-      } catch {
-        // Leave the durable fact for the next connection to verify and remove.
-      }
-    })();
     registrationCleanup.set(child, cleanup);
-    // Codex rejects non-initialize requests; no native turn can start before
-    // this commit. A failed commit closes the uninitialized child.
-    await registered;
-    if (child.exitCode !== null || child.signalCode !== null) {
+    try {
+      await store.register(key, value);
+    } finally {
+      settleRegistration();
+    }
+    if (child.closed || child.exitCode !== null || child.signalCode !== null) {
       await cleanup;
       throw new Error(
         "Cannot register the Codex child process: the child exited during registration. Retry.",

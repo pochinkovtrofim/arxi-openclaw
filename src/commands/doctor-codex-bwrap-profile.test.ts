@@ -7,10 +7,10 @@ import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import { ubuntuBwrapRepairCommands } from "./doctor-codex-bwrap-profile.js";
 import { createDoctorPrompter, type DoctorOptions } from "./doctor-prompter.js";
 import { noteCodexBwrapNamespaceWarnings } from "./doctor-sandbox.js";
 
-// Keep the real Doctor diagnosis + consent path, but never prompt or elevate on the test host.
 const { confirm, note, probe, spawn } = vi.hoisted(() => ({
   confirm: vi.fn(),
   note: vi.fn(),
@@ -37,11 +37,7 @@ vi.mock("../flows/bundled-health-checks.js", async (importOriginal) => ({
   }),
 }));
 
-const guide = fs.readFileSync(
-  new URL("../../docs/plugins/codex-harness-reference/approval-and-sandbox.md", import.meta.url),
-  "utf8",
-);
-const manual = guide.split("```sh\n")[1]!.split("\n```")[0]!;
+const manual = ubuntuBwrapRepairCommands;
 const script = manual.split("\n").slice(2, -1).join("\n");
 const tty = createCliTtyMock();
 const writeOutput = vi.fn<typeof process.stderr.write>().mockReturnValue(true);
@@ -137,7 +133,6 @@ it("loads the packaged profile only on explicit consent and verifies Codex again
     stdio: "inherit",
     env: { PATH: "/usr/sbin:/usr/bin" },
   });
-  // Changing the docs and implementation together must not reintroduce a collection install or replace.
   expect(script).toContain("apt-get download apparmor-profiles");
   expect(script).not.toMatch(/apt-get[^\n]*install[^\n]*apparmor-profiles/);
   expect(script).toContain("apparmor_parser --add --binary policy.bin");

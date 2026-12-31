@@ -24,6 +24,7 @@ import {
   isInternalNonDeliveryChannel,
   normalizeMessageChannel,
 } from "../../utils/message-channel.js";
+import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
 import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import {
   MediaOffloadError,
@@ -204,7 +205,6 @@ export async function prepareAgentContentPhase(params: {
       });
       params.assertAdmissionCurrent?.();
       catalogAgentId = target.agentId;
-      // A request naming both provider and model never consults the session's selection.
       if (!params.providerOverride?.trim() || !params.modelOverride?.trim()) {
         baseModel = await resolveGatewaySessionTurnModelRef({
           cfg: session?.cfg ?? params.cfg,
@@ -245,7 +245,10 @@ export async function prepareAgentContentPhase(params: {
         maxBytes: resolveChatAttachmentMaxBytes(params.cfg),
         log: params.context.logGateway,
         supportsImages,
-        acceptNonImage: true,
+        acceptNonImage: !session?.entry?.deviceFolder,
+        ...(session?.entry?.deviceFolder
+          ? { imagesForModelOnly: { refusal: DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } }
+          : {}),
         assertCurrent: params.assertAdmissionCurrent,
         deferMediaProbe: true,
       });
@@ -260,8 +263,6 @@ export async function prepareAgentContentPhase(params: {
           : content.message
       ).trim();
     } catch (err) {
-      // A retired request owns its terminal response even when media parsing
-      // fails while the captured input is being cancelled.
       params.assertAdmissionCurrent?.();
       if (err instanceof AgentRequestReservationEndedError) {
         throw err;

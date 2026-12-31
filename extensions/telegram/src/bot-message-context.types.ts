@@ -1,6 +1,9 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
-import type { ChannelCommandSource } from "openclaw/plugin-sdk/channel-inbound";
+import type {
+  buildChannelInboundEventContext,
+  ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type {
   ChannelIngressContextBinding,
   ResolvedChannelMessageIngress,
@@ -8,6 +11,7 @@ import type {
 import type { OpenClawConfig, DmPolicy } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import type { telegramSessionStoreRuntime } from "./bot-message-context.session.runtime.js";
 import type { TelegramMediaKind } from "./bot/body-helpers.js";
 import type { TelegramThreadSpec } from "./bot/helpers.js";
 import type { StickerMetadata, TelegramContext } from "./bot/types.js";
@@ -20,7 +24,6 @@ export type TelegramMediaRef = {
   path?: string;
   contentType?: string;
   fileName?: string;
-  /** Telegram source identity, stable across file-id changes and local restaging. */
   fileUniqueId?: string;
   stickerMetadata?: StickerMetadata;
   sourceMessageId?: string;
@@ -33,10 +36,8 @@ export type TelegramChannelIngressResolver = (
 
 export type TelegramMessageContextOptions = {
   threadSpec?: TelegramThreadSpec;
-  /** Telegram delivered this request as one original message from an identified human. */
   directUserMessage?: boolean;
   commandSource?: "text" | "native";
-  /** Raw joined text and protected ranges, before Telegram entity rendering. */
   preparedCommandSource?: ChannelCommandSource;
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
@@ -47,12 +48,9 @@ export type TelegramMessageContextOptions = {
   ambientTranscriptBody?: string;
   bufferedMessages?: readonly Message[];
   spooledReplay?: boolean;
-  /** Use an attempt-local participant so an outer retry loop owns final spool settlement. */
   isolateSpooledReplaySettlement?: boolean;
   channelIngressResolvers?: readonly TelegramChannelIngressResolver[];
-  /** A native plugin command that already ran and continued; the reply pipeline applies its result. */
   pluginCommandDispatch?: PluginCommandDispatch;
-  /** Batched messages an authorized Stop dropped from this sender's buffer before dispatch. */
   cancelledQueuedCount?: number;
 };
 
@@ -73,8 +71,9 @@ type TelegramMessageContextRuntimeOverrides = Partial<
   typeof import("./bot-message-context.runtime.js")
 >;
 
-export type TelegramMessageContextSessionRuntime =
-  typeof import("./bot-message-context.session.runtime.js");
+export type TelegramMessageContextSessionRuntime = typeof telegramSessionStoreRuntime & {
+  buildChannelInboundEventContext: typeof buildChannelInboundEventContext;
+};
 
 export type BuildTelegramMessageContextParams = {
   nativeCommandNames?: ReadonlyMap<string, string>;
@@ -82,10 +81,8 @@ export type BuildTelegramMessageContextParams = {
   allMedia: TelegramMediaRef[];
   replyMedia?: TelegramMediaRef[];
   replyChain?: TelegramReplyChainEntry[];
-  /** Hydrates a buffered reply only after context selection keeps its target. */
   resolveBufferedReplyMedia?: (message: Message) => Promise<TelegramMediaRef | undefined>;
   promptContext?: TelegramPromptContextEntry[];
-  /** Hydrates images the sender posted just before addressing the bot in a mention-gated group. */
   resolveSenderMedia?: () => Promise<
     { media: TelegramMediaRef[]; promptContext: TelegramPromptContextEntry[] } | undefined
   >;
@@ -111,8 +108,7 @@ export type BuildTelegramMessageContextParams = {
   resolveGroupRequireMention: (chatId: string | number, cfg: OpenClawConfig) => boolean;
   resolveTelegramGroupConfig: TelegramGroupConfigResolver;
   runtime?: TelegramMessageContextRuntimeOverrides;
-  sessionRuntime?: TelegramMessageContextSessionRuntime;
+  sessionRuntime: TelegramMessageContextSessionRuntime;
   upsertPairingRequest?: typeof import("openclaw/plugin-sdk/conversation-runtime").upsertChannelPairingRequest;
-  /** Global (per-account) handler for sendChatAction 401 backoff. */
   sendChatActionHandler: TelegramSendChatActionHandler;
 };

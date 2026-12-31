@@ -1,7 +1,4 @@
 /* @vitest-environment node */
-// Regression coverage for the non-isolated runner's cross-file cleanup. Keep
-// every producer/observer pair in one child run: the contract is file-to-file
-// cleanup, not five independent Vitest process boots.
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -53,6 +50,10 @@ function childEnv(): NodeJS.ProcessEnv {
   env.NO_COLOR = "1";
   delete env.OPENCLAW_SKIP_CHANNELS;
   delete env.OPENCLAW_SKIP_CRON;
+  delete env.OPENCLAW_TEST_MINIMAL_GATEWAY;
+  delete env.OPENCLAW_GATEWAY_TOKEN;
+  delete env.OPENCLAW_SKIP_PROVIDERS;
+  delete env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
   return env;
 }
 
@@ -222,8 +223,6 @@ export function describeFlavor(): string {
   return \`flavor:\${flavor()}\`;
 }
 `,
-    // Evaluate the real importer graph, then fail collection. The following
-    // file must still apply its mock after onAfterRunFiles cleanup.
     "01-a-crash.test.ts": `import "./01-mid.js";
 import { expect } from "vitest";
 await import(${sourcePath("logging/secret-redaction-registry.ts")});
@@ -270,6 +269,32 @@ it("clears restored agent selectors before the next file", () => {
   expect(process.env.HOME).toBe(process.env.OPENCLAW_TEST_HOME);
   expect(process.env.OPENCLAW_AGENT_DIR).toBeUndefined();
   expect(process.env.PI_CODING_AGENT_DIR).toBeUndefined();
+});
+`,
+    "02-e-gateway-suite-env.test.ts": `import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { installGatewayTestHooks } from ${sourcePath("gateway/test-helpers.server.ts")};
+beforeAll(() => vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "outer-fixture-token"));
+afterAll(() => {
+  expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBe("outer-fixture-token");
+});
+describe("Gateway suite", () => {
+  installGatewayTestHooks({ scope: "suite", prepareServer: false });
+  it("temporarily overrides the Gateway suite modes", () => {
+    for (const key of ["OPENCLAW_TEST_MINIMAL_GATEWAY", "OPENCLAW_SKIP_PROVIDERS", "OPENCLAW_DISABLE_BUNDLED_PLUGINS"]) {
+      expect(process.env[key]).toBe("1");
+      vi.stubEnv(key, "0");
+    }
+  });
+});
+`,
+    "02-f-gateway-suite-env.test.ts": `import { expect, it } from "vitest";
+it("restores the environment before the next file after a Gateway suite override", () => {
+  expect(process.env.OPENCLAW_TEST_MINIMAL_GATEWAY).toBeUndefined();
+  expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_PROVIDERS).toBeUndefined();
+  expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_CHANNELS).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_CRON).toBeUndefined();
 });
 `,
     "03-a-runtime-store.test.ts": `import { createPluginRuntimeStore } from ${sourcePath("plugin-sdk/runtime-store.ts")};
@@ -414,9 +439,6 @@ it("latches console capture and stderr routing", () => {
   expect(process.listeners("warning")).toEqual(warningListeners);
 });
 `,
-    // Production never unwinds those latches: a stdio MCP server or a `--json`
-    // one-shot owns the console until the process exits. The next file must still
-    // see its own console.error spy, not the previous file's stderr forwarder.
     "06-b-console-routing.test.ts": `import { enableConsoleCapture } from ${sourcePath("logging/console.ts")};
 import { loggingState } from ${sourcePath("logging/state.ts")};
 import { expect, it, vi } from "vitest";
@@ -431,9 +453,6 @@ it("starts from unrouted, unpatched console state", () => {
   spy.mockRestore();
 });
 `,
-    // Native require keeps weak instance registries stable across module resets.
-    // Plain factory closures avoid vi.fn's separate process-lifetime mock set.
-    // Keep both presence and release checks across the collection-failure pair.
     "mock-payloads.cjs": `const manualRefs = [], autoRefs = [];
 class ManualPayload {
   value = "manual";
@@ -583,8 +602,6 @@ async function assertCompletion(
 ) {
   expect(child).toMatchObject({ code: 1, exitCode: 1, signalCode: null, killed: false });
 
-  // JSON success/suite totals are not completion evidence: skips look like passed
-  // files, and unhandled errors or process teardown timeouts need native hooks.
   const capture: VitestReportCapture = JSON.parse(
     await fs.readFile(`${expected.reportPath}.capture.json`, "utf8"),
   );
@@ -622,8 +639,8 @@ async function assertCompletion(
 
   expect(report.testResults.map((file) => file.name).toSorted()).toEqual(expected.files);
   expect(report).toMatchObject({
-    numTotalTests: 83,
-    numPassedTests: 82,
+    numTotalTests: 85,
+    numPassedTests: 84,
     numPendingTests: 1,
     numFailedTests: 0,
     numTodoTests: 0,
@@ -642,11 +659,7 @@ async function assertCompletion(
     );
     const count = crashed ? 0 : lifecycle ? 2 : 1;
     expect(file.status, name).toBe(
-      crashed ||
-        uncertainMcp ||
-        mockedMcpDisposer ||
-        failedRunCancellation ||
-        failedControllerWrite
+      crashed || uncertainMcp || mockedMcpDisposer || failedRunCancellation || failedControllerWrite
         ? "failed"
         : "passed",
     );
@@ -690,7 +703,6 @@ async function verifyRunnerCleanup(signal: AbortSignal) {
       await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
       await fs.writeFile(path.join(root, name), content, "utf8");
     }
-    // External source imports retain their native generation across file cleanup.
     await fs.writeFile(
       path.join(root, "vitest.config.ts"),
       `import { sharedVitestConfig } from ${JSON.stringify(path.join(repoRoot, "test", "vitest", "vitest.shared.config.ts"))};
@@ -737,8 +749,6 @@ export default defineConfig({
       throw error;
     }
 
-    // Replay faults against this one completed child, not new fixture executions.
-    // The same assertion path must reject incomplete proof even with a good summary.
     const capturePath = `${reportPath}.capture.json`;
     const artifacts = [reportPath, capturePath];
     const originals = await Promise.all(artifacts.map((artifact) => fs.readFile(artifact, "utf8")));
@@ -759,8 +769,6 @@ export default defineConfig({
     type Replay = { child: ChildCompletion; report: JsonTestResults; capture: VitestReportCapture };
     const passedFile = ({ report }: Replay) =>
       report.testResults.find((file) => file.status === "passed")!;
-    // Native report-owner tests cover malformed reports and process outcomes.
-    // Keep controls for this fixture's identity, completion, and exact-case proof.
     const faults: [string, (replay: Replay) => void][] = [
       [
         "wrong module project",
@@ -807,8 +815,6 @@ export default defineConfig({
 
 it("cleans every shared runner surface between files", (context) => {
   const run = verifyRunnerCleanup(context.signal);
-  // Timeout rejects Vitest's wrapper before this promise settles. Join it again
-  // at completion so cancellation and fixture writes cannot cross file cleanup.
   context.onTestFinished(() => run);
   return run;
 });

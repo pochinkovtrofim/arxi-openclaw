@@ -76,15 +76,12 @@ export async function startPluginGateway(options: Parameters<typeof startTestGat
   return { server, port: claim.port };
 }
 
-// Manual reloads must wait for post-ready maintenance to release the lifecycle lease.
 export async function observePostReadyStartupMaintenance() {
   const startupPlugins = await import("./server-startup-plugins.js");
-  // Reload fixtures need maintenance to acquire and release its lifecycle lease.
   const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   onTestFinished(() => memoryPressure.mockRestore());
   const run = startupPlugins.runGatewayPostReadyStartupMaintenance;
   const settled = createDeferredCore();
-  // Callers join startup first; preserve rejection for their later await.
   void settled.promise.catch(() => {});
   const observer = vi
     .spyOn(startupPlugins, "runGatewayPostReadyStartupMaintenance")
@@ -156,8 +153,6 @@ export async function prepareInstanceBindingFixture(
 }
 
 async function installChannelBindingRuntimeLoader() {
-  // Keep the real host factory in Vitest's module graph; fixture plugins still
-  // load normally, with their original registry and instance runtime options.
   const [loaderModule, sdkAlias, fullRuntime] = await Promise.all([
     import("../plugins/loader-module-runtime.js"),
     import("../plugins/sdk-alias.js"),
@@ -212,8 +207,6 @@ export function installInstanceBindingConfigIo() {
   beforeEach(async () => {
     const real = await vi.importActual<typeof import("../config/io.js")>("../config/io.js");
     const facades = await Promise.all([import("../config/io.js"), import("../config/config.js")]);
-    // Cached mutation importers retain the shared mocks; delegate those same exports to real IO
-    // so config receipts, preflight, source snapshots, and runtime defaults keep their real owner.
     for (const facade of facades) {
       for (const name of [
         "createConfigIO",
@@ -250,7 +243,6 @@ export async function requireBoundRuntime(
           continue;
         }
         try {
-          // Host availability also covers retired/prepared registrations; exercise admission.
           await requestInstanceBindingProbe(runtime);
         } catch (error) {
           if (
@@ -261,7 +253,6 @@ export async function requireBoundRuntime(
           }
           continue;
         }
-        // Keep the proxy inside a non-thenable result; later assertions retain this exact owner.
         return { runtime };
       }
       return false;
@@ -278,7 +269,6 @@ export function requestInstanceBindingProbe(runtime: PluginRuntime) {
   );
 }
 
-/** Capture the same reply that confirms config settlement, separate from sidecar startup. */
 export async function requestSettledInstanceBindingProbe(
   runtime: PluginRuntime,
 ): Promise<InstanceBindingProbeResult> {
@@ -291,7 +281,6 @@ export async function requestSettledInstanceBindingProbe(
   );
 }
 
-/** Exercise pending cleanup through the real RPC before allowing captured-code recovery. */
 export async function reloadInstanceBindingAfterServiceDeadline({
   coordinator,
   bundledRoot,
@@ -333,7 +322,6 @@ export async function reloadInstanceBindingAfterServiceDeadline({
           hash: currentConfig.payload?.hash,
           raw: currentConfig.payload?.raw,
         });
-        // Bundled recovery must retain process code identity, not reread replacement bytes.
         await fs.writeFile(sourcePath, 'throw new Error("replacement must not run");\n');
       },
     );

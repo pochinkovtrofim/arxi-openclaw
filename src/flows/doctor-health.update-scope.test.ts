@@ -92,6 +92,15 @@ it.each(["standalone", "post-core", "arxi-wake"])(
     ]);
     const selected = resolveDoctorHealthContributions().filter((c) => ids.has(c.id));
     expect(selected).toHaveLength(ids.size);
+    const inspect = vi.fn(async () => {});
+    selected.push({
+      id: "doctor:fixture-inspection",
+      label: "Fixture inspection",
+      updateWork: { kind: "inspection", scope: "run" },
+      healthChecks: [],
+      healthCheckIds: [],
+      run: inspect,
+    });
     obs.events = [];
     obs.note.mockClear();
     obs.codexBwrap.mockClear();
@@ -101,6 +110,7 @@ it.each(["standalone", "post-core", "arxi-wake"])(
     });
     ctx.prompter.shouldRepair = true;
     await runDoctorHealthContributionList(ctx, selected);
+    expect(inspect).toHaveBeenCalledTimes(mode === "post-core" ? 0 : 1);
     expect(obs.events).toEqual(
       standalone
         ? [
@@ -121,6 +131,7 @@ it.each(["standalone", "post-core", "arxi-wake"])(
       expect(obs.note).not.toHaveBeenCalledWith(expect.anything(), "Update Doctor scope");
     } else {
       expect(obs.codexBwrap).not.toHaveBeenCalled();
+      expect(obs.note.mock.calls[0]?.[0].includes("Fixture inspection")).toBe(mode === "post-core");
       expect(obs.note).toHaveBeenCalledExactlyOnceWith(
         expect.stringMatching(
           /Omitted during update:.*Project clones.*SQLite database size.*Codex bwrap sandbox.*Workspace suggestions.*\nRun `openclaw doctor`/,

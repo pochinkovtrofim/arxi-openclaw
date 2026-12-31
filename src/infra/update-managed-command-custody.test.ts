@@ -16,11 +16,14 @@ import {
   writePrivateUpdateHandoffChildGuard,
 } from "../../test/helpers/private-update-handoff-store.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { updateExecutorNativeEntrypoints } from "../cli/update-cli/update-command-executor-native-runtime.test-support.js";
 import * as processGroups from "../process/child-process-tree.js";
 import * as reservationCensus from "../process/command-reservation-census.js";
 import { runUtf8CommandWithTimeout } from "../process/exec-runner.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
+import { nativeProcessTestEntrypoints } from "./native-process-runtime.test-support.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { createManagedCommandProcessCustody } from "./update-managed-command-custody.js";
 import {
   createManagedHandoffLeaseDatabase,
@@ -196,7 +199,6 @@ describe.skipIf(process.platform === "win32")("managed command process custody",
 
   it("retains every installation after helper death until the tracked group exits, including orphan rows", async () => {
     const f = fixture();
-    // A process born at reservation time may be the command its killed spawner started.
     const candidates = vi
       .spyOn(reservationCensus, "findCommandReservationCandidates")
       .mockReturnValue([4242]);
@@ -222,12 +224,14 @@ describe.skipIf(process.platform === "win32")("managed command process custody",
       const namespaces = f.roots
         .slice(0, -1)
         .map((root) => `${root}/.openclaw-update-child-delegated`);
-      const child = path.join(f.directory, "custody-owner.mts");
+      const custody = resolveRuntimeWorkerUrl(nativeProcessTestEntrypoints.managedCommandCustody);
+      const leases = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.handoffLease);
+      const child = path.join(f.directory, "custody-owner.mjs");
       fs.writeFileSync(
         child,
         `
-import { createManagedCommandProcessCustody } from ${JSON.stringify(new URL("./update-managed-command-custody.ts", import.meta.url).href)};
-import { createManagedHandoffLeaseStore } from ${JSON.stringify(new URL("./update-managed-service-handoff-lease.ts", import.meta.url).href)};
+import { createManagedCommandProcessCustody } from ${JSON.stringify(custody.href)};
+import { createManagedHandoffLeaseStore } from ${JSON.stringify(leases.href)};
 const store = createManagedHandoffLeaseStore();
 const parents = [];
 const delegated = [];
@@ -252,12 +256,7 @@ process.kill(process.pid, "SIGKILL");
       );
       const result = spawnSync(
         process.execPath,
-        [
-          "--import",
-          fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
-          binding.nodeOption,
-          child,
-        ],
+        [...resolveRuntimeWorkerArgv(custody).slice(0, -1), binding.nodeOption, child],
         {
           cwd: fileURLToPath(new URL("../../", import.meta.url)),
           env,
@@ -268,7 +267,7 @@ process.kill(process.pid, "SIGKILL");
       );
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.signal, result.stderr).toBe("SIGKILL");
-      assertManagedHandoffTestConsumer(binding, result.pid, path.resolve("src"));
+      assertManagedHandoffTestConsumer(binding, result.pid, fileURLToPath(new URL("../", leases)));
       expect(f.store.read(f.roots.at(-1)!).kind).toBe("absent");
       const commands = f.rows().filter((row) => row.owner === "tracked-owner");
       expect(commands).toHaveLength(f.roots.length);
@@ -457,7 +456,6 @@ test.each(["unrecognized", "foreign"] as const)("refuses %s command ownership", 
     const commands = f.readCommandChildren([f.retained.key]);
     expect(commands).toHaveLength(1);
     const key = commands[0]!.key;
-    // Corrupt only the alias owner; cancellation must preserve the foreign row.
     using db = new DatabaseSync(f.databasePath);
     db.prepare("UPDATE managed_update_handoffs SET owner=? WHERE install_root=?").run("other", key);
     expect(f.cancelUpdate(f.original, f.retained)).toBeNull();

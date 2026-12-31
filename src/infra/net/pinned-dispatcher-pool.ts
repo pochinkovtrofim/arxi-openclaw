@@ -1,13 +1,16 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import type { Dispatcher } from "undici";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../llm/model-transport-context.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { resolveOutboundHttpFamily, withOutboundHttpFamily } from "./outbound-http-body-metrics.js";
 import { closeDispatcher } from "./ssrf.js";
 
 const PROVIDER_DISPATCHER_POOL_MAX_ENTRIES = 16;
 const PROVIDER_DISPATCHER_POOL_IDLE_TTL_MS = 60_000;
-
-// Gateway startup imports this module before admitting requests. Pool timers and
-// cleanup must keep that context instead of retaining the last request's stores.
-const runInDispatcherPoolContext = AsyncLocalStorage.snapshot();
+const requestCreated = channel("undici:request:create");
 
 export type PinnedDispatcherLease = {
   dispatcher: Dispatcher;
@@ -92,7 +95,6 @@ export class PinnedDispatcherPool {
         existing.idleTimer = undefined;
       }
       existing.activeLeases += 1;
-      // Map insertion order is the cache's LRU order.
       this.entries.delete(existing.key);
       this.entries.set(existing.key, existing);
       return this.createLease(existing, true);
@@ -109,9 +111,24 @@ export class PinnedDispatcherPool {
       return undefined;
     }
 
+    const dispatcher = params.createDispatcher();
+    const dispatch = dispatcher.dispatch.bind(dispatcher);
+    dispatcher.dispatch = (options, handler) => {
+      const family = resolveOutboundHttpFamily();
+      const transport = requestCreated.hasSubscribers ? getModelTransportContext() : undefined;
+      const identity = transport && {
+        requestId: transport.requestId,
+        runId: transport.runId,
+        sessionKey: transport.sessionKey,
+      };
+      const send = () => withOutboundHttpFamily(family, () => dispatch(options, handler));
+      return runInDetachedAsyncContext(() =>
+        identity ? withModelTransportContext(identity, send) : send(),
+      );
+    };
     const entry: PinnedDispatcherPoolEntry = {
       key: params.key,
-      dispatcher: params.createDispatcher(),
+      dispatcher,
       activeLeases: 1,
       createdAtMs: Date.now(),
     };
@@ -137,8 +154,6 @@ export class PinnedDispatcherPool {
       entries.map((entry) => {
         clearTimeout(entry.idleTimer);
         entry.idleTimer = undefined;
-        // Explicit lifecycle shutdown is bounded by closeDispatcher and must not
-        // wait indefinitely for an abandoned response-body finalizer.
         return this.startClose(entry);
       }),
     );
@@ -162,7 +177,7 @@ export class PinnedDispatcherPool {
           await this.startClose(entry);
           return;
         }
-        entry.idleTimer = runInDispatcherPoolContext(() =>
+        entry.idleTimer = runInDetachedAsyncContext(() =>
           setTimeout(() => this.retireEntry(entry), this.idleTtlMs),
         ).unref();
       },
@@ -181,7 +196,7 @@ export class PinnedDispatcherPool {
   }
 
   private startClose(entry: PinnedDispatcherPoolEntry): Promise<void> {
-    entry.closePromise ??= runInDispatcherPoolContext(() => closeDispatcher(entry.dispatcher));
+    entry.closePromise ??= runInDetachedAsyncContext(() => closeDispatcher(entry.dispatcher));
     return entry.closePromise;
   }
 }

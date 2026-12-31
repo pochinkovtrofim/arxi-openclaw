@@ -37,7 +37,7 @@ describe("provider-usage.cli-rate-limits", () => {
     await settleCliPlanForTest();
     expect(readCliRateLimitSnapshot("anthropic", now)).toEqual({
       provider: "anthropic",
-      displayName: "Claude",
+      displayName: "Anthropic",
       windows: [{ label: "Week", usedPercent: 50, resetAt: resetSeconds * 1000 }],
       plan: "Max",
     });
@@ -102,7 +102,7 @@ describe("provider-usage.cli-rate-limits", () => {
     });
     expect(readCliRateLimitSnapshot("anthropic", now)).toEqual({
       provider: "anthropic",
-      displayName: "Claude",
+      displayName: "Anthropic",
       windows: [
         { label: "5h", usedPercent: 42, resetAt: resetSeconds * 1000 },
         { label: "Week", usedPercent: 91, resetAt: (resetSeconds + 86_400) * 1000 },

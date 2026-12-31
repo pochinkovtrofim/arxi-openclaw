@@ -1,4 +1,5 @@
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import type { CronStoredJob } from "./types.js";
 
@@ -8,7 +9,7 @@ export function resolveCronJobToolPolicyContext(
     CronStoredJob,
     "scheduledToolPolicy" | "owner" | "toolsAllowProvenance" | "toolsAllowExecTarget"
   >,
-  toolsAllow: string[] | undefined,
+  toolsAllow: ToolGrant | undefined,
 ) {
   return resolveScheduledToolPolicyContext({
     toolsAllow,

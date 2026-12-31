@@ -2,14 +2,15 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "../../packages/ai/src/utils/system-prompt-cache-boundary.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
+import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
+import { GPT5_PROMPT_CLASS } from "./model-selection-profile-classes.js";
 import { buildAgentRuntimePlan } from "./runtime-plan/build.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
-import { resolveAgentToolSurfacePlan } from "./tool-surface-plan.js";
+import { resolveAgentToolSurfacePlan } from "./tool-surface-model-plan.js";
 import { prepareUtilityCompletionForAgent } from "./utility-completion.js";
 
-// SHA-256 of the complete UTF-8 provider blocks at the frozen baseline. The
-// expectations are independent of the constants used to render today's prompt.
-const behaviorBytes = "7aa45cf5d1085928271c571a6f9c412e1f9c40650e0a7eed28bb4081d89c4b78";
+const behaviorBytes = "6a9e3320e15d6d58960e695dc21aae290a69a7af0301d18de3cbd2e371cb8800";
 const friendlyBytes = "422408d5a57f46c94354f8cdc86e2ea2ca562179e8ba430985709bac29738ba3";
 const digest = (text: string | undefined) =>
   text === undefined ? undefined : createHash("sha256").update(text, "utf8").digest("hex");
@@ -45,6 +46,18 @@ function preparedToolSettings(
     limits: [plan.toolSearchConfig.searchDefaultLimit, plan.toolSearchConfig.maxSearchLimit],
   };
 }
+
+const venice = {
+  provider: "venice",
+  modelId: "openai-gpt-56-sol",
+  api: "openai-completions",
+  baseUrl: "https://api.venice.ai/api/v1",
+  runtime: "openclaw",
+  authMode: "api-key",
+  authRequirement: "api-key",
+  personality: "off",
+  extra: [undefined, undefined],
+} as const;
 
 const routes = [
   {
@@ -90,6 +103,22 @@ const routes = [
     extra: [undefined, undefined],
   },
   {
+    ...venice,
+    name: "Venice GPT-5.6 Sol without a bundled provider policy",
+    behavior: undefined,
+    style: undefined,
+  },
+  {
+    ...venice,
+    name: "Venice GPT-5.6 Sol with the provider policy fixture",
+    policy: {
+      resolveModelProfileClasses: ({ classes }) => [...classes, GPT5_PROMPT_CLASS],
+    } satisfies ProviderModelProfilePolicy,
+    profileId: "openclaw/gpt-5",
+    behavior: behaviorBytes,
+    style: friendlyBytes,
+  },
+  {
     name: "OpenAI GPT-6",
     provider: "openai",
     modelId: "gpt-6-luna",
@@ -101,7 +130,32 @@ const routes = [
     personality: "friendly",
     behavior: undefined,
     style: undefined,
-    extra: [undefined, undefined],
+    extra: [true, "low"],
+  },
+  {
+    name: "ClawRouter GPT-5 with the provider policy fixture",
+    policy: {
+      resolveModelProfileClasses: ({ classes }) => [
+        ...classes.filter((id) => id !== GPT5_PROMPT_CLASS),
+        "openclaw:openai-gpt-5",
+      ],
+      prepareModelProfileExtraParams: ({ defaults, extraParams }) => ({
+        text_verbosity: defaults?.generation?.verbosity,
+        ...extraParams,
+      }),
+    } satisfies ProviderModelProfilePolicy,
+    profileId: "openclaw/openai-gpt-5",
+    provider: "clawrouter",
+    modelId: "openai/gpt-5.5",
+    api: "openai-responses",
+    baseUrl: "https://clawrouter.openclaw.ai/v1",
+    runtime: "openclaw",
+    authMode: "api-key",
+    authRequirement: "api-key",
+    personality: "off",
+    behavior: behaviorBytes,
+    style: friendlyBytes,
+    extra: [undefined, "low"],
   },
 ] as const;
 
@@ -132,11 +186,16 @@ describe("model profile parity at attempt preparation", () => {
       authProfileMode: authMode,
       sessionAuthProfileId,
       sessionAuthProfileSource: "user",
-      // The attempt has already selected its route. Disable plugin discovery so
-      // this captures the host preparation shared by embedded and native routes.
       providerRuntimeHandle: { provider, modelId, prepared: true },
+      preparedModelProfile:
+        "policy" in row
+          ? prepareCandidateModelProfile({ provider, modelId, runtime, config, policy: row.policy })
+          : undefined,
     });
 
+    if ("profileId" in row) {
+      expect(plan.modelProfile?.resolved.profileId).toBe(row.profileId);
+    }
     expect(plan.resolvedRef).toStrictEqual({
       provider,
       modelId,
@@ -180,6 +239,7 @@ describe("model profile parity at attempt preparation", () => {
     expect(dynamic).toContain("fixture-node-1");
     expect(nextDynamic).toContain("fixture-node-2");
     expect(nextStable).toBe(stable);
+    expect(stable).toContain("Before finishing, check each deliverable against the request");
     expect(readRenderedProviderBlocks(stable, style, behavior)).toStrictEqual({
       style: row.style !== undefined,
       behavior: row.behavior !== undefined,

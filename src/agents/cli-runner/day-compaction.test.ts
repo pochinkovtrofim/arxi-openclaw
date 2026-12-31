@@ -13,7 +13,7 @@ import {
   resolveOwnerDay,
   type CliDayCompactionPlan,
 } from "./day-compaction.js";
-import { buildCliSessionHistoryPrompt, loadCliSessionPromptContext } from "./session-history.js";
+import { prepareCliSessionHistoryInput, loadCliSessionPromptContext } from "./session-history.js";
 
 const ZONE = "Europe/Madrid";
 
@@ -422,11 +422,13 @@ describe("day memory reseed", () => {
   it("keeps the summaries and today's words, with work notes in place of tool steps", async () => {
     const manager = condensedSession();
     const context = await loadCliSessionPromptContext({ sessionManager: manager });
-    const prompt = buildCliSessionHistoryPrompt({
+    const prompt = (await prepareCliSessionHistoryInput({
+      workspaceDir: "/workspace",
+      config: {},
       messages: context.reseedMessages,
       prompt: "NEXT",
       maxHistoryChars: 256 * 1024,
-    })!;
+    }))!.openClawHistoryPrompt;
     expect(prompt).toContain("DAY_SUMMARIES");
     expect(prompt).toContain(
       "2026-11-18, Wednesday:\n\n[2026-11-18T08:00:00.000Z] User: MORNING_QUESTION",
@@ -443,11 +445,13 @@ describe("day memory reseed", () => {
   it("turns the earliest of today's turns into a note when they do not fit", async () => {
     const manager = condensedSession();
     const context = await loadCliSessionPromptContext({ sessionManager: manager });
-    const prompt = buildCliSessionHistoryPrompt({
+    const prompt = (await prepareCliSessionHistoryInput({
+      workspaceDir: "/workspace",
+      config: {},
       messages: context.reseedMessages,
       prompt: "NEXT",
       maxHistoryChars: 450,
-    })!;
+    }))!.openClawHistoryPrompt;
     expect(prompt).toContain("DAY_SUMMARIES");
     expect(prompt).toContain(
       'Earlier exchange (condensed): User: "MORNING_QUESTION" -> Searched flights, saved MAD-BCN options',
@@ -456,15 +460,17 @@ describe("day memory reseed", () => {
     expect(prompt).toContain("Assistant: SECOND_ANSWER");
   });
 
-  it("shortens a long tool result in a generic reseed", () => {
-    const prompt = buildCliSessionHistoryPrompt({
+  it("shortens a long tool result in a generic reseed", async () => {
+    const prompt = (await prepareCliSessionHistoryInput({
+      workspaceDir: "/workspace",
+      config: {},
       messages: [
         { role: "user", content: "run it" },
         { role: "toolResult", toolName: "exec", content: "x".repeat(10_000) },
       ],
       prompt: "next",
       maxHistoryChars: 256 * 1024,
-    })!;
+    }))!.openClawHistoryPrompt;
     expect(prompt).toContain("[tool result shortened]");
     expect(prompt.length).toBeLessThan(3_000);
   });

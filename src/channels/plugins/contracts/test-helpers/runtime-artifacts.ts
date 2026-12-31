@@ -29,7 +29,6 @@ function resolveBundledChannelContractArtifactUrl(pluginId: string, entryBaseNam
   return pathToFileURL(location.modulePath).href;
 }
 
-/** Imports a generated bundled channel artifact through the contract boundary. */
 export async function importBundledChannelContractArtifact<T extends object>(
   pluginId: string,
   entryBaseName: string,

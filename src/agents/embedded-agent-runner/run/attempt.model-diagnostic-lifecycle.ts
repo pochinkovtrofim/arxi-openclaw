@@ -76,9 +76,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   ownerGeneration?: CoreModelRequestOwnerGeneration;
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   onStarted?: (callId: string) => void;
-  /** Request observation ended; cleanup settlement and replay admission remain separately owned. */
   onFinished?: (callId: string) => void;
-  /** Each streamed non-empty text, thinking or tool-call delta; keepalives never count. */
   onOutputDelta?: (kind: ModelOutputDeltaKind) => void;
   onTerminal?: () => void;
   onSucceeded?: (startedAt: number) => void;
@@ -201,6 +199,7 @@ function dispatchModelCallHook(
 
 export function createModelLifecycle(params: {
   ctx: ModelCallDiagnosticContext;
+  modelReasoning: boolean;
   options: ModelCallStreamOptions;
   requestTimeoutMs?: number;
   createObserver: (capturePromptStats: boolean, captureByteStats: boolean) => ModelCallObserver;
@@ -300,8 +299,6 @@ export function createModelLifecycle(params: {
     return isPromiseLike(result) ? result.then(observeReplacement) : observeReplacement(result);
   };
   const onResponse: NonNullable<ModelCallStreamOptions>["onResponse"] = (response, model) => {
-    // Retrying providers can expose several responses; the terminal request status
-    // is the latest response observed before the model call completes or fails.
     if (!observer.state.terminalEventEmitted) {
       observer.state.responseStatus = response.status;
       observer.state.lastProviderActivityAtMs = Date.now();
@@ -393,7 +390,7 @@ export function createModelLifecycle(params: {
   signal?.addEventListener("abort", clearWait, { once: true });
   function emitModelCallEnded(failure: { error: unknown } | undefined): void {
     const { ownerGeneration, config } = params.ctx;
-    if (observer.state.reasoningSuppressed) {
+    if (observer.state.reasoningSuppressed && !params.modelReasoning) {
       const warning = recordReasoningSuppressedDiagnostic(
         {
           sessionKey: eventBase.sessionKey,
@@ -419,7 +416,6 @@ export function createModelLifecycle(params: {
         ? {}
         : {
             providerProcessingMs: observer.state.providerProcessingMs,
-            // Includes queueing, loading, transport, and terminal settlement overhead.
             providerWaitEstimateMs: Math.max(0, durationMs - observer.state.providerProcessingMs),
           };
     const sizeTimingFields = observer.sizeTimingFields();
@@ -523,8 +519,6 @@ export function createModelLifecycle(params: {
     observeChunk(chunk: unknown) {
       firstEventObserved = true;
       clearWait();
-      // Tool arguments may stream for seconds before execution. Report the phase once,
-      // without forwarding a proposed tool name, arguments or a fictitious tool start.
       if (
         !reportedToolPreparation &&
         !signal?.aborted &&
@@ -544,7 +538,6 @@ export function createModelLifecycle(params: {
     },
     emitCompleted() {
       try {
-        // Iterator exhaustion can emit diagnostics before result() supplies the terminal response.
         if (
           !terminalNotified &&
           (observer.state.terminalSucceeded || observer.state.terminalError)

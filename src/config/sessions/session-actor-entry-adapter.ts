@@ -35,7 +35,6 @@ import { prepareSessionMaintenancePreservation } from "./store-maintenance-prese
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Return undefined synchronously so durable callers capture their store before yielding. */
 export function patchSessionActorEntryInScope(
   scope: SessionActorStorageScope,
   params: Pick<SqliteSessionEntrySnapshotPatchParams, "update" | "options" | "sessionKey">,
@@ -70,7 +69,6 @@ export function patchSessionActorEntryInScope(
   });
 }
 
-/** Async callbacks keep one compare-and-swap; closed reducers apply directly to current state. */
 async function patchSessionActorEntry(
   binding: SessionActorStorageBinding,
   params: Pick<SqliteSessionEntrySnapshotPatchParams, "update" | "options" | "sessionKey">,
@@ -225,7 +223,6 @@ async function patchSessionActorEntry(
   }
 }
 
-/** Creation selects the memory namespace before any durable database preparation. */
 export async function createSessionActorEntryWithTranscriptInScope<TError>(
   scope: SessionActorStorageScope,
   createEntry: (
@@ -253,7 +250,6 @@ export async function createSessionActorEntryWithTranscriptInScope<TError>(
   }
 }
 
-/** The entry, label claim, transcript and owner assignment install in one actor command. */
 async function createSessionActorEntryWithTranscript<TError>(
   binding: SessionActorStorageBinding,
   env: NodeJS.ProcessEnv,

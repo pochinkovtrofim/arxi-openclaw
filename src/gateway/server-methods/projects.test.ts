@@ -150,20 +150,23 @@ test.each([
   },
   { name: "native search", cfg: nativeSearchConfig("a.ghe.example.test") },
   { name: "anonymous public search", cfg: {} },
-])("projects.searchRemote with $name says GitHub support is not part of this build", async ({ cfg }) => {
-  vi.stubEnv("GH_TOKEN", "public-host-token");
-  using _ = vi
-    .spyOn(githubReadIdentity, "readCachedNativeGitHubToken")
-    .mockResolvedValue("synthetic-native-token");
-  const fetchImpl = mockGitHubFetch();
-  setRuntimeConfigSnapshot(cfg);
-  expect(await searchRemote(cfg, "openclaw")).toEqual({
-    ok: false,
-    payload: undefined,
-    error: { code: "UNAVAILABLE", message: GITHUB_SUPPORT_UNAVAILABLE_MESSAGE, retryable: false },
-  });
-  expect(fetchImpl).not.toHaveBeenCalled();
-});
+])(
+  "projects.searchRemote with $name says GitHub support is not part of this build",
+  async ({ cfg }) => {
+    vi.stubEnv("GH_TOKEN", "public-host-token");
+    using _ = vi
+      .spyOn(githubReadIdentity, "readCachedNativeGitHubToken")
+      .mockResolvedValue("synthetic-native-token");
+    const fetchImpl = mockGitHubFetch();
+    setRuntimeConfigSnapshot(cfg);
+    expect(await searchRemote(cfg, "openclaw")).toEqual({
+      ok: false,
+      payload: undefined,
+      error: { code: "UNAVAILABLE", message: GITHUB_SUPPORT_UNAVAILABLE_MESSAGE, retryable: false },
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  },
+);
 
 test("registered projects.searchRemote refuses aborted callers before credentialed I/O", async () => {
   const cfg = nativeSearchConfig("a.ghe.example.test");
@@ -207,24 +210,19 @@ test.each(["registered", "cloned"] as const)(
         agents: { entries: { main: { workspace, sandbox: { mode: "off" } } } },
       };
       expect(
-        await invoke(
-          "projects.checkoutOptions",
-          { projectId: project.id, agentId: "main" },
-          cfg,
-          ["operator.admin"],
-        ),
+        await invoke("projects.checkoutOptions", { projectId: project.id, agentId: "main" }, cfg, [
+          "operator.admin",
+        ]),
       ).toEqual({
         ok: true,
         payload: { current: source !== "cloned", worktree: true },
         error: undefined,
       });
       expect(
-        await invoke(
-          "projects.checkoutOptions",
-          { projectId: project.id, agentId: "main" },
-          cfg,
-          ["operator.sessions.read", "operator.sessions.write"],
-        ),
+        await invoke("projects.checkoutOptions", { projectId: project.id, agentId: "main" }, cfg, [
+          "operator.sessions.read",
+          "operator.sessions.write",
+        ]),
       ).toMatchObject({ ok: true, payload: { current: false, worktree: false } });
       expect(gitReads).not.toHaveBeenCalled();
       expect(fetchImpl).not.toHaveBeenCalled();
@@ -280,7 +278,6 @@ test("projects.list exposes a normalized configured default repository", async (
   });
   const readOnly = await listProjects(config, { scopes: ["operator.read"] });
   expect(readOnly?.payload).not.toHaveProperty("defaultRepository");
-  // Opening the default repository uses projectGitUrl, which needs operator.write.
   const creatorOnly = await listProjects(config, {
     scopes: ["operator.read", "operator.sessions.write"],
   });
@@ -592,7 +589,6 @@ test.each(["unrelated creation", "activity", "visibility", "replacement"])(
         return discoverRepository(checkoutPath);
       });
       const result = await listProjects(cfg, { observed: true, profileId: profile.id });
-      // Disclosure-relevant changes restart the read against the current session facts.
       expect(resolveRepositoryIdentity).toHaveBeenCalledTimes(
         change === "visibility" || change === "replacement" ? 2 : 1,
       );
@@ -700,7 +696,6 @@ test("projects.rename renames a registry project in place and rejects other targ
       },
       error: undefined,
     });
-    // Re-registering keeps the renamed display name and the same ID.
     await expect(registerProjectRegistry({ path: repo, name: "Other" })).resolves.toMatchObject({
       id: project.id,
       displayName: "Handbook",

@@ -57,6 +57,29 @@ it.for([1, 2])(
       api: "anthropic-messages",
       cost: { input, output: input * 2 },
     });
+    // The overlay adds models to an existing static provider. Ro omits the Kimi plugin.
+    await state.writeJson("bundled/kimi/openclaw.plugin.json", {
+      id: "kimi",
+      enabledByDefault: true,
+      providers: ["kimi"],
+      modelCatalog: {
+        discovery: { kimi: "static" },
+        providers: {
+          kimi: {
+            baseUrl: "https://api.kimi.com/coding/",
+            api: "anthropic-messages",
+            models: [createCatalogModel("kimi-for-coding", "Kimi")],
+          },
+        },
+      },
+      configSchema: { type: "object", additionalProperties: false },
+    });
+    await state.writeText(
+      "bundled/kimi/index.js",
+      'module.exports = { id: "kimi", register() {} };',
+    );
+    state.envVars.OPENCLAW_BUNDLED_PLUGINS_DIR = state.statePath("bundled");
+    state.applyEnv();
     const makeCatalog = (generation: number, models: ReturnType<typeof makeModel>[]) => ({
       schemaVersion: 1,
       generatedAt: generatedAt + generation,
@@ -237,7 +260,6 @@ it.for([1, 2])(
           );
         };
         expect(kimiIds(await list(true))).toContain("remote-first");
-        // Remote rows can precede executable provider publication; admit only its completed pair.
         await waitForRows(
           "remote-first",
           (catalog) =>
@@ -266,7 +288,6 @@ it.for([1, 2])(
         expect((await refresh()).status).toBe("updated");
         expect(kimiIds(await list(true))).not.toContain("remote-next");
         await withinTest(preparing.promise, signal);
-        // The candidate's commit stays held below; a picker read that joined it never settles.
         const saved = await withinTest(Promise.all([list(), list(), list()]), signal);
         for (const catalog of saved) {
           expect(kimiIds(catalog)).toContain("remote-first");

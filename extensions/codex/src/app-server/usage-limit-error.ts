@@ -3,10 +3,10 @@ import {
   AgentHarnessRuntimeUpdateRequiredError,
   embeddedAgentLog,
   formatErrorMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { markAuthProfileBlockedUntil } from "openclaw/plugin-sdk/agent-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
@@ -27,11 +27,9 @@ import {
 import { CodexAppServerRpcError } from "./rpc-error.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
 
-/** The running Codex and who owns updating it, captured from the client that ran the turn. */
 export type CodexRuntimeUpdateFacts = {
   serverVersion?: string;
   source?: "global" | "desktop" | "config" | "env" | "remote";
-  /** Configured command path, or the desktop app that supplied Codex. */
   command?: string;
 };
 
@@ -41,11 +39,9 @@ export function readCodexRuntimeUpdateFacts(client: CodexAppServerClient): Codex
   if (start && start.transport !== "stdio") {
     return { serverVersion, source: "remote" };
   }
-  // Configured commands win over PATH Codex, so updating global Codex would not help.
   if (start?.commandSource === "config" || start?.commandSource === "env") {
     return { serverVersion, source: start.commandSource, command: start.command };
   }
-  // Desktop-first selection never consults PATH Codex while the desktop app is present.
   const desktopApp =
     start?.commandSource === "resolved-managed"
       ? resolveMacOSDesktopCodexAppPathCandidates().find(
@@ -133,8 +129,6 @@ export function resolveCodexPromptError(
       readCodexRateLimitReachedType(source.rateLimits),
     );
   }
-  // Native retry exhaustion is not a permanent model/configuration failure.
-  // Preserve the provider facts before terminal projection drops the native envelope.
   const info = source.codexErrorInfo;
   let status =
     info === "rateLimitExceeded"
@@ -196,11 +190,9 @@ function isChatGptModelVersionError(
   if (!message?.includes(phrase)) {
     return false;
   }
-  // Newer Codex versions preserve the provider code as this protocol variant.
   if (codexErrorInfo === "modelNotFound") {
     return true;
   }
-  // Older binaries retain the HTTP response body in their native error text.
   const start = message.indexOf("{");
   const end = message.lastIndexOf("}");
   if (start === -1 || end < start) {
@@ -226,7 +218,6 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
     return false;
   }
   const body = message.slice(prefix.length);
-  // Parse one complete object before independently optional native transport metadata.
   for (let end = body.indexOf("}"); end !== -1; end = body.indexOf("}", end + 1)) {
     const suffix = body.slice(end + 1);
     if (
@@ -243,15 +234,13 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
         error.reason_code === "request_credential_denied" &&
         error.layer === "l7"
       );
-    } catch {
-      // A closing brace in a string or nested object is not the end of the envelope.
-    }
+    } catch {}
   }
   return false;
 }
 
 export async function markCodexAuthProfileBlockedFromRateLimits(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   authProfileId?: string;
   rateLimits?: JsonValue;
 }): Promise<void> {
@@ -300,8 +289,6 @@ export async function resolveCodexTurnStartError(params: {
   if (usageLimit) {
     return usageLimit;
   }
-  // Startup RPC errors carry the same provider facts as terminal notifications.
-  // Normalize them before the generic runner loses the native error envelope.
   const promptError = resolveCodexPromptError(source, {
     model: params.model,
     ...readCodexRuntimeUpdateFacts(params.client),
@@ -324,7 +311,6 @@ export async function refreshCodexUsageLimitPromptError(params: {
   return refreshCodexUsageLimitError({
     ...params,
     source: {
-      // Refresh from the native cause, never from our already formatted guidance.
       message: params.promptError.nativeMessage,
       codexErrorInfo: "usageLimitExceeded",
       rateLimits: readRecentCodexRateLimits(params.client),
@@ -450,7 +436,6 @@ function readCodexTurnStartUsageLimitErrorSource(
   const notificationError = readCodexErrorNotification(errorNotification);
   const errorPayload = readCodexErrorPayload(error);
   const rateLimits = errorPayload.rateLimits ?? readRecentCodexRateLimits(client);
-  // Explicit RPC failures own their facts; unbound notices only enrich a matching local error.
   const source =
     !(error instanceof CodexAppServerRpcError) &&
     notificationError?.codexErrorInfo != null &&
@@ -458,9 +443,6 @@ function readCodexTurnStartUsageLimitErrorSource(
     notificationError.message === errorPayload.message
       ? notificationError
       : errorPayload;
-  // The cached snapshot may predate this attempt or belong to another turn on
-  // the same process. Trust it for the auth profile only when this client saw
-  // a primary update after this turn's startup began.
   const cacheUpdatedDuringTurnStart =
     rateLimitsRevisionBeforeTurnStart !== undefined &&
     readCodexRateLimitsRevision(client) > rateLimitsRevisionBeforeTurnStart;

@@ -72,8 +72,6 @@ function createBoundPluginCronGetter(params: {
         throw new Error("Plugin service cron scheduler was replaced");
       }
     };
-    // A retained handle owns one scheduler. Recheck at the store lock, not only
-    // before awaiting it, so replacement cannot admit an old queued write.
     const service: PluginServiceCron = {
       readEventSources: async () => {
         commitGuard();

@@ -1,4 +1,3 @@
-// Doctor config preflight tests cover last-known-good snapshots and config snapshot promotion.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -75,7 +74,6 @@ async function withDoctorConfigPreflightHome<T>(
 function runDoctorConfigPreflight(
   options: Parameters<typeof runUnobservedDoctorConfigPreflight>[0] = {},
 ) {
-  // Admission/history and recovery include awaits outside the measured preflight stages.
   const measure = options.measure;
   return observeDoctorConfigStep("preflight-outer-unmeasured", () =>
     runUnobservedDoctorConfigPreflight({
@@ -595,8 +593,8 @@ describe("runDoctorConfigPreflight", () => {
           expect((failure as Error).message).toContain(
             "openclaw --container repair-test config validate",
           );
-          expect((failure as Error).message).toContain("hand-edit the file");
-          expect((failure as Error).message).toContain("move it aside");
+          expect((failure as Error).message).toContain("Edit the config file");
+          expect((failure as Error).message).toContain("move the config file aside");
           expect((failure as Error).message).toContain("openclaw --container repair-test onboard");
         }
       });
@@ -782,7 +780,6 @@ describe("runDoctorConfigPreflight", () => {
             await runStartupConfigPreflight({ gateway: true });
 
             expect(readEventJson()).toBe(originalJson);
-            // Preserve the same process: readiness must not suppress plain Doctor.
             await using doctor = await prepareDoctorContext(configPath, {
               options: { nonInteractive: true },
             });

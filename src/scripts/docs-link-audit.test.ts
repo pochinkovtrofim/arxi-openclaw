@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { parseDocsDocument } from "../../scripts/lib/docs-markdown.mjs";
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -11,8 +11,16 @@ import { preparedScriptWrapperEnv } from "../../test/scripts/prepared-script-wra
 import { writeFixtureFiles as writeFiles } from "../../test/scripts/z0632-fixtures.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 
+async function loadDocsAudit() {
+  // The audit resolves its root and requires a navigation file at import time.
+  const root = useAutoCleanupTempDirTracker(afterAll).make("docs-audit-root-");
+  writeFiles(root, { "docs/docs.json": { navigation: { groups: [] } } });
+  using _ = vi.spyOn(process, "cwd").mockReturnValue(root);
+  return await import("../../scripts/docs-link-audit.mts");
+}
+
 const { auditDocsLinks, prepareExternalLinkAuditTree, prepareMirroredDocsDir } =
-  await import("../../scripts/docs-link-audit.mts");
+  await loadDocsAudit();
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const auditSource = new URL("../../scripts/docs-link-audit.mts", import.meta.url);
@@ -55,6 +63,14 @@ function runAuditCli(root: string, { anchors = false, clawHubRoot, fixtureSync }
     },
   );
 }
+
+it("rejects a CLI checkout without its own navigation file", () => {
+  const root = tempDirs.make("docs-audit-missing-nav-");
+  fs.mkdirSync(path.join(root, "docs"));
+  const result = runAuditCli(root);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("docs:check-links: missing docs/docs.json.");
+});
 
 type AuditOptions = {
   anchors?: boolean;
@@ -195,6 +211,20 @@ it.each<AuditCliCase>([
       ],
     },
   ],
+  [
+    "redirects to pages outside the docs site",
+    "[moved](/moved#section)\n[after](/missing-page)",
+    1,
+    {
+      redirects: [
+        {
+          source: "/moved",
+          destination: "https://github.com/openclaw/openclaw/blob/main/contributing/moved.md",
+        },
+      ],
+      diagnostics: ["page.mdx:2 :: /missing-page :: route/file not found"],
+    },
+  ],
   ...[false, true].map<AuditCliCase>((anchors) => [
     `malformed emitted paths (anchors=${anchors})`,
     '<Card href="/bad%" title="Component" />\n\n<a href="/bad%FF">HTML</a>\n\n<img src="/bad%2" />\n\n<CTA primaryHref="/bad%zz" secondaryHref="https://docs.openclaw.ai/bad%" />\n\n[markdown](/bad%FF)\n[reference][bad]\n\n[bad]: /bad%FF\n\n[after](/missing-page)\n[valid](/page)',
@@ -287,8 +317,6 @@ it.each<AuditCliCase>([
 );
 
 describe("ClawHub routes mirrored from openclaw/clawhub", () => {
-  // /clawhub/** pages are authored upstream and injected by the publisher, so a
-  // checkout without the ClawHub source has the navigation entries but no pages.
   const buildDocsTree = (
     link: string,
     options: { redirects?: Array<{ source: string; destination: string }>; root?: string } = {},
@@ -341,7 +369,6 @@ describe("ClawHub routes mirrored from openclaw/clawhub", () => {
   });
 
   it("exits clean from the CLI in plain mode for a fragment into a mirrored route", () => {
-    // Resolve source discovery from an owned module root, not the caller's checkout.
     const fixtureRoot = path.join(tempDirs.make("docs-clawhub-mirror-cli-"), "repo");
     const fixtureSync = path.join(fixtureRoot, "scripts", "docs-sync-publish.mjs");
     buildDocsTree(fragment, { root: fixtureRoot });

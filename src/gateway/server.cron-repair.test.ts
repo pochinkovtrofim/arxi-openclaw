@@ -103,7 +103,7 @@ describe("gateway cron failure repair", () => {
 
   registerCronRepairCases(() => caseDir, startCronClient, sendCronAnnouncePayloadStrictMock);
 
-  test.for(["success", "error"] as const)(
+  test.for(["success", "error", "help"] as const)(
     "sends an owner-topic failure notice once while the same failure repeats (turn %s)",
     { timeout: 45_000 },
     async (outcome, { signal }) => {
@@ -148,10 +148,19 @@ describe("gateway cron failure repair", () => {
       await prepareGatewayReplyRuntimeForTest({ force: true });
       const repairTurnStarted = createDeferred();
       const finishRepairTurn = createDeferred();
-      // A repair's runtime error stays out of the owner chat; the next alert escalates.
-      const chatDelivery = vi.spyOn(routedReplies, "routePreparedReply");
+      const help = "Where can I find the meeting sync instructions?";
+      using chatDelivery = vi.spyOn(routedReplies, "routePreparedReply").mockResolvedValue({
+        ok: true,
+        delivered: true,
+      });
+      using blockDelivery = vi.spyOn(routedReplies, "routeReply").mockResolvedValue({
+        ok: true,
+        delivered: true,
+      });
       let repairAuthority: unknown;
       const repairTurn = installCronRepairTurn(async (params, admittedRunContext) => {
+        // Internal events share the queue policy with followups but already own this run id.
+        expect(params.cronCreatorAuthorityCapability?.runId).toBe(params.runId);
         // The automations tool this turn builds manages only its failing job (#1291).
         repairAuthority = {
           capability: params.cronCreatorAuthorityCapability,
@@ -160,13 +169,22 @@ describe("gateway cron failure repair", () => {
               admittedRunContext,
               agentId: "main",
               sessionKey: params.sessionKey ?? "",
+              sessionId: params.sessionId,
               agentHarnessId: "pi",
             },
             async () => bindCronManagementGrant(params.runId)?.repairJobId,
           ),
         };
+        await params.onAgentEvent?.({
+          stream: "compaction",
+          data: { phase: "end", completed: true, qualityDegraded: true },
+        });
+        await params.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
         repairTurnStarted.resolve();
         await finishRepairTurn.promise;
+        if (outcome === "help") {
+          return help;
+        }
         return outcome === "error" ? { error: "The model provider timed out." } : "NO_REPLY";
       });
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "scripts/sync.md is missing" });
@@ -189,9 +207,8 @@ describe("gateway cron failure repair", () => {
 
       try {
         await run(jobId);
-        await run(jobId);
-
         await withinTest(repairTurnStarted.promise, signal);
+        expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
         expect(gatewayReplyMock).toHaveBeenCalledOnce();
         // The owner topic's own session and route, as a host system turn: no periodic-job session.
         expect(repairTurn.context()).toMatchObject({
@@ -215,24 +232,41 @@ describe("gateway cron failure repair", () => {
           toolGrantJobId: jobId,
         });
 
-        // The same failure while the owner turn works is not raised again.
+        // A subsequent failure while the repair runs alerts its owner once in the same topic.
+        await run(jobId);
+        await vi.waitFor(() => expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce());
+        expect(sendCronAnnouncePayloadStrictMock.mock.calls[0]?.[0]).toMatchObject({
+          jobId,
+          target: { channel: "telegram", to: group, threadId: 42 },
+          nativeDeliveryPurpose: "cron_failure_alert",
+        });
         await run(jobId);
         const pending = await request("cron.get", { id: jobId });
         expect(pending.ok).toBe(true);
         expect(pending.payload).toMatchObject({
           state: { consecutiveErrors: 3, lastFailureNotificationDeliveryStatus: "not-requested" },
         });
-        expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
+        expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
         expect(gatewayReplyMock).toHaveBeenCalledOnce();
         expect(cronIsolatedRun).toHaveBeenCalledTimes(3);
+        expect(blockDelivery).not.toHaveBeenCalled();
       } finally {
         finishRepairTurn.resolve();
       }
-      expect(chatDelivery).not.toHaveBeenCalled();
-      chatDelivery.mockRestore();
-      // The owner turn was the user's notice: the same failure stays quiet until its daily reminder.
+      if (outcome === "help") {
+        await vi.waitFor(() => expect(chatDelivery).toHaveBeenCalledOnce());
+        expect(chatDelivery.mock.calls[0]?.[0]).toMatchObject({
+          channel: "telegram",
+          to: group,
+          threadId: 42,
+          plan: { payload: { text: help } },
+        });
+      } else {
+        expect(chatDelivery).not.toHaveBeenCalled();
+      }
+      // Completion of the repair cannot cause a second alert for the same failure.
       await run(jobId);
-      expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
+      expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
       expect(gatewayReplyMock).toHaveBeenCalledOnce();
     },
   );

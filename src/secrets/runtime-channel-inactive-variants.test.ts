@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import "./runtime-channel-inactive-variants.test-support.ts";
+import "./runtime-telegram.test-support.ts";
 import { getPath } from "./path-utils.js";
 import {
   asConfig,
@@ -10,14 +10,6 @@ import {
 const { prepareSecretsRuntimeSnapshot } = setupSecretsRuntimeSnapshotTestHooks();
 const ref = (id = "KEY") => ({ source: "env", provider: "default", id }) as const;
 const missing = ref("MISSING");
-const work = {
-  mode: "socket",
-  botToken: "bot",
-  appToken: "app",
-  userToken: "user",
-  signingSecret: "signing",
-  relay: { authToken: "relay" },
-};
 function prepare(channel: string, config: Record<string, unknown>, env = {}) {
   return prepareSecretsRuntimeSnapshot({
     config: asConfig({ channels: { [channel]: config } }),
@@ -40,142 +32,59 @@ function expectInactive(
 }
 
 it.each([
-  ["socket", "botToken", "appToken"],
-  ["http", "botToken", "signingSecret"],
-  ["socket", "userToken", "appToken"],
-] as const)("resolves implicit Slack %s credentials for %s", async (mode, token, transport) => {
+  ["slack", { botToken: ref(), appToken: ref("APP"), signingSecret: ref("SIGNING") }],
+  ["mattermost", { botToken: ref() }],
+  ["googlechat", { serviceAccount: ref() }],
+  ["irc", { nickserv: { enabled: false, password: ref() } }],
+  ["x", { clientSecret: ref(), refreshToken: ref("TOKEN") }],
+] as const)("keeps %s secrets unresolved without its plugin", async (channel, fields) => {
   const snapshot = await prepare(
-    "slack",
-    {
-      mode,
-      [token]: ref(),
-      [transport]: ref("TRANSPORT"),
-      ...(token === "userToken" ? { postAs: "user" } : {}),
-      accounts: { work },
-    },
-    { KEY: "resolved-token", TRANSPORT: "resolved-transport" },
+    channel,
+    { enabled: false, ...fields },
+    { KEY: "unused", APP: "unused", SIGNING: "unused", TOKEN: "unused" },
   );
-  expect(snapshot.config.channels?.slack).toMatchObject({
-    [token]: "resolved-token",
-    [transport]: "resolved-transport",
-  });
-  expect(snapshot.warnings).toEqual([]);
+  expect(getPath(snapshot.config, ["channels", channel])).toMatchObject(fields);
 });
 
-it("resolves implicit Slack relay credentials", async () => {
-  const snapshot = await prepare(
-    "slack",
-    {
-      mode: "relay",
-      botToken: ref(),
-      relay: { url: "https://relay.test", gatewayId: "fixture", authToken: ref("RELAY") },
-      accounts: { work },
-    },
-    { KEY: "bot", RELAY: "relay" },
-  );
-  expect(snapshot.config.channels?.slack).toMatchObject({
-    botToken: "bot",
-    relay: { authToken: "relay" },
-  });
-  expect(snapshot.warnings).toEqual([]);
-});
-
-it.each([
-  [
-    "googlechat",
-    { serviceAccount: ref() },
-    { serviceAccount: "work" },
-    { serviceAccount: "resolved" },
-  ],
-  [
-    "mattermost",
-    { baseUrl: "https://root.test", botToken: ref() },
-    { baseUrl: "https://work.test", botToken: "work" },
-    { botToken: "resolved" },
-  ],
-  [
-    "x",
-    { clientId: "client", clientSecret: ref(), refreshToken: ref("TOKEN") },
-    { clientSecret: "work", refreshToken: "work", bearerToken: "work" },
-    { clientSecret: "resolved", refreshToken: "token" },
-  ],
-] as const)(
-  "resolves implicit %s credentials despite named overrides",
-  async (channel, root, account, expected) => {
-    const snapshot = await prepare(
-      channel,
-      { ...root, accounts: { work: { enabled: true, ...account } } },
-      { KEY: "resolved", TOKEN: "token" },
-    );
-    expect(getPath(snapshot.config, ["channels", channel])).toMatchObject(expected);
-    expect(snapshot.warnings).toEqual([]);
-  },
-);
-
-it.each([
-  [" Default ", true, "app"],
-  ["work", false, "app"],
-  ["work", true, undefined],
-] as const)(
-  "keeps Slack root inactive: account=%s enabled=%s app=%s",
-  async (accountId, enabled, appToken) => {
-    const snapshot = await prepare("slack", {
-      enabled,
-      botToken: missing,
-      appToken,
-      accounts: { [accountId]: { botToken: "bot", appToken: "app" } },
-    });
-    expectInactive(snapshot, "slack", "botToken");
-  },
-);
-
-it.each(["channel", "account"])("ignores disabled IRC %s nickserv", async (scope) => {
-  const nickserv = { enabled: false, password: missing };
-  const config =
-    scope === "channel" ? { nickserv } : { accounts: { work: { enabled: true, nickserv } } };
-  expectInactive(
-    await prepare("irc", config),
-    "irc",
-    `${scope === "account" ? "accounts.work." : ""}nickserv.password`,
-  );
-});
-
-it.each([
-  ["socket", "signingSecret"],
-  ["http", "appToken"],
-])("ignores Slack %s-inactive %s", async (mode, field) => {
-  const workRef = ref("MISSING_WORK");
-  const snapshot = await prepare("slack", {
-    mode,
-    [field]: missing,
-    accounts: {
-      work: { enabled: true, mode, ...(field === "appToken" ? { [field]: workRef } : {}) },
-    },
-  });
-  expectInactive(snapshot, "slack", field);
-  if (field === "appToken") {
-    expectInactive(snapshot, "slack", `accounts.work.${field}`, workRef);
-  }
-});
-
-it.each([
-  ["default", "https://root.test"],
-  ["work", undefined],
-] as const)("keeps Mattermost root inactive: account=%s baseUrl=%s", async (accountId, baseUrl) => {
-  const snapshot = await prepare("mattermost", {
-    baseUrl,
+it.each(["channel", "account"])("ignores disabled Telegram %s credentials", async (scope) => {
+  const disabled = {
+    enabled: false,
     botToken: missing,
-    accounts: { [accountId]: { baseUrl: "https://work.test", botToken: "work" } },
-  });
-  expectInactive(snapshot, "mattermost", "botToken");
+    webhookUrl: "https://example.invalid/inbox",
+    webhookSecret: missing,
+  };
+  const config = scope === "channel" ? disabled : { accounts: { work: disabled } };
+  const snapshot = await prepare("telegram", config);
+  const prefix = scope === "channel" ? "" : "accounts.work.";
+  expectInactive(snapshot, "telegram", prefix + "botToken");
+  expectInactive(snapshot, "telegram", prefix + "webhookSecret");
 });
 
-it("resolves explicit Google Chat default without resolving the overridden root", async () => {
+it("resolves only the Telegram account that receives webhooks", async () => {
   const snapshot = await prepare(
-    "googlechat",
-    { serviceAccount: missing, accounts: { default: { enabled: true, serviceAccount: ref() } } },
+    "telegram",
+    {
+      botToken: "bot",
+      webhookUrl: "https://example.invalid/inbox",
+      webhookSecret: missing,
+      accounts: {
+        default: { webhookSecret: ref() },
+        work: { webhookUrl: "", webhookSecret: missing },
+      },
+    },
     { KEY: "resolved" },
   );
-  expectInactive(snapshot, "googlechat", "serviceAccount");
-  expect(snapshot.config.channels?.googlechat?.accounts?.default?.serviceAccount).toBe("resolved");
+  expect(snapshot.config.channels?.telegram?.accounts?.default?.webhookSecret).toBe("resolved");
+  expectInactive(snapshot, "telegram", "webhookSecret");
+  expectInactive(snapshot, "telegram", "accounts.work.webhookSecret");
+});
+
+it("requires a Telegram webhook secret once the account activates its endpoint", async () => {
+  await expect(
+    prepare("telegram", {
+      accounts: {
+        work: { webhookUrl: "https://example.invalid/inbox", webhookSecret: missing },
+      },
+    }),
+  ).rejects.toThrow('Environment variable "MISSING" is missing or empty.');
 });

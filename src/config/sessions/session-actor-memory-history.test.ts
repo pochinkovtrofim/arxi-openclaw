@@ -5,7 +5,11 @@ import type {
   SessionActorMemoryHistoryQuery,
   SessionActorMemoryHistoryReads,
 } from "./session-actor-memory-history-contract.js";
-import { mutateMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
+import {
+  commitMemory,
+  mutateMemory,
+  readMemory,
+} from "./session-actor-memory-publication.test-support.js";
 import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -114,6 +118,98 @@ async function fixture(events: unknown[], entry: Partial<InternalSessionEntry> =
 }
 
 describe("memory actor history", () => {
+  const appendAnchor = async (events: unknown[], event: ReturnType<typeof message>) => {
+    const { storage } = await fixture(events);
+    const { message: payload, ...envelope } = event;
+    const outcome = await mutateMemory(storage, "session.metadata.append", {
+      scope: { agentId: "main", storePath, sessionKey, sessionId },
+      event: envelope,
+      message: { messageJson: JSON.stringify(payload), cwd: "/synthetic", validateTurn: false },
+      options: {},
+    });
+    assert(outcome.kind === "committed" && outcome.value.snapshot.ok);
+    const result = outcome.value.snapshot.value.result;
+    return result && "anchor" in result ? result.anchor : undefined;
+  };
+  const plainHistory = [
+    message("first", null, "user", "First"),
+    message("second", "first", "assistant", "Second"),
+  ];
+
+  it("stamps the display seq when every visible history row is a message", async () => {
+    expect(
+      await appendAnchor(plainHistory, message("third", "second", "user", "Third")),
+    ).toMatchObject({ activeMessagePosition: 2, displaySeq: 3 });
+  });
+
+  it.each([
+    {
+      name: "a visible compaction",
+      events: [...plainHistory, compaction("second", "first")],
+      next: message("third", "compact", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 4 },
+    },
+    {
+      name: "a reset",
+      events: [
+        ...plainHistory,
+        {
+          type: "reset",
+          id: "reset",
+          parentId: "second",
+          reason: "new",
+          timestamp: "2026-10-11T00:00:01.000Z",
+        },
+      ],
+      next: message("third", "reset", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 2 },
+    },
+  ])("stamps the history seq after $name", async ({ events, next, expected }) => {
+    const anchor = await appendAnchor(events, next);
+    expect(anchor).toMatchObject(expected);
+    const { read } = await fixture([...events, next]);
+    expect(await read("count", {})).toBe(expected.displaySeq);
+  });
+
+  it("returns the append anchor with each fresh worker transcript row", async () => {
+    const { storage } = await fixture(plainHistory);
+    const workerInput = {
+      role: "user" as const,
+      content: "Worker input",
+      timestamp: 3,
+      idempotencyKey: "worker-input",
+    };
+    const { result } = await commitMemory(storage, "session.workerTranscript.commit", {
+      scope: { agentId: "main", storePath, sessionKey, sessionId },
+      receipt: {
+        environmentId: "worker-env",
+        sessionId,
+        runEpoch: 1,
+        seq: 1,
+        requestHash: "a".repeat(64),
+      },
+      batch: {
+        lifecycleRevision: undefined,
+        requestedBaseLeafId: "second",
+        recoverPersistedBatch: false,
+        messages: [workerInput],
+        cwd: "/synthetic",
+      },
+      preparedMessages: [workerInput],
+    });
+    assert(result.ok, "Expected the worker batch to commit");
+    expect(result.messages).toEqual([
+      expect.objectContaining({
+        appended: true,
+        anchor: expect.objectContaining({
+          entryId: result.messages[0]?.messageId,
+          activeMessagePosition: 2,
+          displaySeq: 3,
+        }),
+      }),
+    ]);
+  });
+
   it("selects retained message owners across memory branches and keeps an empty selection empty", async () => {
     const { read } = await fixture([
       message("root", null, "user", "Question"),
@@ -185,6 +281,8 @@ describe("memory actor history", () => {
     expect(await read("count", {})).toBe(2);
     const current = await read("recent", { options: { maxMessages: 10, captureReadWindow: true } });
     expect(messageIds(current.messages)).toEqual(["reset", "current"]);
+    const usage = await read("recent", { options: { maxMessages: 10, sinceUsageBoundary: true } });
+    expect(messageIds(usage.messages)).toEqual(["current"]);
     const historical = await read("around-id", {
       options: {
         messageId: "reset",
@@ -620,6 +718,8 @@ describe("memory actor history facts", () => {
       answer,
     ]);
     expect(history.snapshot.boundarySeq).toBe(5);
+    const usage = await read("recent", { options: { maxMessages: 10, sinceUsageBoundary: true } });
+    expect(messageIds(usage.messages)).toEqual(["answer"]);
     const accounting = await read("accounting", {
       options: { includeByteSize: true, includeUsage: true },
     });
@@ -685,15 +785,16 @@ describe("memory actor history facts", () => {
     const tool = toolResult("tool", "usage", "Network result", {
       __openclaw: { resultContentSource: "network" },
     });
+    const assistant = message(
+      "usage",
+      "user",
+      "assistant",
+      [{ type: "toolCall", id: "call", name: "lookup", arguments: {} }],
+      { usage: { input: 30, output: 5, totalTokens: 35 } },
+    );
     const { storage, append } = await fixture([
       message("user", null, "user", "Question"),
-      message(
-        "usage",
-        "user",
-        "assistant",
-        [{ type: "toolCall", id: "call", name: "lookup", arguments: {} }],
-        { usage: { input: 30, output: 5, totalTokens: 35 } },
-      ),
+      assistant,
       tool,
     ]);
     const query = {
@@ -702,12 +803,17 @@ describe("memory actor history facts", () => {
     };
     expect(await storage.read(query, authority)).toEqual({
       turnTainted: true,
-      usage: { promptTokens: 30, outputTokens: 5, trailingMessages: [tool.message] },
+      usage: {
+        promptTokens: 30,
+        outputTokens: 5,
+        observedAt: Date.parse(assistant.timestamp),
+        trailingMessages: [tool.message],
+      },
     });
     await append(message("next-user", "tool", "user", "Next question"));
     expect(await storage.read(query, authority)).toMatchObject({
       turnTainted: false,
-      usage: { promptTokens: 30, outputTokens: 5 },
+      usage: { promptTokens: 30, outputTokens: 5, observedAt: Date.parse(assistant.timestamp) },
     });
     await append(
       message("unavailable", "next-user", "assistant", "Usage unavailable", {

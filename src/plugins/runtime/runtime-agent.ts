@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -30,12 +32,17 @@ import { retainPreparedSessionEntryPredicate } from "../../config/sessions/sessi
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
+  mintMessageActionTurnCapability,
+  revokeMessageActionTurnCapability,
+} from "../../gateway/message-action-turn-capability.js";
+import {
   getSessionEntryAsync,
   getSessionEntryByIdAsync,
   toSessionAccessScope,
 } from "../../plugin-sdk/session-store-runtime-internal.js";
 import {
   listSessionEntriesAsync,
+  listSessionEntriesByKeyAsync,
   withSessionEntriesAsync,
   patchSessionEntry,
   prepareSessionEntryPatch,
@@ -60,6 +67,7 @@ import { createRuntimeSessionEntry } from "./runtime-agent-session-create.js";
 import { ensurePluginAgentWorkspace } from "./runtime-agent-workspace.js";
 import { defineCachedValue } from "./runtime-cache.js";
 import { createRuntimeConfig } from "./runtime-config.js";
+import { readToolPolicyCeilingOrigin } from "./tool-policy-ceiling.js";
 import type { PluginRuntime } from "./types.js";
 
 type RuntimeSession = PluginRuntime["agent"]["session"];
@@ -158,7 +166,10 @@ async function runWithSessionWorkAdmission<T>(
             owner.assertCurrent();
             const current = retained?.readCurrent();
             if (retained && !current) {
-              throw session.createSessionWorkStartChangedError(params.sessionKey);
+              throw session.createSessionWorkStartChangedError(
+                params.sessionKey,
+                "session state changed",
+              );
             }
             return current ? current.entry : initialEntry;
           });
@@ -195,6 +206,7 @@ async function runWithSessionWorkAdmission<T>(
         const interruption = new AbortController();
         const signal = AbortSignal.any([turnSignal, interruption.signal]);
         const effect = await beginSessionEffect({
+          producer: "plugin-agent",
           target,
           operation,
           agentId,
@@ -206,11 +218,13 @@ async function runWithSessionWorkAdmission<T>(
           assertAllowed: () => {
             const currentEntry = readCurrentEntry();
             if (memory) {
-              const changed = initialEntry
-                ? !currentEntry || currentEntry.sessionId !== initialEntry.sessionId
-                : Boolean(currentEntry);
-              if (changed) {
-                throw session.createSessionWorkStartChangedError(params.sessionKey);
+              const change = initialEntry
+                ? !currentEntry
+                  ? "session removed"
+                  : currentEntry.sessionId !== initialEntry.sessionId && "session replaced"
+                : currentEntry && "session created";
+              if (change) {
+                throw session.createSessionWorkStartChangedError(params.sessionKey, change);
               }
             }
             const startError = session.resolveSessionWorkStartError(
@@ -223,7 +237,6 @@ async function runWithSessionWorkAdmission<T>(
           },
         });
         try {
-          // Nested mutations exclude this callback's own retained effect from drain.
           return await effect.run(async () => await run(signal));
         } finally {
           effect.release();
@@ -233,15 +246,37 @@ async function runWithSessionWorkAdmission<T>(
   }
 }
 
-/**
- * `config` is the host-owned facade: the path-loaded runtime has its own module graph,
- * so config reads for new members go through the host instead of this graph's snapshot.
- */
+function bindDiscordVoiceRead(
+  opts: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[0],
+) {
+  const { accountId, agentId, runContext, sessionId, sessionKey } = opts;
+  const room = normalizeOptionalString(runContext?.channelContext?.chat?.voiceChannelId);
+  const senderId = runContext?.senderId;
+  if (!room || !senderId || !accountId || !agentId || !sessionKey) {
+    return undefined;
+  }
+  const runId = opts.runId ?? randomUUID();
+  const token = mintMessageActionTurnCapability({
+    agentId,
+    runId,
+    sessionKey,
+    sessionId,
+    channelReadSource: {
+      requesterAccountId: accountId,
+      requesterSenderId: senderId,
+      toolContext: { currentChannelProvider: "discord", currentChannelId: room },
+    },
+  });
+  return {
+    command: { runId, messageActionTurnCapability: token },
+    [Symbol.dispose]: () => revokeMessageActionTurnCapability(token),
+  };
+}
+
 export function createRuntimeAgent(
   config: PluginRuntime["config"] = createRuntimeConfig(),
 ): PluginRuntime["agent"] {
   const agentRuntime = {
-    // Deprecated compatibility values; core never selects them.
     defaults: { model: "gpt-6-astra", provider: DEFAULT_PROVIDER },
     resolveAgentDir,
     resolveAgentWorkspaceDir,
@@ -304,7 +339,13 @@ export function createRuntimeAgent(
           runtime: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[1],
         ) => {
           const channelTurn = opts.messageChannel !== undefined;
-          const pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId;
+          const { pluginId, pluginOrigin, pluginTrustedOfficialInstall } =
+            getPluginRuntimeGatewayRequestScope() ?? {};
+          const voice =
+            pluginId === "discord" &&
+            opts.messageChannel === "discord" &&
+            opts.messageProvider === "discord-voice" &&
+            opts.deliver === false;
           if (channelTurn && opts.senderIsOwner === true) {
             warnPluginSdkDeprecation({
               family: "ingress-owner-claim",
@@ -314,32 +355,37 @@ export function createRuntimeAgent(
               compatibility: "The host ignores the claim and decides owner from the sender.",
             });
           }
-          // Like runEmbeddedAgent, a bridge consult may outlive the request that opened it.
           return await runWithGatewayDetachedWorkContinuation(
             async () => {
               const cfg = channelTurn ? config.current({ clone: true }) : undefined;
+              using read =
+                voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
+                  ? bindDiscordVoiceRead(opts)
+                  : undefined;
+              const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
+              const toolPolicyCeilingOrigin = toolPolicyCeilingSessionKey
+                ? await readToolPolicyCeilingOrigin(
+                    config.current({ clone: true }),
+                    toolPolicyCeilingSessionKey,
+                  )
+                : undefined;
               const result = await command.agentCommandFromGatewayIngress(
                 {
-                  ...identity.sanitizePublicAgentCommandIngressOpts(opts),
+                  ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
+                  ...read?.command,
+                  toolPolicyCeilingOrigin,
                   senderIsOwner: cfg
                     ? readIngressSenderAdmission(cfg, {
                         ...opts,
                         senderId: opts.runContext?.senderId,
                       }).grant.owner
                     : opts.senderIsOwner === true,
-                  // The plugin-scoped wrapper admitted these bindings for the caller's own tools.
                   toolBindings: opts.toolBindings,
                 },
                 runtime,
                 undefined,
               );
-              if (
-                cfg &&
-                pluginId === "discord" &&
-                opts.messageChannel === "discord" &&
-                opts.messageProvider === "discord-voice" &&
-                opts.deliver === false
-              ) {
+              if (cfg && voice) {
                 const { resolveDiscordVoiceReply } = await import("./discord-voice-reply.js");
                 return resolveDiscordVoiceReply(result, cfg, opts.accountId);
               }
@@ -373,6 +419,7 @@ export function createRuntimeAgent(
     getSessionEntryByIdAsync,
     listSessionEntries,
     listSessionEntriesAsync,
+    listSessionEntriesByKeyAsync,
     withSessionEntriesAsync,
     createSessionEntryListReader: async (
       params: Parameters<RuntimeSession["createSessionEntryListReader"]>[0],

@@ -1,4 +1,5 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { ChannelMessageUnknownSendReconciliationResult } from "../../channels/message/types.js";
 import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
 import { isDeliveryRecoveryRetryEligible } from "../delivery-recovery.shared.js";
 import {
@@ -8,6 +9,7 @@ import {
 } from "./delivery-queue-types.js";
 
 const DEFAULT_MAX_RETRIES = 5;
+const PROVEN_UNSENT_MAX_AGE_MS = 3 * 60 * 60_000;
 const TEXT_FINAL_FIELDS: Record<string, true> = {
   text: true,
   replyToId: true,
@@ -35,46 +37,62 @@ export function isOrdinaryFinalText(
   );
 }
 
-/**
- * The one rule for unconfirmed sends no adapter can reconcile: an ordinary agent final text is
- * resent once, accepting a rare duplicate over a lost reply. A crash mid-send leaves
- * `send_attempt_started`; a live ambiguous transport failure is typed. Other post-send evidence
- * (accepted chunks, untyped failures) never qualifies, and an adapter's `not_sent` verdict keeps
- * its own replay rule.
- */
-export function canReplayAmbiguousFinalText(
-  entry: QueuedDelivery,
-  reconciliation?: { status: string } | null,
-): boolean {
+export function isAmbiguousFinalTextCandidate(entry: QueuedDelivery): boolean {
   return (
     entry.retryAmbiguousFinalText === true &&
-    reconciliation?.status !== "not_sent" &&
     (entry.ambiguousTransportError === true || entry.recoveryState === "send_attempt_started") &&
     resolveDeliveryQueueAttemptCount(entry) <
       Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, resolveMaxRetries(entry))
   );
 }
 
-/** "proven": the adapter proved a started send never left; "blind": the final-text rule above. */
 export type UnknownSendReplay = "blind" | "proven";
 
-export function resolveUnknownSendReplay(
+type UnknownSendRecovery =
+  | Extract<ChannelMessageUnknownSendReconciliationResult, { status: "sent" }>
+  | { status: "replay"; mode: UnknownSendReplay }
+  | { status: "defer"; error: string }
+  | { status: "terminal"; error: string };
+
+export function resolveUnknownSendRecovery(
   entry: QueuedDelivery,
-  reconciliation?: { status: string } | null,
-): UnknownSendReplay | undefined {
-  if (reconciliation?.status === "not_sent" && entry.recoveryState === "send_attempt_started") {
-    return "proven";
+  reconciliation: ChannelMessageUnknownSendReconciliationResult | null,
+): UnknownSendRecovery {
+  const state = `delivery state is ${entry.recoveryState}`;
+  let error = `${state}; refusing blind replay without adapter reconciliation`;
+  switch (reconciliation?.status) {
+    case "sent":
+      return reconciliation;
+    case "not_sent":
+      return entry.recoveryState === "send_attempt_started"
+        ? { status: "replay", mode: "proven" }
+        : { status: "terminal", error: `${state}; refusing full replay after post-send evidence` };
+    case "unresolved":
+      if (reconciliation.error) {
+        error = `${state} and reconciliation is unresolved: ${reconciliation.error}`;
+      }
+      if (reconciliation.retryable === true) {
+        const exhausted = resolveDeliveryQueueAttemptCount(entry) >= resolveMaxRetries(entry);
+        return { status: exhausted ? "terminal" : "defer", error };
+      }
+      if (reconciliation.retryable === false) {
+        return { status: "terminal", error };
+      }
+      break;
+    case undefined:
+      break;
+    default:
+      reconciliation satisfies never;
   }
-  return canReplayAmbiguousFinalText(entry, reconciliation) ? "blind" : undefined;
+  return isAmbiguousFinalTextCandidate(entry)
+    ? { status: "replay", mode: "blind" }
+    : { status: "terminal", error };
 }
 
 export function shouldInspectQueuedDelivery(entry: QueuedDelivery, now: number): boolean {
-  // The live producer may still be awaiting its committed enqueue reply. Taking
-  // an inspection claim would preempt it before we reload and skip its lease.
   return Boolean(entry.settlement) || !hasActiveDeliveryOwner(entry, now);
 }
 
-/** Resolves the platform attempt identity a recovered delivery must reconcile against. */
 export function recoveryPlatformAttemptId(entry: QueuedDelivery, claimedAttemptId?: string) {
   return claimedAttemptId !== undefined
     ? claimedAttemptId
@@ -107,34 +125,48 @@ export function resolveMaxRetries(entry: QueuedDelivery): number {
     : DEFAULT_MAX_RETRIES;
 }
 
-export function isQueuedDeliveryRetryReady(
+export function queuedDeliveryRetryDelay(
   entry: QueuedDelivery,
   bypassBackoff: boolean,
   label: string,
-  onDeferred: (() => void) | undefined,
   logger: { info(message: string): void },
   now = Date.now(),
-): boolean {
+): "held" | "backoff" | undefined {
   const deferredUntilMs = entry.deferredUntilMs;
   if (
     typeof deferredUntilMs === "number" &&
     Number.isSafeInteger(deferredUntilMs) &&
     deferredUntilMs > now
   ) {
-    onDeferred?.();
     const remainingMs = deferredUntilMs - now;
     logger.info(`${label} not ready for retry yet — deferral ${remainingMs}ms remaining`);
-    return false;
+    return "held";
   }
   const eligibility = isDeliveryRecoveryRetryEligible(entry, now);
   if (!bypassBackoff && !eligibility.eligible) {
-    onDeferred?.();
     logger.info(
       `${label} not ready for retry yet — backoff ${eligibility.remainingBackoffMs}ms remaining`,
     );
-    return false;
+    return "backoff";
   }
-  return true;
+  return undefined;
+}
+
+export function resolveRecoveryMaxRetries(entry: QueuedDelivery, now: number): number {
+  const maxRetries = resolveMaxRetries(entry);
+  return entry.maxRetries === undefined &&
+    entry.onlyUnsentFailures === true &&
+    (entry.recoveryState === undefined || entry.recoveryState === "producer_claimed") &&
+    now - entry.enqueuedAt < PROVEN_UNSENT_MAX_AGE_MS
+    ? Math.max(maxRetries, resolveDeliveryQueueAttemptCount(entry) + 1)
+    : maxRetries;
+}
+
+export function describeRetryExhaustion(entry: QueuedDelivery, now: number): string {
+  const attempts = `${resolveDeliveryQueueAttemptCount(entry)}/${resolveMaxRetries(entry)}`;
+  return entry.onlyUnsentFailures === true && entry.maxRetries === undefined
+    ? `expired unsent after ${Math.floor((now - entry.enqueuedAt) / 60_000)}m (${attempts} attempts)`
+    : `exceeded max retries (${attempts})`;
 }
 
 export function isPermanentDeliveryError(error: string): boolean {

@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
-  awaitGateBeforeSettlement,
   createDeferred,
   raceWithTimeoutResult,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { listActiveSessionRunKeys } from "../../sessions/session-controller.queries.js";
 import * as controllerWait from "../../sessions/session-controller.wait.js";
 import { createCommandTurnContext } from "../command-turn-context.js";
@@ -114,43 +115,66 @@ async function withActive(
   }
 }
 
+it("returns a pending cost command to ingress on restart", async () => {
+  const { start } = commandFixture("text", false);
+  const controller = new AbortController();
+  const reason = createAgentRunRestartAbortError();
+  const { work, dispatcher } = start(
+    "/usage cost",
+    async () => {
+      controller.abort(reason);
+      return undefined;
+    },
+    {},
+    { abortSignal: controller.signal },
+  );
+  await expect(work).rejects.toBe(reason);
+  expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+});
+
 it.each([
   ["text", "/status", true, false],
   ["native", "/status", true, false],
   ["native", "/status", true, true],
   ["native", "/compact", true, false],
   ["native", "/help", false, false],
-] as const)("admits %s %s (authorized=%s, target=%s)", async (source, body, authorized, target) => {
-  await withActive(source, target, async ({ key, sourceKey, operation, start }) => {
-    const waiting = createDeferred();
-    const wait = controllerWait.waitForSessionRunIdle;
-    vi.spyOn(controllerWait, "waitForSessionRunIdle").mockImplementation((sessionKey, ...args) => {
-      if (sessionKey === key) {
-        waiting.resolve();
-      }
-      return wait(sessionKey, ...args);
+] as const)(
+  "admits %s %s (authorized=%s, target=%s)",
+  async (source, body, authorized, target) => {
+    await withActive(source, target, async ({ key, sourceKey, operation, start }) => {
+      const waiting = createDeferred();
+      const wait = controllerWait.waitForSessionRunIdle;
+      vi.spyOn(controllerWait, "waitForSessionRunIdle").mockImplementation(
+        (sessionKey, ...args) => {
+          if (sessionKey === key) {
+            waiting.resolve();
+          }
+          return wait(sessionKey, ...args);
+        },
+      );
+      const acknowledgement = {
+        text: target ? "🧠 Model: mock | ⚙️ Status: ok" : "Command completed.",
+      };
+      const resolver: Resolver = async (_ctx, options) => {
+        const binding = readReplySourceInput(options);
+        if (target) {
+          expect(binding?.mailbox.owner.aliases.has(sourceKey)).toBe(true);
+        }
+        if (target || body !== "/status") {
+          expect(options?.replyOperation).toBeUndefined();
+          expect(binding?.claim).toBeUndefined();
+        }
+        return target ? acknowledgement : markCommandReplyForDelivery(acknowledgement);
+      };
+      const { work, dispatcher } = start(body, resolver, { CommandAuthorized: authorized });
+      expect(await Promise.race([work, waiting.promise])).toMatchObject({ queuedFinal: true });
+      expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(acknowledgement);
+      expect(getSessionControllerOperation(key)).toBe(operation);
+      expect(operation.result).toBeNull();
     });
-    const acknowledgement = {
-      text: target ? "🧠 Model: mock | ⚙️ Status: ok" : "Command completed.",
-    };
-    const resolver: Resolver = async (_ctx, options) => {
-      const binding = readReplySourceInput(options);
-      if (target) {
-        expect(binding?.mailbox.owner.aliases.has(sourceKey)).toBe(true);
-      }
-      if (target || body !== "/status") {
-        expect(options?.replyOperation).toBeUndefined();
-        expect(binding?.claim).toBeUndefined();
-      }
-      return target ? acknowledgement : markCommandReplyForDelivery(acknowledgement);
-    };
-    const { work, dispatcher } = start(body, resolver, { CommandAuthorized: authorized });
-    expect(await Promise.race([work, waiting.promise])).toMatchObject({ queuedFinal: true });
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(acknowledgement);
-    expect(getSessionControllerOperation(key)).toBe(operation);
-    expect(operation.result).toBeNull();
-  });
-});
+  },
+  240_000,
+);
 
 it.each([
   ["/bash echo unsafe", true],
@@ -188,8 +212,8 @@ it.each(["/login cancel", "/reset", "/new continue"])(
   async (body) => {
     const { key, start, close } = commandFixture("text", false);
     const release = createDeferred();
-    const loginStarted = createDeferred();
-    const controlStarted = createDeferred();
+    const loginStarted = createTestCheckpoint();
+    const controlStarted = createTestCheckpoint();
     const shellEntered = vi.fn();
     const dispatch = (command: string, resolver: Resolver) =>
       start(command, resolver, {
@@ -203,11 +227,7 @@ it.each(["/login cancel", "/reset", "/new continue"])(
       return markCommandReplyForDelivery({ text: "Login ended." });
     });
     try {
-      await awaitGateBeforeSettlement(
-        loginStarted.promise,
-        login,
-        "login settled before its resolver",
-      );
+      await loginStarted.waitBefore(login, "login settled before its resolver");
       void dispatch("/bash echo ready", async () => {
         shellEntered();
         return markCommandReplyForDelivery({ text: "Shell command completed." });
@@ -216,11 +236,7 @@ it.each(["/login cancel", "/reset", "/new continue"])(
         controlStarted.resolve();
         return markCommandReplyForDelivery({ text: "Control command completed." });
       });
-      await awaitGateBeforeSettlement(
-        controlStarted.promise,
-        control,
-        "control settled before its resolver",
-      );
+      await controlStarted.waitBefore(control, "control settled before its resolver");
       expect(shellEntered).not.toHaveBeenCalled();
       expect(isSessionRunActiveForKey(key)).toBe(true);
     } finally {

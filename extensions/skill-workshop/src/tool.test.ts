@@ -33,8 +33,6 @@ beforeEach(async () => {
   state = await createOpenClawTestState({ layout: "state-only" });
   setRuntimeConfigSnapshot({});
   recordUsed.mockClear();
-  // Only the facades the tool reads; the plugin sets the real runtime in register(api).
-  // Set inside the plugin scope so the stub replaces the loaded instance's runtime slot.
   run(() =>
     setWorkshopRuntime({
       config: { current: () => runtimeConfig },
@@ -54,7 +52,6 @@ const patch = { old_text: "make deploy", new_text: "make ship" };
 const supportFile = { file_path: "references/old.md", content: "stale notes\n" };
 
 function workshop(options: Omit<SkillWorkshopToolOptions, "config" | "agentId"> = {}) {
-  // Tools are built and run inside the plugin scope, as the host does for plugin tools.
   const tool = run(() => createSkillWorkshopTool({ config: {}, agentId: "main", ...options }));
   return async (action: string, params: Record<string, unknown> = {}, signal?: AbortSignal) => {
     const result = await run(() =>
@@ -78,7 +75,6 @@ describe("skill_workshop", () => {
     const tool = workshop({ runId: "review-run", reviewOf: "agent:main:main" });
 
     await expect(tool("patch", patch)).rejects.toThrow("View it first");
-    // Retries rebuild the tool inside the same run; the read must carry over.
     await tool("view");
     const retried = workshop({
       sessionKey: "agent:main:internal-session-effects:skill-workshop-review_1",
@@ -89,7 +85,6 @@ describe("skill_workshop", () => {
     await expect(retried("archive")).rejects.toThrow(/archive needs absorbed_into .* or a reason/);
 
     expect(recordUsed).not.toHaveBeenCalled();
-    // Changes credit the conversation the review learned from, not its internal session.
     expect(await listWorkshopChanges("main", { runId: "review-run" })).toMatchObject([
       {
         action: "patch",
@@ -105,7 +100,6 @@ describe("skill_workshop", () => {
     const tool = workshop({ runId: "review-remove-run", reviewOf: "agent:main:main" });
     const remove = { file_path: supportFile.file_path };
     await expect(tool("remove_file", remove)).rejects.toThrow("View it first");
-    // Reading an old saved version is not reading the live skill it would edit.
     const [entry] = await listWorkshopArchive({}, "main");
     await tool("view", { version: entry?.versions[0]?.id });
     await expect(tool("remove_file", remove)).rejects.toThrow("View it first");
@@ -162,7 +156,6 @@ describe("skill_workshop", () => {
     expect(await review("view")).toContain("1. Run make deploy.");
     expect(await listWorkshopChanges("main", { runId: "propose-run" })).toEqual([]);
 
-    // A foreground /learn drafts turn finds, reads, and clears the draft.
     const foreground = workshop();
     expect(await foreground("list")).toContain(`- ${id} (deploy): target was renamed`);
     expect(await foreground("view", { draft: id })).toContain("1. Run make ship.");
@@ -178,7 +171,6 @@ describe("skill_workshop", () => {
         a.localeCompare(b),
       );
 
-    // The call captures the run's authority, then awaits; the abort lands before any file effect.
     const saving = new AbortController();
     const save = workshop()("draft", { content }, saving.signal);
     saving.abort(new Error("run aborted"));

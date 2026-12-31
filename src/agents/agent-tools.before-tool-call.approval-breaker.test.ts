@@ -53,7 +53,7 @@ describe("before-tool-call approval denial circuit breaker", () => {
       resolveBeforeToolCallApprovalOutcome({
         result: makeApprovalHookResult(),
         toolName: "exec",
-        ctx: { toolName: "exec", sessionKey: "agent:main:breaker-1" },
+        ctx: { sessionKey: "agent:main:breaker-1" },
         baseParams: { cmd: "rm -rf build" },
       });
 
@@ -87,7 +87,7 @@ describe("before-tool-call approval denial circuit breaker", () => {
         result: makeApprovalHookResult(),
         approvalMode: "deny",
         toolName: "exec",
-        ctx: { toolName: "exec", sessionKey },
+        ctx: { sessionKey },
         baseParams: {},
       });
 
@@ -101,9 +101,9 @@ describe("before-tool-call approval denial circuit breaker", () => {
     }
 
     const afterEviction = await denyFor("session-0");
-    expect(
-      afterEviction && "reason" in afterEviction ? afterEviction.reason : "",
-    ).not.toContain("CIRCUIT BREAKER:");
+    expect(afterEviction && "reason" in afterEviction ? afterEviction.reason : "").not.toContain(
+      "CIRCUIT BREAKER:",
+    );
   });
 
   it("does not count approval timeouts toward the consecutive denial breaker", async () => {
@@ -114,7 +114,7 @@ describe("before-tool-call approval denial circuit breaker", () => {
       const outcome = await resolveBeforeToolCallApprovalOutcome({
         result: makeApprovalHookResult({ timeoutMs: 1 }),
         toolName: "exec",
-        ctx: { toolName: "exec", sessionKey: "agent:main:timeout-not-denial" },
+        ctx: { sessionKey: "agent:main:timeout-not-denial" },
         baseParams: { cmd: "sleep 1" },
       });
       expect(outcome).toMatchObject({ blocked: true, reason: "Approval timed out" });

@@ -11,7 +11,6 @@ import type { CronJob, CronStoredJob, CronToolsAllowProvenance } from "./types.j
 
 type CronToolRuntimeSpec = Pick<CronJob, "payload" | "trigger">;
 
-/** Returns whether a cron job can construct or execute OpenClaw agent tools. */
 export function cronJobUsesToolRuntime(job: {
   payload?: { kind?: unknown };
   trigger?: { script?: unknown };
@@ -23,7 +22,6 @@ export function cronJobUsesToolRuntime(job: {
   );
 }
 
-/** Stamps an explicit unrestricted cap without changing jobs that already carry one. */
 export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
     job.payload.toolsAllow = ["*"];
@@ -96,6 +94,7 @@ export function cronScriptReferencesMcp(script: string): boolean {
 }
 
 type CronCreatorReauthorizationJob = {
+  openClawIdSuspension?: CronStoredJob["openClawIdSuspension"];
   payload?: { kind?: unknown; toolsAllow?: string[] | undefined; script?: unknown };
   trigger?: { script?: unknown };
   scheduledToolPolicy?: unknown;
@@ -103,11 +102,6 @@ type CronCreatorReauthorizationJob = {
   toolsAllowProvenance?: { callerOrigin?: unknown };
 };
 
-/**
- * The isolated prompt executor admits an agent turn's scheduled account whatever
- * its cap. A script (payload or condition) admits it only while resolving its
- * capability profile: when its cap constructs agent tools, or when it names `MCP`.
- */
 function cronJobRunAdmitsScheduledAccount(job: CronCreatorReauthorizationJob): boolean {
   if (!cronJobUsesToolRuntime(job)) {
     return false;
@@ -127,21 +121,13 @@ function cronJobRunAdmitsScheduledAccount(job: CronCreatorReauthorizationJob): b
   );
 }
 
-/**
- * A job needs creator reauthorization when its account-scoped tool cap cannot
- * resolve a channel at run time. This mirrors the scheduled account liveness
- * guard for the runs that reach it: the owner account is named (not the
- * default), the recorded creator origin is unknown (an external origin carries
- * its channel and a local origin resolves via the delivery channel), and the
- * owner session key is not a group/channel ref (those parse to a channel). Such
- * jobs fail closed before the agent turn, script, or condition runs. Re-saving
- * the job's tool cap from the creator's authenticated turn records a fresh origin
- * and clears this state.
- */
 export function cronJobNeedsCreatorReauthorization(params: {
   job: CronCreatorReauthorizationJob;
 }): boolean {
   const { job } = params;
+  if (job.openClawIdSuspension) {
+    return true;
+  }
   if (job.payload?.toolsAllow === undefined || !cronJobRunAdmitsScheduledAccount(job)) {
     return false;
   }

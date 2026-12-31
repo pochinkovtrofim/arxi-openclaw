@@ -1,4 +1,3 @@
-// Persisted auth state tests cover channel plugin auth state serialization and recovery.
 import { describe, expect, it } from "vitest";
 import {
   hasBundledChannelPackageState,
@@ -7,17 +6,14 @@ import {
 
 describe("bundled channel persisted-auth metadata", () => {
   it("lists shipped persisted-auth metadata channels", () => {
-    expect(listBundledChannelIdsForPackageState("persistedAuthState")).toEqual([
-      "matrix",
-      "whatsapp",
-    ]);
+    expect(listBundledChannelIdsForPackageState("persistedAuthState")).toEqual([]);
   });
 
   it("does not report auth state for channels without bundled metadata", () => {
     expect(
       hasBundledChannelPackageState({
         metadataKey: "persistedAuthState",
-        channelId: "discord",
+        channelId: "telegram",
         cfg: {},
         env: {},
       }),

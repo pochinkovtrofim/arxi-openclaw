@@ -55,8 +55,11 @@ describe("computer-only rebuild of a scoped catalog", () => {
   it("matches a full build that was given the prepared paired-node surface", async () => {
     const scoped = await resolve();
     const full = await resolve({ pairedNodeComputerUse: prepared });
-    const rebuiltTools = scoped.rebuildWithPairedComputerUse?.(prepared);
-
+    const projection = scoped.rebuildWithPairedComputerUse?.(prepared);
+    const rebuiltTools = projection?.tools;
+    expect(projection?.permissionTools?.map((tool) => tool.name)).toEqual(
+      full.permissionTools?.map((tool) => tool.name),
+    );
     expect(rebuiltTools).toBeDefined();
     expect(rebuiltTools?.map((tool) => tool.name)).toEqual(full.tools.map((tool) => tool.name));
     const rebuilt = rebuiltTools?.find((tool) => tool.name === "computer");
@@ -74,9 +77,10 @@ describe("computer-only rebuild of a scoped catalog", () => {
     expect(getAgentToolActionDescriptor(rebuilt!)).toBeDefined();
     expect(getAgentToolActionDescriptor(rebuilt!)).toEqual(getAgentToolActionDescriptor(expected!));
     // Tools other than computer are the very ones the first build returned.
-    for (const tool of rebuiltTools ?? []) {
+    const original = scoped.permissionTools ?? scoped.tools;
+    for (const tool of projection?.permissionTools ?? rebuiltTools ?? []) {
       if (tool.name !== "computer") {
-        expect(tool).toBe(scoped.tools.find((candidate) => candidate.name === tool.name));
+        expect(tool).toBe(original.find((candidate) => candidate.name === tool.name));
       }
     }
   });
@@ -86,7 +90,7 @@ describe("computer-only rebuild of a scoped catalog", () => {
     const full = await resolve({ pairedNodeComputerUse: prepared });
     const rebuilt = scoped
       .rebuildWithPairedComputerUse?.(prepared)
-      ?.find((tool) => tool.name === "computer");
+      ?.tools.find((tool) => tool.name === "computer");
     const expected = full.tools.find((tool) => tool.name === "computer");
 
     const rebuiltIdentity = await observeCallerIdentity(rebuilt!);

@@ -11,6 +11,16 @@ function resolveTelegramErrorDescription(error: unknown): string {
     : formatErrorMessage(error);
 }
 
+export function isTelegramMessageTooLongError(error: unknown): boolean {
+  return (
+    isRecord(error) &&
+    error.error_code === 400 &&
+    (error.method === "sendMessage" || error.method === "editMessageText") &&
+    typeof error.description === "string" &&
+    /\b(?:message is too long|MESSAGE_TOO_LONG)\b/iu.test(error.description)
+  );
+}
+
 export function isTelegramCaptionTooLongError(error: unknown): boolean {
   return TELEGRAM_CAPTION_TOO_LONG_RE.test(resolveTelegramErrorDescription(error));
 }

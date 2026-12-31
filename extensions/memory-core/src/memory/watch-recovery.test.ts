@@ -3,10 +3,7 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { describe, expect, it, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { MemoryIndexManager } from "./manager.js";
 
@@ -49,7 +46,7 @@ describe.skipIf(process.platform !== "linux")("memory watcher recovery", () => {
     });
     let manager: MemoryIndexManager | null = null;
     try {
-      await configureMemoryCoreDreamingStateForTests(state.env);
+      await configureMemoryCoreStateForTests(state.env);
       await fs.mkdir(memoryDir, { recursive: true });
       await fs.writeFile(path.join(memoryDir, "baseline.md"), "Amber lantern baseline.");
       const cfg: OpenClawConfig = {
@@ -127,7 +124,7 @@ describe.skipIf(process.platform !== "linux")("memory watcher recovery", () => {
     } finally {
       await manager?.close();
       vi.useRealTimers();
-      resetMemoryCoreDreamingStateForTests();
+      resetMemoryCoreStateForTests();
       await state.cleanup();
     }
   }, 60_000);

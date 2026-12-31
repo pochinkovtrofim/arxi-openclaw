@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listMessageActionDiscoveryChannels } from "../../channels/plugins/message-action-discovery.js";
 import * as preparedCatalogModule from "../../plugins/prepared-message-tool-catalog.js";
 
@@ -347,6 +347,28 @@ it("uses modern raw-plugin fallback and current configuration facts", () => {
   }
 });
 
+it("keeps WebChat replies while skipping disabled channel discovery", async () => {
+  const plugin = channel("example", ["react"], { exampleField: Type.Optional(Type.String()) });
+  const describeMessageTool = vi.spyOn(plugin.actions, "describeMessageTool");
+  const preparedMessageToolCatalog = catalog([plugin]);
+  const params = {
+    cfg: { channels: { example: { enabled: false } } },
+    currentChannelProvider: "webchat",
+    preparedMessageToolCatalog,
+  };
+  const webchat = await resolveMessageToolDiscoveryAsync(params);
+  expect(webchat.available).toBe(true);
+  expect(webchat.actions).toEqual(["send"]);
+  expect(webchat.schema.properties).not.toHaveProperty("exampleField");
+  const current = resolveMessageToolDiscovery({ ...params, currentChannelProvider: "example" });
+  expect(current.available).toBe(false);
+  expect(describeMessageTool).not.toHaveBeenCalled();
+
+  const restored = await resolveMessageToolDiscoveryAsync({ ...params, cfg: {} });
+  expect(restored.actions).toContain("react");
+  expect(restored.schema.properties).toHaveProperty("exampleField");
+});
+
 describe("channel-owned message tool fields", () => {
   const optional = () => Type.Optional(Type.String());
   const owned = (
@@ -457,8 +479,6 @@ describe("channel-owned message tool fields", () => {
   });
 
   it("gates plugin fields by the allowlisted actions", () => {
-    // Narrowing to channel-move keeps the layout params its handler reads and
-    // drops fragments for actions the allowlist removed.
     const layout = owned(
       "discord",
       ["send", "channel-move", "emoji-upload"],

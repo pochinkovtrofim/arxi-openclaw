@@ -98,8 +98,6 @@ async function runGatewayConfigHealth(ctx: DoctorHealthFlowContext): Promise<voi
 }
 
 async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  // Settle retired-plugin state cleanup (may replace ctx.cfg) before the
-  // legacy-state detect/migrate pair reads the config.
   await runCoreContributionHealth(ctx, [
     "core/doctor/removed-workspaces-state",
     "core/doctor/session-archive-read-cache",
@@ -137,7 +135,7 @@ async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void>
       ) {
         const migrated = await runLegacyStateMigrations({
           detected: legacyState,
-          integrityCheck: ctx.options.fullIntegrityCheck ? "full" : "quick",
+          integrityCheck: ctx.options.integrityCheck,
           config: ctx.cfg,
           legacySessionSurfaces,
         });
@@ -161,7 +159,6 @@ async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void>
     await import("../infra/exec-approvals-migration-gate.js");
   let removedExecApprovals: number;
   try {
-    // The legacy-state owner must import retired JSON before this gated SQLite update.
     removedExecApprovals = repairObsoleteGeneratedExecApprovals();
   } catch (error) {
     if (error instanceof ExecApprovalsMigrationRequiredError) {
@@ -265,39 +262,6 @@ export async function resolveDoctorContributionHealthChecks(): Promise<
   );
 }
 
-/**
- * Optional inspections whose every finding `doctor --lint` reproduces, so an
- * updater can run them after the restarted Gateway is ready. Repairs, readiness
- * checks and inspections without a lint check stay in the stopped window.
- */
-async function selectPostActivationInspections(
-  contributions: readonly DoctorHealthContribution[],
-): Promise<{ contribution: DoctorHealthContribution; checks: DoctorHealthCheck[] }[]> {
-  const checksById = await loadCoreHealthChecksById();
-  return contributions.flatMap((contribution) => {
-    if (
-      contribution.required ||
-      contribution.updateWork?.kind !== "inspection" ||
-      contribution.updateWork.repairs
-    ) {
-      return [];
-    }
-    // These runners also report diagnostics their lint checks do not preserve:
-    // snapshot scan errors and the identities of errored workspace plugins.
-    if (
-      contribution.id === "doctor:session-snapshots" ||
-      contribution.id === "doctor:workspace-status"
-    ) {
-      return [];
-    }
-    const checks = resolveContributionHealthChecks(contribution, checksById);
-    return checks.length > 0 &&
-      checks.every((check) => check.updateReadiness === undefined && check.repair === undefined)
-      ? [{ contribution, checks }]
-      : [];
-  });
-}
-
 async function runDoctorHealthContributionList(
   ctx: DoctorHealthFlowContext,
   contributions: readonly DoctorHealthContribution[],
@@ -324,23 +288,23 @@ async function runDoctorHealthContributionList(
         )
       : [],
   );
-  // Without an owned receipt, the marker cannot defer any inspections.
-  let deferredCheckIds = shouldDeferPostActivationInspections(env)
-    ? recordUpdateDoctorDeferredInspectionChecks([])
-    : undefined;
-  const postActivationInspections = new Map(
-    deferredCheckIds
-      ? (await selectPostActivationInspections(contributions)).map(
-          ({ contribution, checks }) => [contribution, checks.map((check) => check.id)] as const,
-        )
-      : [],
-  );
-  // Standalone diagnostics cannot establish migration readiness: an update omits
-  // them, and so does an Arxi wake repair.
-  const omitStandalone = updateDoctorRun || isArxiWakeRepair(env);
-  const deferred = omitStandalone
-    ? contributions.filter((contribution) => contribution.updateWork?.kind === "standalone")
-    : [];
+  if (shouldDeferPostActivationInspections(env)) {
+    recordUpdateDoctorDeferredInspectionChecks([]);
+  }
+  const wakeRepair = isArxiWakeRepair(env);
+  const deferred = contributions.filter((contribution) => {
+    if (contribution.updateWork?.kind === "standalone") {
+      return updateDoctorRun || wakeRepair;
+    }
+    return (
+      updateDoctorRun &&
+      (contribution.placement !== undefined ||
+        (!contribution.required &&
+          contribution.updateWork?.kind === "inspection" &&
+          !contribution.updateWork.repairs))
+    );
+  });
+  const skipped = new Set(deferred);
   if (deferred.length > 0) {
     note(
       `Omitted during update: ${deferred.map((contribution) => contribution.label).join(", ")}.\nRun \`openclaw doctor\` after the update to inspect these diagnostics.`,
@@ -376,8 +340,6 @@ async function runDoctorHealthContributionList(
       ctx.options.json !== true,
     );
   };
-  // A physical scan owns its worker. Use its wait for one serial lane of independent
-  // reports, and settle both lanes before continuing with the ordered interactive flow.
   const collectDuringScan = async (
     scan: Promise<void>,
     remaining: readonly DoctorHealthContribution[],
@@ -402,7 +364,6 @@ async function runDoctorHealthContributionList(
           preparedReports.set(contribution, await background.prepare(ctx));
         });
       } catch (error) {
-        // Keep optional warnings and fatal errors at the contribution's own position.
         preparedReports.set(contribution, () => {
           throw error;
         });
@@ -426,17 +387,7 @@ async function runDoctorHealthContributionList(
         ctx.afterRestartContributions.push(contribution);
         continue;
       }
-      const inspectionIds = postActivationInspections.get(contribution);
-      if (inspectionIds) {
-        deferredCheckIds = recordUpdateDoctorDeferredInspectionChecks(inspectionIds);
-        continue;
-      }
-      // Skip before opening a plugin snapshot; these diagnostics cannot establish
-      // required migration readiness and have their own standalone invocation.
-      if (
-        rehearsalInspections.has(contribution) ||
-        (omitStandalone && contribution.updateWork?.kind === "standalone")
-      ) {
+      if (skipped.has(contribution) || rehearsalInspections.has(contribution)) {
         continue;
       }
       if (
@@ -463,15 +414,12 @@ async function runDoctorHealthContributionList(
               await contribution.run(ctx);
             }
           } finally {
-            // Deferred session writers settle here. An optional diagnostic cannot
-            // turn their recorded refusal into permission for later repairs.
             throwIfDoctorStateMigrationRefused(ctx.configResult.stateMigrationStepReceipts);
           }
           if (ctx.configWriteRefusal && !afterRestart) {
             await reportDeferredLegacyState(ctx);
           }
         };
-        // A prepared report has already announced and timed its collection.
         const work = report ? run() : runWithProgress(contribution, run);
         if (
           collectAhead &&
@@ -487,8 +435,6 @@ async function runDoctorHealthContributionList(
           ctx.retirementOnly = false;
         }
         if (ctx.configWriteRefusal && !afterRestart) {
-          // Later repairs consume the candidate. Stop before they persist state
-          // derived from config that the writer deliberately left non-durable.
           return;
         }
         if (retirementOnly && !ctx.retirementOnly) {
@@ -496,7 +442,6 @@ async function runDoctorHealthContributionList(
           return;
         }
       } catch (error) {
-        // Cancellation ends the command, including when an optional check reports a warning.
         signal?.throwIfAborted();
         if (
           contribution.required ||
@@ -526,18 +471,11 @@ async function runDoctorHealthContributionList(
     }
   } finally {
     if (rehearsalInspections.size > 0) {
-      // Scope notices must not displace actionable warnings from the bounded result.
       ctx.runtime.log(
         `Deferred advisory inspections during copied-state rehearsal: ${[...rehearsalInspections].map((entry) => entry.id).join(", ")}. The live post-swap Doctor retains these checks.`,
       );
     }
-    if (deferredCheckIds?.length) {
-      ctx.runtime.log(
-        `Deferred advisory inspections until the restarted Gateway is ready: ${deferredCheckIds.join(", ")}. The updater runs their \`openclaw doctor --lint\` checks after restart.`,
-      );
-    }
     const findings = [...(ctx.updateBudget?.deferred.values() ?? [])];
-    // Preserve the deferred set before the existing bounded advisory digest.
     recordDoctorHealthWarnings(ctx, findings, [], { prepend: true });
     for (const finding of findings) {
       ctx.runtime.log(`[warning] ${finding.checkId} [${finding.errorCode}]: ${finding.message}`);
@@ -550,10 +488,6 @@ async function runDoctorHealthContributionList(
   }
 }
 
-/**
- * Runs the after-restart contributions the stopped pass reached. A refused pass would have
- * reached them before its refusal, so they run as they did there, without refusal handling.
- */
 export async function runDoctorAfterRestartContributions(
   ctx: DoctorHealthFlowContext,
 ): Promise<void> {
@@ -593,13 +527,6 @@ export async function runDoctorHealthContributions(ctx: DoctorHealthFlowContext)
       "doctor:write-config",
       "doctor:final-config-validation",
     ]);
-    // The last Doctor receipt replaces earlier selectors in shipped updaters.
-    // Keep deferrals in the narrow pass without running the inspections here.
-    if (shouldDeferPostActivationInspections(ctx.env ?? process.env)) {
-      for (const { contribution } of await selectPostActivationInspections(contributions)) {
-        retained.add(contribution.id);
-      }
-    }
     await runDoctorHealthContributionList(
       ctx,
       contributions.filter((entry) => retained.has(entry.id)),
@@ -607,7 +534,6 @@ export async function runDoctorHealthContributions(ctx: DoctorHealthFlowContext)
     if (ctx.retirementOnly || ctx.configWriteRefusal) {
       return;
     }
-    // Late discovery reuses the same admitted context and committed-write receipts.
   }
   await runDoctorHealthContributionList(ctx, contributions);
 }

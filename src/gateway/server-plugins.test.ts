@@ -924,6 +924,31 @@ describe("loadGatewayPlugins", () => {
   );
 
   test.each([
+    { method: "sessions.list", params: {}, completionOwner: "caller" },
+    { method: "tools.invoke", params: { name: "session_status" }, completionOwner: "caller" },
+    { method: "tools.invoke", params: { name: "sessions_send" }, completionOwner: "invalid" },
+  ])(
+    "rejects completion ownership misuse before dispatch: $method $params $completionOwner",
+    async ({ method, params, completionOwner }) => {
+      const runtime = await loadPluginRuntimeForTest(
+        addLoadedPlugin(createRegistry([]), { id: "google-meet" }),
+        createTestContext("plugin-completion-invalid"),
+      );
+      await expect(
+        gatewayRequestScopeModule.withPluginRuntimePluginScope(
+          { pluginId: "google-meet", pluginOrigin: "bundled" },
+          () =>
+            runtime.gateway.request(method, params, {
+              // @ts-expect-error JavaScript plugins can bypass the public literal type.
+              completionOwner,
+            }),
+        ),
+      ).rejects.toThrow('completionOwner must be "caller" on a tools.invoke sessions_send request');
+      expect(handleGatewayRequest).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
     { pluginId: "community-plugin", reason: /Plugin "community-plugin" is neither\./ },
     { pluginId: undefined, reason: /This call carries no plugin identity\./ },
   ])("explains the Gateway refusal for plugin identity $pluginId", async ({ pluginId, reason }) => {
@@ -1926,7 +1951,11 @@ describe("loadGatewayPlugins", () => {
     expect(getRequiredLastDispatchedParams()).not.toHaveProperty("toolsAllow");
   });
 
-  test("passes a run limit to the agent in whole seconds", async () => {
+  test.each([
+    [1, 1],
+    [1_800_000, 1800],
+    [1_800_500, 1801],
+  ])("passes a %i ms run limit to the agent as %i whole seconds", async (timeoutMs, timeout) => {
     const runtime = await createSubagentRuntime();
     serverPluginsModule.setFallbackGatewayContext(createTestContext("run-limit"));
     await gatewayRequestScopeModule.withPluginRuntimePluginScope(
@@ -1935,10 +1964,10 @@ describe("loadGatewayPlugins", () => {
         runtime.run({
           sessionKey: "agent:main:workboard-worker",
           message: "work",
-          timeoutMs: 1_800_500,
+          timeoutMs,
         }),
     );
-    expect(getRequiredLastDispatchedParams()).toMatchObject({ timeout: 1801 });
+    expect(getRequiredLastDispatchedParams()).toMatchObject({ timeout });
   });
 
   test("keeps the session's tool surface when no toolsAllow is named", async () => {
@@ -1949,6 +1978,7 @@ describe("loadGatewayPlugins", () => {
       () => runtime.run({ sessionKey: "agent:main:workboard-worker", message: "work" }),
     );
     expect(getLastDispatchedClientInternal()).not.toHaveProperty("pluginSubagentToolsAllow");
+    expect(getRequiredLastDispatchedParams()).not.toHaveProperty("timeout");
   });
 
   test("treats an empty toolsAllow as the tool-free surface", async () => {

@@ -99,8 +99,6 @@ export function createCodexAttemptPreparationTiming(
         throw error;
       } finally {
         tracker.mark(stage);
-        // Emit completed slow stages immediately: a later stalled stage must
-        // not erase the work already spent before the native turn starts.
         log(stage, outcome);
       }
     },

@@ -189,6 +189,50 @@ it("keeps proxy restarts equivalent without losing inference policy identity", a
   expect(await fingerprint(false)).not.toBe(enforced);
 });
 
+it.each(["apiKey", "chatgpt"])(
+  "projects a %s run's cache route onto its own relay handle and nothing else",
+  async (account) => {
+    const prepared = async (cacheKey?: string) => {
+      const h = owned(accountHarness(account));
+      return { h, ...required(await prepareThread(h.client, snapshot(), { cacheKey })) };
+    };
+    const plain = await prepared();
+    const keyed = await prepared("openclaw-cron-job");
+    const handle = keyed.route.baseUrl;
+    const url = keyed.config.openai_base_url as string;
+    const tokenEnd = (value: string) => value.indexOf("/", value.indexOf("/", 7) + 1);
+    const put = (value: string, segment: string) =>
+      value.slice(0, tokenEnd(value)) + segment + value.slice(tokenEnd(value));
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[^/]+\/c-[0-9a-f]{32}\//);
+    expect(url.replace(/\/c-[0-9a-f]{32}/, "")).toBe(handle);
+    if (account === "chatgpt") {
+      expect(url.endsWith("/backend-api/codex")).toBe(true);
+    }
+    const fingerprint = (entry: typeof plain, config: JsonObject) =>
+      fingerprintCodexThreadConfig({ config }, undefined, undefined, undefined, {
+        inferenceRoute: entry.route,
+        inferenceProviderRoutes: entry.providers,
+      });
+    expect(fingerprint(keyed, keyed.config)).toBe(fingerprint(keyed, { openai_base_url: handle }));
+    const check = routeCheck(keyed.h.client, keyed.route);
+    expect(check(keyed.config)).not.toThrow();
+    expect(check({ openai_base_url: handle })).not.toThrow();
+    for (const forged of [
+      put(url, `/c-${"0".repeat(32)}`),
+      `${url}/c-${"0".repeat(32)}`,
+      `${handle}/c-${"0".repeat(32)}`,
+      put(handle, `/c-${"0".repeat(31)}`),
+      put(handle, `/c-${"G".repeat(32)}`),
+      put(handle, "/other"),
+      `${handle}/other`,
+      put(handle, `x/c-${"0".repeat(32)}`),
+      put(plain.route.baseUrl, `/c-${"0".repeat(32)}`),
+    ]) {
+      expect(check({ openai_base_url: forged }), forged).toThrow();
+    }
+  },
+);
+
 it.each(["thread/closed", "thread/archived", "thread/deleted"] as const)(
   "releases bounded provenance on %s, preserving peers",
   async (method) => {
@@ -254,7 +298,6 @@ it.each([
     await expect(prepareConfig(input)).rejects.toBe(failure);
     expect(protect).not.toHaveBeenCalled();
     expect(h.writes).toHaveLength(1);
-    // A refused owner update must not leave the old auth route installed.
     if (rejectAdmission === 2) {
       accountType = "chatgpt";
     }
@@ -279,7 +322,6 @@ it.each([false, true])("qualifies phase1 memory (configured=%s)", async (configu
     memoryConfigured: () => configured,
     captureModelSource,
   });
-  // Stock detached extraction omits nested thread identity and has no phase2 subagent tag.
   const body = {
     model: "phase1-model",
     client_metadata: {
@@ -506,7 +548,6 @@ it.each([false, true])("projects only operator-backed routes (%s)", async (opera
     expect(check({ ...prepared.config, ...bypass }, "current", prepared.providers)).toThrow(
       "overridden",
     );
-    // A later parent configuration does not rewrite an older child's captured provenance.
     bindThread(h.client, "parent", prepared.route);
     expect(qualifyThread(h.client, "parent")?.hasProvider("restored")).toBe(false);
     expect(captured?.hasProvider("restored")).toBe(true);

@@ -2,6 +2,7 @@ import {
   context as otelContextApi,
   isSpanContextValid,
   trace,
+  type Link,
   type SpanContext,
   type SpanKind,
   type Tracer,
@@ -38,9 +39,6 @@ export function createDiagnosticsTraceRuntime(
     string,
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
   >();
-  // Keeps a completed lifecycle span's real OTel context for late children.
-  // Ended contexts remain valid parents without changing their span duration.
-  // Entries live until capacity eviction or service stop.
   const retainedTrustedSpanContexts = new Map<string, SpanContext>();
   const stopActiveTrustedSpans = () => {
     const stopAt = Date.now();
@@ -63,6 +61,7 @@ export function createDiagnosticsTraceRuntime(
       endTimeMs?: number;
       kind?: SpanKind;
       startTimeMs?: number;
+      links?: Link[];
     } = {},
   ) => {
     const endTimeMs = options.endTimeMs ?? Date.now();
@@ -78,6 +77,7 @@ export function createDiagnosticsTraceRuntime(
         attributes: redactOtelAttributes(attributes),
         ...(options.kind !== undefined ? { kind: options.kind } : {}),
         ...(startTime !== undefined ? { startTime } : {}),
+        ...(options.links?.length ? { links: options.links } : {}),
       },
       options.parentContext ?? undefined,
     );
@@ -124,7 +124,6 @@ export function createDiagnosticsTraceRuntime(
     if (!traceContext?.traceId || !spanId) {
       return undefined;
     }
-    // Keys include the diagnostic trace and owner, not the exported OTel trace id.
     return (
       (owner
         ? retainedTrustedSpanContexts.get(
@@ -187,8 +186,6 @@ export function createDiagnosticsTraceRuntime(
     }
     return trace.setSpanContext(otelContextApi.active(), spanContext);
   };
-  // Resolves only spans this process actually exported, so a miss leaves the caller
-  // parentless rather than pointing at a span id no backend will ever receive.
   const exportedInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -228,8 +225,6 @@ export function createDiagnosticsTraceRuntime(
       activeSpan?.spanContext() ?? retainedTrustedSpanContext(traceContext, traceContext.spanId);
     return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
   };
-  // Message spans additionally accept a remote parent, because their trace context can
-  // come from an inbound traceparent whose span really does live in another process.
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -282,9 +277,6 @@ export function createDiagnosticsTraceRuntime(
   ) => {
     span.setAttributes?.(redactOtelAttributes(attributes));
   };
-  // Retention keys on the diagnostic ids the event carries. Taking the whole context
-  // (not a bare trace id) makes an OTel SpanContext a type error here; keying by OTel
-  // ids instead would silently split every late child into its own trace.
   const completeTrackedLifecycleSpan = (
     traceContext: DiagnosticTraceContext | undefined,
     span: ReturnType<typeof tracer.startSpan>,
@@ -341,16 +333,6 @@ export function createDiagnosticsTraceRuntime(
     if (evt.agentId) {
       spanAttrs["openclaw.agent"] = normalizeDiagnosticValue(evt.agentId);
     }
-    // Session identity rides the captureContent gate: a collector trusted with raw
-    // prompt and tool content is trusted with the session identifier, so trace
-    // backends can group spans per conversation. The value is the session id —
-    // the durable identifier assigned at session creation, not the session key.
-    // A /new reset clears history but preserves the durable session id, so reset
-    // continuations stay grouped in the same backend conversation; a fresh id
-    // arises when a session is first created. The raw session key (which can
-    // embed channel peer ids) is never exported.
-    // Metric attributes stay low-cardinality and never carry session
-    // identifiers.
     if (runtimeOptions.captureContent) {
       const sessionId = evt.sessionId;
       if (sessionId) {

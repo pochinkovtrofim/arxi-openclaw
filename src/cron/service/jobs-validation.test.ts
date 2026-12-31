@@ -42,8 +42,8 @@ describe("cron target and payload guidance", () => {
 });
 
 describe("event source schedule validation", () => {
-  it("validates source definitions and agent-turn payloads without widening target validation", () => {
-    const schedule = { kind: "event" as const, source: "mcp-events", options: {} };
+  it("checks the stored event shape even when the source plugin is unavailable", () => {
+    const schedule = { kind: "event" as const, source: "retired-source", options: {} };
     expect(() =>
       assertExternalSourceScheduleSupport({
         schedule,
@@ -68,6 +68,7 @@ describe("event source schedule validation", () => {
 const triggerJob = {
   schedule: { kind: "every" as const, everyMs: 30_000 },
   trigger: { script: "json({ fire: true })" },
+  payload: { kind: "agentTurn" as const, message: "check" },
 };
 
 describe("cron trigger enablement", () => {
@@ -96,6 +97,7 @@ describe("cron trigger enablement", () => {
     expect(() =>
       assertTriggerSupport({
         schedule: at,
+        payload: { kind: "agentTurn", message: "check" },
         deleteAfterRun: true,
         trigger: { script: "json({ fire: false })", once: true },
       }),
@@ -103,12 +105,14 @@ describe("cron trigger enablement", () => {
     expect(() =>
       assertTriggerSupport({
         schedule: at,
+        payload: { kind: "agentTurn", message: "check" },
         trigger: { script: "json({ fire: false })" },
       }),
     ).toThrow(/schedule\.kind="at" cannot include trigger/);
     expect(() =>
       assertTriggerSupport({
         schedule: at,
+        payload: { kind: "agentTurn", message: "check" },
         deleteAfterRun: true,
         trigger: { script: "json({ fire: false })" },
       }),

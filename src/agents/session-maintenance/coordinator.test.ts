@@ -96,7 +96,6 @@ async function foreground(key = sessionKey, event?: string) {
   return done;
 }
 afterEach(async () => {
-  // Only teardown releases failed-fixture cycles; assertions observe real owner ordering.
   closing = true;
   gates.forEach((deferred) => deferred.resolve());
   reservations.forEach((done) => done());
@@ -383,7 +382,6 @@ it("does not await a maintenance dependency chain queued behind the admitted tur
       () => wait("finishOptional"),
       () => {},
     );
-    // Outbox replay can register nonpreemptible maintenance for another active session.
     start("dependent", {}, async () => {});
     const checkpoint = read().then(() => mark("read"));
     await drainContinuations();
@@ -455,7 +453,6 @@ it.each(
     }
     release("allowChild");
     await wait("child:created");
-    // Drain non-I/O continuations so a dependency cycle fails the ordering assertion.
     await drainContinuations();
     check(
       external ? "parent:start child:start child:done parent:resume" : "parent:start sibling:start",

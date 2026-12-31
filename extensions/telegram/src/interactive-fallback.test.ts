@@ -35,7 +35,7 @@ describe("canonicalizeTelegramPresentationPayload", () => {
         },
       },
       { type: "paragraph", text: ["\n", "Command:"] },
-      { type: "pre", text: "echo `date` *.log" },
+      { type: "paragraph", text: { type: "code", text: "echo `date` *.log" } },
     ]);
   });
 

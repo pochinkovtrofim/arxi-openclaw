@@ -1,8 +1,3 @@
-/**
- * Prepares route-aware auth forwarding for auxiliary agent-runtime calls.
- * Callers supply an already loaded credential snapshot; this module never
- * resolves secrets or loads a provider runtime.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import {
@@ -16,7 +11,10 @@ import {
   resolveAuthProfileOrderWithMetadata,
 } from "../auth-profiles/order.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/read-only-availability.js";
-import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
+import {
+  createSelectedAuthProfileUnavailableError,
+  NoUsableProviderAuthSourceError,
+} from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   getStoredRateLimitReset,
@@ -66,11 +64,6 @@ import type {
   PreparedAgentRuntimeAuthAttempt,
 } from "./types.js";
 
-/**
- * The only way to refuse a turn because its auth profiles are in cooldown. It carries the
- * stored cooldown reason (billing, rate limit, auth) so every surface names the real cause.
- * A new cooldown refusal site calls this instead of throwing its own error.
- */
 export function createAuthProfileCooldownError(params: {
   store: AuthProfileStore | undefined;
   provider: string;
@@ -79,7 +72,9 @@ export function createAuthProfileCooldownError(params: {
   resetProfileIds?: string[];
 }): FailoverError {
   const { store, profileIds, provider } = params;
-  const reason = (store && resolveProfilesUnavailableReason({ store, profileIds })) ?? "unknown";
+  const reason =
+    (store && resolveProfilesUnavailableReason({ store, profileIds, forModel: params.modelId })) ??
+    "unknown";
   // A plan used up earlier keeps its name and reset on every later turn.
   const subscriptionLimit =
     store && resolveProfilesSubscriptionLimit(store, profileIds, params.modelId);
@@ -129,7 +124,6 @@ function prepareAuthAttempts<Attempt extends LogicalAuthAttempt>(
   return { plan, attempts: prepared.length > 0 ? prepared : [{ kind: "implicit", plan }] };
 }
 
-/** Prevents a direct fallback from bypassing a prepared profile tier. */
 export function canRunPreparedAgentRuntimeAuthAttempt(params: {
   attempt: PreparedAgentRuntimeAuthAttempt;
   priorProfileAttempted: boolean;
@@ -141,7 +135,6 @@ export function canRunPreparedAgentRuntimeAuthAttempt(params: {
   );
 }
 
-/** Rechecks automatic cooldowns immediately before a prepared profile attempt. */
 export function preparedAgentRuntimeProfileAttemptHasCandidate(params: {
   attempt: PreparedAgentRuntimeAuthAttempt;
   store: AuthProfileStore;
@@ -158,7 +151,6 @@ export function preparedAgentRuntimeProfileAttemptHasCandidate(params: {
   );
 }
 
-/** True when a prepared auth tuple can be reused for this exact compaction target. */
 export function agentRuntimeAuthPlanMatchesTarget(
   plan: AgentRuntimeAuthPlan,
   target: { provider: string; modelId: string },
@@ -204,7 +196,6 @@ function resolveProfile(
     provider: credential?.provider ?? configured?.provider,
     mode: credential?.type ?? configured?.mode,
     ...(authFlow ? { authFlow, authRequirement: policy?.authRequirement } : {}),
-    // Runtime materialization owns secret readiness; only proven-invalid facts are terminal here.
     readiness:
       policy?.compatible === false || (availability === false && !pendingOAuthRefresh)
         ? "unavailable"
@@ -218,7 +209,6 @@ function resolveProfile(
   };
 }
 
-/** Applies terminal provider-entry credential policy before route selection. */
 function resolvePreparedProviderEntryApiKeyProfileReference(
   params: PrepareAgentRuntimeAuthPlanParams & { store: AuthProfileStore },
 ) {
@@ -254,7 +244,6 @@ function resolvePreparedProviderEntryApiKeyProfileReference(
   return reference;
 }
 
-/** Selects concrete provider routes and ordered credentials as one immutable preparation. */
 export function prepareAgentRuntimeAuth(
   input: PrepareAgentRuntimeAuthPlanParams,
 ): PreparedAgentRuntimeAuth {
@@ -267,8 +256,6 @@ export function prepareAgentRuntimeAuth(
     sessionProfileId &&
     (input.config?.auth?.profiles?.[sessionProfileId]?.provider ??
       input.authProfileStore?.profiles[sessionProfileId]?.provider);
-  // Session pins follow their provider across model retries, not cross-provider fallbacks.
-  // Compare logical scopes so same-provider endpoint incompatibility still fails closed.
   const sessionAuthProfileId =
     profileProvider &&
     normalizeProviderId(profileProvider) !== normalizeProviderId(input.provider) &&
@@ -296,8 +283,6 @@ export function prepareAgentRuntimeAuth(
         "agent profile pins cannot select plugin credentials",
       );
     }
-    // Static ownership selects direct live auth before agent profiles, bindings or cooldowns.
-    // The credential resolver still validates this generation's live plugin at use time.
     const plan = buildAgentRuntimeAuthPlan({
       provider: input.provider,
       modelId: input.modelId,
@@ -351,10 +336,11 @@ export function prepareAgentRuntimeAuth(
           profileId: lockedProfileId,
           includePendingOAuthRefresh: true,
         })
-      : { eligible: false };
+      : { eligible: false, reasonCode: "profile_missing" as const };
     if (!eligibility.eligible) {
       if (
-        !store?.profiles[lockedProfileId] &&
+        eligibility.reasonCode !== "provider_mismatch" &&
+        eligibility.reasonCode !== "mode_mismatch" &&
         params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
       ) {
         throw createSelectedAuthProfileUnavailableError({
@@ -406,7 +392,6 @@ export function prepareAgentRuntimeAuth(
     providerHasApiKeySecretRef;
   const providerBindingNeedsNonProfileFallback =
     providerHasDirectMaterial && !providerBindingSuppressesProfiles;
-  // Explicit auth owns the physical route; apiKey is only its bearer material.
   const selectedConfiguredAuthMode =
     configuredAuthMode ?? (providerHasDirectMaterial ? "api-key" : undefined);
   const selectedProfileId =
@@ -486,7 +471,6 @@ export function prepareAgentRuntimeAuth(
           },
         )
       : null;
-  // A setup hint does not supply a credential for a harness-owned login.
   const directPlanningEvidence =
     directPlanningCandidate?.kind === "setup-provider" &&
     (params.harnessAuthBootstrap === "harness" ||
@@ -496,11 +480,6 @@ export function prepareAgentRuntimeAuth(
   const directPlanningMode = directPlanningEvidence
     ? (configuredAuthMode ?? directPlanningEvidence.mode)
     : undefined;
-  // Provenance ("where was it found") is not authorization ("may it be used
-  // here"). A credential found in the environment is still *declared* when the
-  // provider entry points at it — a literal apiKey, a `${VAR}` marker, or a
-  // SecretRef naming a canonical variable. Only a credential that nothing in
-  // config references is ambient, and only ambient credentials are restricted.
   const fallbackIsAmbientCredential =
     directPlanningEvidence?.kind === "environment" && !providerHasDirectMaterial;
   const fallbackDirectSource = directPlanningMode
@@ -664,6 +643,15 @@ export function prepareAgentRuntimeAuth(
         model: params.modelId,
         userMessage: decision.userMessage,
       });
+    }
+    if (
+      decision.reason === "configured-auth" &&
+      sourcePlan.kind === "automatic" &&
+      sourcePlan.profiles.kind === "empty" &&
+      !sourcePlan.fallback &&
+      !decision.source
+    ) {
+      return new NoUsableProviderAuthSourceError(decision.message);
     }
     return new Error(decision.message);
   };

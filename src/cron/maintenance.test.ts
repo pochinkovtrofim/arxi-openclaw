@@ -1,4 +1,3 @@
-import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
@@ -16,7 +15,6 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { clearCronJobActive, markCronJobActive, resetCronActiveJobs } from "./active-jobs.js";
 import { startCronMaintenance, stopCronMaintenance } from "./maintenance.js";
 import { saveCronStore } from "./store.js";
@@ -27,16 +25,6 @@ import {
   finishCronRunReceiptAsync,
   makeCronReceiptJob,
 } from "./store/run-receipt-store.test-support.js";
-
-// Use the fixture's libuv readings, not the host's live cgroup controller.
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...fs,
-    readFileSync: (...args: Parameters<typeof fs.readFileSync>) =>
-      args[0] === "/proc/self/cgroup" ? "" : fs.readFileSync(...args),
-  };
-});
 
 const DAY = 24 * 60 * 60_000;
 
@@ -52,10 +40,9 @@ function readHistory() {
   return runOpenClawStateWriteTransaction(({ db }) => readCronRunRecordsInDatabase(db));
 }
 
-it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
-  "runs Gateway retention after memory pressure clears (pressure=%s)",
-  async (cause) => {
-    const pressure = cause !== "none";
+it.each([false, true])(
+  "runs Gateway retention after memory pressure clears (initial pressure=%s)",
+  async (pressure) => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "cron-maintenance-disabled-" },
       async (state) => {
@@ -66,21 +53,9 @@ it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
         const clock = createGatewaySchedulerClock(now);
         const wallClock = vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
         const gatewayScheduler = createTestGatewayScheduler(clock.clock);
-        // Simulate Linux only for the pressure check so SQLite uses the native namespace.
-        const readMemoryPressure = hostMemory.isMemoryPressureHigh;
         const memoryPressure = vi
           .spyOn(hostMemory, "isMemoryPressureHigh")
-          .mockImplementation(() => withMockedPlatform("linux", readMemoryPressure));
-        const limit = vi
-          .spyOn(process, "constrainedMemory")
-          .mockReturnValue(cause === "host" ? 0 : 1024 ** 3);
-        const available = vi
-          .spyOn(process, "availableMemory")
-          .mockReturnValue(pressure ? 128 * 1024 ** 2 : 1024 ** 3);
-        const free = vi
-          .spyOn(os, "freemem")
-          .mockReturnValue(cause === "host" ? 128 * 1024 ** 2 : 1024 ** 3);
-        const total = vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
+          .mockReturnValue(pressure);
         const delay = pressure ? 120_000 : 0;
         const admission = vi.spyOn(workAdmission, "runWithGatewayIndependentRootWorkAdmission");
         try {
@@ -127,8 +102,7 @@ it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
             expect(
               admission.mock.calls.filter(([, label]) => label === "cron:maintenance"),
             ).toHaveLength(0);
-            available.mockReturnValue(1024 ** 3);
-            free.mockReturnValue(1024 ** 3);
+            memoryPressure.mockReturnValue(false);
             await clock.advanceBy(60_000);
           }
           await stopCronMaintenance();
@@ -165,10 +139,6 @@ it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
           resetCronActiveJobs();
           resetGatewayWorkAdmission();
           admission.mockRestore();
-          total.mockRestore();
-          free.mockRestore();
-          available.mockRestore();
-          limit.mockRestore();
           memoryPressure.mockRestore();
           wallClock.mockRestore();
           resetConfigRuntimeState();
@@ -284,7 +254,6 @@ it("rearms parked retention from a committed worker history write", async () => 
       const scheduler = createTestGatewayScheduler(clock.clock);
       const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       try {
-        // Keep-warm retains its own deadlines across maintenance lifecycles.
         await state.writeConfig({ agents: { defaults: { promptCacheKeepWarm: false } } });
         await captureRuntimeConfigAsyncReader()();
         startCronMaintenance(scheduler, () => "/synthetic/cron/jobs.json");

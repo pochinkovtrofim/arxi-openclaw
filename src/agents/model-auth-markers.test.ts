@@ -1,7 +1,3 @@
-/**
- * Regression coverage for non-secret model-auth marker helpers.
- * Verifies core, plugin, env-var, OAuth, AWS, and secret-ref marker handling.
- */
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -62,7 +58,8 @@ describe("model auth markers", () => {
       expect(isNonSecretApiKeyMarker("secretref-env:OPENAI_API_KEY")).toBe(true);
       expect(isNonSecretApiKeyMarker(resolveOAuthApiKeyMarker("chutes"))).toBe(true);
       expect(isNonSecretApiKeyMarker("ollama-local")).toBe(true);
-      expect(isNonSecretApiKeyMarker("lmstudio-local")).toBe(true);
+      expect(isNonSecretApiKeyMarker("llama-cpp-local")).toBe(true);
+      expect(isNonSecretApiKeyMarker("lmstudio-local")).toBe(false);
       expect(isNonSecretApiKeyMarker(CODEX_APP_SERVER_AUTH_MARKER)).toBe(true);
       expect(isNonSecretApiKeyMarker(GCP_VERTEX_CREDENTIALS_MARKER)).toBe(true);
     });

@@ -18,7 +18,7 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 
 describe("Doctor per-store output", () => {
-  it("reports every SQLite store and retained Matrix root without changing their files", async () => {
+  it("reports both core SQLite stores and retained roots without changing their files", async () => {
     const root = tempDirs.make("doctor-store-output-");
     const descriptors = await createDiagnosticStores(root);
     const files = [...Object.values(diagnosticPaths), matrixRoot, retainedAgentRoot].map((file) =>
@@ -26,6 +26,7 @@ describe("Doctor per-store output", () => {
     );
     const before = files.map((file) => fs.readFileSync(file));
     const stores = await inspect(root);
+    expect(stores.map((store) => store.path)).toEqual(expect.arrayContaining(files));
     await diagnosticOutput(root, diagnosticConfig(), descriptors, stores, ["sqlite"]);
     expect(files.map((file) => fs.readFileSync(file))).toEqual(before);
   });

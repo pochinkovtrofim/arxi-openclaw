@@ -3,8 +3,12 @@ import {
   isNativeAppUiClient,
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
-import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import {
+  buildAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
+} from "../../agents/agent-run-terminal-outcome.js";
 import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
 import {
   createPreparedModelRuntimeSnapshotBorrow,
@@ -16,9 +20,15 @@ import {
   resolveReplySourceTurnId,
   setChannelSourceTurnId,
 } from "../../auto-reply/reply/source-turn-id.js";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../config/sessions/session-actor-storage-binding.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
+import { runWithMainThreadTaskStep } from "../../infra/main-thread-stall.js";
+import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
@@ -31,12 +41,13 @@ import {
   isRpcSourceRegistered,
   updateRpcSourceSessionId,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
+import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL, isOperatorUiClient } from "../../utils/message-channel.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { revokeMessageActionTurnCapability } from "../message-action-turn-capability.js";
-import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { createAgentRunModelSelectionHandler } from "../server-methods/agent-run-model-selection.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
@@ -45,10 +56,16 @@ import { prepareSessionWorkspaceForRun } from "../server-methods/session-create-
 import { reactivateCompletedSubagentSession } from "../session-subagent-reactivation.js";
 import { prepareGatewaySkillAuthoring } from "../skill-library-authoring.js";
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
-import { yieldAfterAgentAcceptedAck } from "./agent-handler-helpers.js";
+import { buildAbortedAgentPayload, setGatewayDedupeEntries } from "./agent-dedupe.js";
+import {
+  adoptLeasedRuntimeGeneration,
+  yieldAfterAgentAcceptedAck,
+} from "./agent-handler-helpers.js";
 import { captureAgentJobSession } from "./agent-job.js";
 import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import { withAgentRunDispatchExecutionIdentity } from "./agent-run-dispatch-execution-identity.js";
+import { projectWithdrawnAgentInput } from "./agent-run-dispatch-outcome.js";
+import { agentRunErrorShapeFromError } from "./agent-run-error-shape.js";
 import { prepareAgentRunExecutionIdentityFacts } from "./agent-run-execution-lineage.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 import {
@@ -63,7 +80,6 @@ import {
   resolveGatewayPluginSubagentToolPolicy,
   settleUnstartedGatewayFollowup,
 } from "./agent-run-subagent.js";
-import { createAgentRunUndispatchedOutcome } from "./agent-run-undispatched-outcome.js";
 import {
   annotateAgentRunUserTurnPrompt,
   finalizePreparedAgentRunUserTurn,
@@ -77,20 +93,19 @@ export async function startAgentRunExecution(params: StartAgentRunExecutionParam
     trackSessionControllerSourceWork(input, cleanup.promise);
   }
   const run = () =>
-    // Autonomous turns prepare their own workspace and cannot borrow a previous chat run's gate.
-    runWithAgentWorkspaceReadiness(undefined, () => executeAgentRun(params));
-  try {
-    await runWithSessionControllerCleanup(() =>
+    runWithAgentWorkspaceReadiness(undefined, () => executeAgentRun(params, cleanup.resolve));
+  await runWithMainThreadTaskStep("agent.run", () =>
+    runWithSessionControllerCleanup(() =>
       input ? withSessionControllerSource(input, run) : run(),
-    );
-  } finally {
-    // Nobody retries a failed disposal or final response. The error reaches the caller,
-    // but the session must not stay claimed for a run that has ended.
-    cleanup.resolve();
-  }
+    ),
+  );
+  cleanup.resolve();
 }
 
-async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<void> {
+async function executeAgentRun(
+  params: StartAgentRunExecutionParams,
+  acknowledgeCleanup: () => void,
+): Promise<void> {
   const gatewayMessage = createGatewayMessageDiagnostics(params);
   const { prepared } = params;
   let deliverFinal: (() => void) | undefined;
@@ -119,12 +134,25 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
   let unpersistedOffloadedRefs = prepared.unpersistedOffloadedRefs;
   const releaseGatewayRootContinuation = retainGatewayRootWorkAdmissionContinuation() ?? undefined;
   let dispatched = false;
+  let executionSettled = false;
+  let runtimeDisposed = false;
   if (params.io.emitModelOutput) {
     modelRunOutputObservers.set(prepared.operationalRunInstance, params.io.emitModelOutput);
   }
   try {
-    await using runtimeResources = new AsyncDisposableStack();
-    let preparedModelRuntimeLease = runtimeResources.use(prepared.preparedModelRuntimeLease);
+    await using runtimeResources = {
+      stack: new AsyncDisposableStack(),
+      async [Symbol.asyncDispose]() {
+        try {
+          await this.stack.disposeAsync();
+          runtimeDisposed = true;
+        } catch (error) {
+          runtimeDisposed = error instanceof PluginRuntimeCloseCompletedError;
+          throw error;
+        }
+      },
+    };
+    let preparedModelRuntimeLease = runtimeResources.stack.use(prepared.preparedModelRuntimeLease);
     let replyDispatchRuntime = prepared.replyDispatchRuntime;
     let workspaceOverride = prepared.workspaceOverride;
     let leaseActive = true;
@@ -143,7 +171,6 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
     const assertSettlementCurrent = () => {
       params.assertGatewayLifetimeCurrent?.();
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
-      // Cancellation closes execution, but its retained producer still records the outcome.
       if (
         !leaseActive ||
         (prepared.activeRunAbort.registered &&
@@ -172,6 +199,9 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
         throw new Error("agent dispatch no longer owns this Gateway run");
       }
     };
+    // The pending input temporarily supplies its own actor during dispatch. Settlement
+    // releases that actor before we announce it, while the turn still owns a live binding.
+    const turnStorage = diagnostics.incognito ? getSessionActorStorageBinding({}) : undefined;
     let mediaCleanup: Promise<void> | undefined;
     let executionFailure: unknown;
     const cleanupAdmittedRun = async (failure = executionFailure) => {
@@ -192,16 +222,23 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
       leaseActive = false;
       snapshotBorrow?.close();
       mediaCleanup ??= discardPreparedInboundMedia(refsToDiscard, params.context.logGateway);
-      if (prepared.userTurn.recorder && params.resolvedSessionKey) {
-        emitSessionsChanged(
-          params.context,
-          {
-            sessionKey: params.resolvedSessionKey,
-            agentId: params.activeSessionAgentId,
-            reason: "agent.input.settled",
-          },
-          { accessChanged: false, rowScope: "runtime" },
-        );
+      const settledKey = params.resolvedSessionKey;
+      if (prepared.userTurn.recorder && settledKey) {
+        const publish = () =>
+          emitSessionsChanged(
+            params.context,
+            {
+              sessionKey: settledKey,
+              agentId: params.activeSessionAgentId,
+              reason: "agent.input.settled",
+            },
+            { accessChanged: false, rowScope: "runtime" },
+          );
+        if (turnStorage) {
+          runWithSessionActorStorage(turnStorage, publish);
+        } else {
+          publish();
+        }
       }
     };
     const dispatchAdmittedAgentRun = (
@@ -245,20 +282,66 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
               outcome,
             })
           : undefined;
-      const { finishFailure, finishUndispatchedAbort, publishAfterCleanup } =
-        createAgentRunUndispatchedOutcome({
-          execution: params,
-          diagnostics,
-          captureJobSession,
-          settleUnstartedFollowup,
-          deferFinal,
-          onFailure: (renderedErr) =>
-            gatewayMessage.finish({
-              outcome: "error",
-              reason: "dispatch_failed",
-              error: renderedErr,
-            }),
+      let publishAfterCleanup: (() => void) | undefined;
+      const finishFailure = async (err: unknown, recordCompletion = true) => {
+        const error = agentRunErrorShapeFromError(ErrorCodes.UNAVAILABLE, err);
+        const renderedErr = error.message;
+        gatewayMessage.finish({ outcome: "error", reason: "dispatch_failed", error: renderedErr });
+        const outcome = buildAgentRunTerminalOutcome({ status: "error", error: renderedErr });
+        if (recordCompletion) {
+          try {
+            await completeUserTurnProcessing(prepared.userTurn.recorder, outcome);
+          } catch (completionError) {
+            diagnostics.warning("input completion persistence failed")(completionError);
+          }
+        }
+        await settleUnstartedFollowup(outcome);
+        const payload = { runId: params.runId, status: "error" as const, summary: renderedErr };
+        publishAfterCleanup = () => {
+          setGatewayDedupeEntries({
+            dedupe: params.context.dedupe,
+            keys: params.agentDedupeKeys,
+            session: captureJobSession(),
+            entry: diagnostics.forReplay({ ts: Date.now(), ok: false, payload, error }),
+          });
+          deferFinal([false, payload, error], {
+            runId: params.runId,
+            ...diagnostics.errorMeta(renderedErr),
+          });
+        };
+      };
+      const finishUndispatchedAbort = async () => {
+        const stopReason = prepared.activeRunAbort.entry?.adapter.abortStopReason?.trim() || "rpc";
+        const outcome = buildAgentRunTerminalOutcome({
+          status: "timeout",
+          stopReason,
+          timeoutPhase: "queue",
+          providerStarted: false,
         });
+        try {
+          await completeUserTurnProcessing(prepared.userTurn.recorder, outcome);
+        } catch (error) {
+          await finishFailure(error, false);
+          return;
+        }
+        await settleUnstartedFollowup(outcome);
+        publishAfterCleanup = () => {
+          const payload = projectWithdrawnAgentInput(
+            buildAbortedAgentPayload(params.runId, stopReason, {
+              agentId: params.activeSessionAgentId,
+            }),
+            readWithdrawnUserTurnInputId(prepared.userTurn.recorder),
+          );
+          setGatewayDedupeEntries({
+            dedupe: params.context.dedupe,
+            keys: params.agentDedupeKeys,
+            session: captureJobSession(),
+            entry: diagnostics.forReplay({ ts: Date.now(), ok: true, payload }),
+          });
+          deferFinal([true, payload, undefined], { runId: params.runId });
+        };
+      };
+
       let hostAdmittedActionCapability: string | undefined;
       try {
         if (prepared.activeRunAbort.controller.signal.aborted) {
@@ -289,7 +372,6 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
             context: params.context,
             signal: abortController.signal,
             assertCurrent: assertDispatchCurrent,
-            runSetupScript: params.client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
           });
           assertDispatchCurrent();
           workspaceOverride = resolveIngressWorkspaceOverrideForSessionRun({
@@ -297,21 +379,19 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
             workspaceDir: entry.spawnedWorkspaceDir,
             cwd: entry.spawnedCwd,
           });
-          preparedModelRuntimeLease = runtimeResources.use(
+          preparedModelRuntimeLease = runtimeResources.stack.use(
             await prepared.acquireWorkspaceModelRuntime(workspaceOverride),
           );
           assertDispatchCurrent();
-          replyDispatchRuntime = Object.freeze({
-            ...replyDispatchRuntime,
-            pluginGeneration: preparedModelRuntimeLease.pluginGeneration,
-          });
+          replyDispatchRuntime = adoptLeasedRuntimeGeneration(
+            replyDispatchRuntime,
+            preparedModelRuntimeLease,
+          );
         }
 
         let { message, execApprovalContinuationPromptRange } = prepared.userTurn;
         const execApprovalContinuationTranscriptPromptRange = execApprovalContinuationPromptRange;
 
-        // Admission owns plugin/settlement adoption; other inter-session work
-        // must leave the paused task's completion lifecycle with its owner.
         if (prepared.reactivateSubagent && params.resolvedSessionKey) {
           await reactivateCompletedSubagentSession({
             operatorAuthority: prepared.operatorAuthority,
@@ -373,8 +453,6 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
           groupSpace: params.groupSpace,
           currentThreadTs:
             prepared.resolvedThreadId != null ? String(prepared.resolvedThreadId) : undefined,
-          // A WebChat continuation addresses its own session, as chat.send does; keep that source
-          // so session-only delivery does not read as a target-less turn.
           currentChannelId:
             params.delivery.originMessageChannel === INTERNAL_MESSAGE_CHANNEL &&
             params.request.to?.trim() === params.resolvedSessionKey
@@ -405,7 +483,6 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
           sessionKey: params.resolvedSessionKey,
           sessionId: params.resolvedSessionId,
           delivery: params.delivery,
-          timeoutSeconds: prepared.timeoutSeconds,
         });
 
         const executionIdentitySpawnFacts = prepareAgentRunExecutionIdentityFacts(
@@ -413,7 +490,6 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
           runContext,
           prepared.operatorAuthority?.profileId,
         );
-        // Awaited routing can retire this owner before final dispatch.
         params.assertGatewayLifetimeCurrent?.();
         const callerContext = resolveChatSendCallerContext(params.client);
         const clientCaps = [...(callerContext.GatewayClientCaps ?? [])];
@@ -449,7 +525,9 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
               commandRuntimeContext: {
                 config: replyDispatchRuntime.config,
                 pluginGeneration: replyDispatchRuntime.pluginGeneration,
-                freshChild: params.freshChild,
+                ...(params.client?.internal?.agentRunTracking === "native_subagent"
+                  ? { nativeSubagentLaunch: true }
+                  : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
               ingressOpts: {
@@ -466,10 +544,12 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
                 to: params.delivery.resolvedTo,
                 sessionId: params.resolvedSessionId,
                 sessionKey: params.resolvedSessionKey,
+                oneShotCliRun:
+                  gatewayContext?.oneShotCliSessionKey !== undefined &&
+                  gatewayContext.oneShotCliSessionKey === params.resolvedSessionKey,
                 thinking: prepared.effectiveThinking,
                 deliver: params.delivery.deliver,
                 deliveryTargetMode: params.delivery.deliveryTargetMode,
-                // An unbound CLI turn must not acquire a provider from the internal delivery fallback.
                 channel: params.delivery.originMessageChannel
                   ? params.delivery.resolvedChannel
                   : undefined,
@@ -508,15 +588,19 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
                 bootstrapContextMode: params.request.bootstrapContextMode,
                 bootstrapContextRunKind: params.effectiveBootstrapContextRunKind,
                 toolsAllow: pluginSubagentToolsAllow,
+                senderPermissionMode:
+                  params.client?.internal?.agentToolCaller?.senderPermissionMode,
                 runtimePluginToolGrant,
                 trustedInternalHandoff: prepared.trustedInternalHandoff,
                 acpTurnSource: params.request.acpTurnSource,
+                configuredAcpTarget: prepared.configuredAcpTarget,
                 internalEvents: params.request.internalEvents,
                 runtimeContextFragments: prepared.userTurn.runtimeContextFragments,
                 inputProvenance: params.inputProvenance,
                 privateCompletion: prepared.userTurn.privateCompletion,
                 replyExpectation: prepared.userTurn.replyExpectation,
                 requesterOrigin: prepared.userTurn.requesterOrigin,
+                runtimePolicySessionKey: prepared.userTurn.runtimePolicySessionKey,
                 ...(hostAdmission?.replyOptional
                   ? { hostAdmittedReplyOptional: true as const }
                   : {}),
@@ -543,10 +627,13 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
                   if (!authority) {
                     throw new Error("agent run delegated authority was not admitted");
                   }
-                  // Sessionless runs intentionally have no abort-map owner. Their
-                  // prepared admission retains authority until agentCommand closes it.
                   if (prepared.activeRunAbort.registered) {
                     prepared.activeRunAbort.bindAgentRunDelegatedAuthority(authority);
+                    if (prepared.activeRunAbort.entry) {
+                      // Restart recovery resumes this run under the same ceiling.
+                      prepared.activeRunAbort.entry.adapter.permissionCeiling =
+                        admittedRunContext.executionGrant?.permissionCeiling;
+                    }
                   }
                 },
                 internalDeliverySuppressErrors:
@@ -631,7 +718,7 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
             revokeMessageActionTurnCapability(hostAdmittedActionCapability);
             await mediaCleanup;
           } finally {
-            publishAfterCleanup();
+            publishAfterCleanup?.();
           }
         }
       }
@@ -639,12 +726,12 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
     await (prepared.activeGatewayWorkAdmission
       ? prepared.activeGatewayWorkAdmission.run(execute)
       : execute());
+    executionSettled = true;
     deliverFinal?.();
   } finally {
     if (params.io.emitModelOutput) {
       modelRunOutputObservers.delete(prepared.operationalRunInstance);
     }
-    // Shutdown joins the execution through asynchronous runtime disposal, not just bookkeeping.
     try {
       prepared.releaseCallerAuthority?.();
       releaseGatewayRootContinuation?.();
@@ -652,6 +739,9 @@ async function executeAgentRun(params: StartAgentRunExecutionParams): Promise<vo
       if (!dispatched) {
         prepared.followupCompletion?.finishExecution(params.runId);
       }
+    }
+    if (executionSettled && runtimeDisposed) {
+      acknowledgeCleanup();
     }
   }
 }

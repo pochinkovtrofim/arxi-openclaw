@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionEndCause,
   CliBackendLiveSessionHandle,
@@ -15,13 +15,12 @@ import { buildAnthropicCliBackend } from "./cli-backend.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { executeClaudeCli } from "./cli.runtime.js";
 
-export function withClaudeCliTestDeadline(context: CliBackendExecuteContext) {
-  // Default deadlines belong to one request, not its reusable native session.
+export function withClaudeCliTestDeadline(context: CliBackendExecuteContextV2) {
   return { ...context, abortSignal: context.abortSignal ?? AbortSignal.timeout(10_000) };
 }
 
 export async function collectClaudeCli(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   secretInput?: Parameters<typeof executeClaudeCli>[1],
   execute = executeClaudeCli,
 ) {
@@ -44,9 +43,9 @@ export function createCliTestHarness(prefix = "openclaw-claude-stderr-") {
   return {
     async context(
       source: string,
-      overrides: Partial<CliBackendExecuteContext> = {},
+      overrides: Partial<CliBackendExecuteContextV2> = {},
       env: Record<string, string> = {},
-    ): Promise<CliBackendExecuteContext> {
+    ): Promise<CliBackendExecuteContextV2> {
       const root = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
       roots.push(root);
       const command = path.join(root, "claude.mjs");
@@ -68,6 +67,15 @@ export function createCliTestHarness(prefix = "openclaw-claude-stderr-") {
         modelId: "claude-sonnet-4-6",
         useResume: false,
         timeoutMs: 10_000,
+        worktrees: {
+          bindMcpToolCall: async ({ input }) => input,
+          create: async () => {
+            throw new Error("No worktrees in this probe.");
+          },
+          remove: async () => {
+            throw new Error("No worktrees in this probe.");
+          },
+        },
         requestToolPermission: async () => ({ behavior: "deny", message: "No tools." }),
         requestUserInput: async () => ({ status: "cancelled", message: "No input in this probe." }),
         ...overrides,
@@ -136,7 +144,7 @@ export function createCliTestHarness(prefix = "openclaw-claude-stderr-") {
 }
 
 export async function prepareClaudeCli(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   authCredential: { type: "token"; token: string } | { type: "api_key"; key: string },
 ) {
   const backend = buildAnthropicCliBackend();
@@ -149,7 +157,7 @@ export async function prepareClaudeCli(
   } as Parameters<NonNullable<typeof backend.prepareExecution>>[0])) as
     | (CliBackendPreparedExecution & { secretInput?: ClaudeCliSecretInput })
     | undefined;
-  const { execute, secretInput, cleanup } = prepared ?? {};
+  const { executeV2: execute, secretInput, cleanup } = prepared ?? {};
   if (!execute || !secretInput || !cleanup) {
     throw new Error("Expected provider-owned credential execution.");
   }
@@ -167,7 +175,6 @@ export function recordCredentialBuffers(input: ClaudeCliSecretInput) {
   return buffers;
 }
 
-// The transport joins its root and signal dispatch, not foreign descendant extinction.
 export async function waitForProcessExit(pids: number[], signal: AbortSignal): Promise<void> {
   while (pids.some(running)) {
     await waitForProcessTick(10, undefined, { signal });

@@ -87,7 +87,6 @@ const TOKEN_FAILURE_CODES = new Set([
   REGION_BLOCKED_CODE,
 ]);
 
-/** The one OpenAI auth error-text sanitizer: single line, no terminal controls, redacted, bounded. */
 export function normalizeTokenErrorSummary(value: unknown): string | undefined {
   const normalized = normalizeBoundedOptionalString(value, OAUTH_TOKEN_ERROR_SUMMARY_MAX_CHARS * 4);
   const text = normalized && sanitizeTerminalText(normalized.replace(/\s+/gu, " ")).trim();
@@ -99,10 +98,6 @@ export function normalizeTokenErrorSummary(value: unknown): string | undefined {
     : undefined;
 }
 
-/**
- * Sign-in failure for an OpenAI auth endpoint answer. `status` is absent when the request
- * itself failed. Refresh failures keep their own `oauthRefreshFailure` facts instead.
- */
 export function createOpenAISignInFailure(
   failure: { status?: number; code?: string; summary?: string; retryAfterMs?: number },
   rejected: "grant_rejected" | "device_code_denied" = "grant_rejected",
@@ -139,9 +134,7 @@ function buildTokenResponseFailure(params: {
   let body: Record<string, unknown> | undefined;
   try {
     body = asOptionalRecord(JSON.parse(params.text));
-  } catch {
-    // Non-JSON responses use the bounded generic message below.
-  }
+  } catch {}
   const error = asOptionalRecord(body?.error);
   const rawCode = normalizeOptionalString(
     error?.code ?? (typeof body?.error === "string" ? body.error : body?.code),
@@ -323,7 +316,6 @@ function readOpenAITokenResponse(
     return buildTokenResponseFailure({ response, operation, text, hostFacade });
   }
   const access = normalizeOptionalString(json.access_token);
-  // Sign-in responses may omit expires_in; the access token's own JWT expiry then applies.
   const expires =
     resolveOAuthTokenExpiresAt(json.expires_in) ??
     (operation === "exchange" && access ? resolveOpenAICodexAccessTokenExpiry(access) : undefined);

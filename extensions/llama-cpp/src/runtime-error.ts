@@ -1,3 +1,9 @@
+export function isLlamaCppModelCacheError(errorMessage: string): boolean {
+  return /^Model (?:is not cached|file is damaged or incomplete) at [^\r\n]+\. Run openclaw models auth login --provider llama-cpp --method (?:local to download and verify the model|local-media to download and verify the missing or invalid artifact)\.$/u.test(
+    errorMessage,
+  );
+}
+
 export function formatLlamaServerRuntimeError(error: unknown): Error {
   const cause = error instanceof Error ? error : new Error(String(error));
   const library = cause.message.match(/error while loading shared libraries: ([\w.+-]+):/u)?.[1];

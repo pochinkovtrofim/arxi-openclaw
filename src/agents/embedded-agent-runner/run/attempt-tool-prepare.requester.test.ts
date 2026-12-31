@@ -65,6 +65,7 @@ describe("tool hook requester", () => {
       attempt,
       agentDir: attempt.agentDir!,
       setup: createAttemptSetupFixture({ sandboxSessionKey: attempt.sessionKey! }),
+      skillEnv: undefined,
       markCoreToolStage: () => {},
       onYield: async () => {},
       runAbortController: new AbortController(),

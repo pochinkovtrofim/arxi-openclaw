@@ -3,9 +3,8 @@ import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
   isAgentRunRestartAbortReason,
 } from "../../agents/run-termination.js";
-import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
+import { sessionStoreWriterIdentities } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -18,6 +17,7 @@ import {
   consumeExpectedSessionWorkAdmission,
   type ExpectedExistingSessionConstraint,
 } from "../server-methods/agent-expected-session.js";
+import { awaitRestartResumeAnswered } from "../session-restart-resume-claims.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import type { AgentDedupeLifecycle } from "./agent-dedupe-lifecycle.js";
 import {
@@ -28,7 +28,6 @@ import {
   setAbortedAgentDedupeEntries,
 } from "./agent-dedupe.js";
 import { resolveAgentSessionWorkStartBlock } from "./agent-handler-helpers.js";
-import { awaitRestartResumeAnswered } from "../session-restart-resume-claims.js";
 import type { AgentTurnContext, AgentTurnIo } from "./types.js";
 
 export function createAgentAdmissionController(params: {
@@ -122,7 +121,6 @@ export function createAgentAdmissionController(params: {
     if (!resolvedSessionKey) {
       return undefined;
     }
-    // The work lease owns lifecycle interruption; committed request writes update this entry.
     const latestEntry = params.getSessionEntry();
     assertExpectedExistingSession({
       constraint: params.expectedSession,
@@ -147,7 +145,6 @@ export function createAgentAdmissionController(params: {
   };
 
   const interrupt = (reason?: Error) => {
-    // Draining an already-stopped admission must preserve its original cancellation reason.
     if (admittedRunAbort?.controller.signal.aborted) {
       return undefined;
     }
@@ -217,15 +214,13 @@ export function createAgentAdmissionController(params: {
         getAbortReason,
       }) ??
       (await beginSessionEffect({
+        producer: "agent-rpc",
         agentId: admissionAgentId(),
         target,
         sourceInput: admittedRunAbort?.entry?.input,
         isSettling,
         getAbortReason,
-        storeWriterIdentities:
-          parseAgentSessionKey(sessionKey) && normalizeStoreSessionKey(sessionKey) === sessionKey
-            ? [sessionKey]
-            : undefined,
+        storeWriterIdentities: sessionStoreWriterIdentities(sessionKey),
         assertAllowed: () => {
           assertAllowed(false);
         },
@@ -235,7 +230,6 @@ export function createAgentAdmissionController(params: {
         onInterrupt: interrupt,
       }));
     if (sessionKey) {
-      // A queued lifecycle mutation may finish before this lease is acquired.
       const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: params.context.getRuntimeConfig(),
         key: sessionKey,
@@ -283,9 +277,9 @@ export function createAgentAdmissionController(params: {
     hasOutcome: () =>
       Boolean(
         postAdmissionAbort ||
-          postAdmissionTimeout ||
-          postAdmissionSuperseded ||
-          postAdmissionRecovered,
+        postAdmissionTimeout ||
+        postAdmissionSuperseded ||
+        postAdmissionRecovered,
       ),
     getAdmission: () => admission,
     getAdmittedRunAbort: () => admittedRunAbort,

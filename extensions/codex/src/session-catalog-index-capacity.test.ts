@@ -217,7 +217,6 @@ async function reconcileAt(
     );
   }
   await fs.utimes(file, timestamp, timestamp);
-  // Exercise metadata authority independently of asynchronous watcher delivery.
   await fs.utimes(path.dirname(file), timestamp, timestamp);
   await index.reconcile();
 }
@@ -421,6 +420,23 @@ describe("projectCodexCatalogNativeThread string bounds", () => {
     ]);
     expect(page.rows[0]?.preview).toBe("First request");
   });
+});
+
+it("filters normalized titles by exact substring even when the characters overlap", async () => {
+  const index = catalog({
+    homeId: "resident-title-search",
+    readNative: async () => ({
+      rows: [
+        catalogRow("reversed", 2, { name: "321" }),
+        catalogRow("match", 1, { name: "Café 🗂 123" }),
+      ],
+    }),
+  });
+  await index.initialize();
+  for (const searchTerm of ["123", "CAFE\u0301 🗂"]) {
+    const page = await index.list({ limit: 64, searchTerm });
+    expect(page.sessions.map((session) => session.threadId)).toEqual(["match"]);
+  }
 });
 
 it("keeps post-mutation pages and title filters within the resident CPU budget", async () => {

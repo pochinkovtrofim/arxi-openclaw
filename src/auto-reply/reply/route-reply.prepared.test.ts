@@ -170,7 +170,7 @@ describe("prepared reply routing", () => {
     try {
       const delivery = createSessionEventReplyDelivery({
         ...scope,
-        options: { ...scope, deliveryContext: route },
+        options: { ...scope, source: "session", deliveryContext: route },
         signal: new AbortController().signal,
         target: () => undefined,
         route: () => route,
@@ -188,6 +188,25 @@ describe("prepared reply routing", () => {
     } finally {
       clearRuntimeConfigSnapshot();
     }
+  });
+
+  it("takes a session job's summary from the reply behind a status notice", async () => {
+    const scope = { agentId: "main", sessionKey: "agent:main:notice-first" };
+    const delivery = createSessionEventReplyDelivery({
+      ...scope,
+      options: { ...scope, source: "session", deliver: false },
+      signal: new AbortController().signal,
+      target: () => undefined,
+      route: () => undefined,
+      prepareCurrent: async () => {},
+      assertCurrent: () => {},
+      assertEffectCurrent: () => {},
+      sourceReplyDelivered: () => false,
+    });
+    await delivery.deliver({ text: "Workspace conflict", isStatusNotice: true }, "final");
+    expect(delivery.summary).toBeUndefined();
+    await delivery.deliver({ text: "Report sent." }, "final");
+    expect(delivery.summary).toBe("Report sent.");
   });
 
   it.each([

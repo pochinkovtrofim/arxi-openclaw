@@ -1,7 +1,6 @@
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureAuthProfileStore } from "../agents/auth-profiles.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveConfigForRead } from "../config/io.read-helpers.js";
 import {
   getAuthoredConfigSecretRef,
@@ -16,8 +15,6 @@ import { captureEnv } from "../test-utils/env.js";
 import { assertSecretOwnerAvailable } from "./runtime-degraded-state.js";
 import {
   activateSecretsRuntimeSnapshot,
-  getActiveSecretsRuntimeSnapshot,
-  preflightActiveSecretsRuntimeSnapshotRefresh,
   clearSecretsRuntimeSnapshot,
   prepareSecretsRuntimeSnapshot,
 } from "./runtime.js";
@@ -96,7 +93,6 @@ describe("secrets runtime snapshot core lanes", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
     clearSecretsRuntimeSnapshot();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   });
 
   it("resolves config env refs for core config surfaces", async () => {

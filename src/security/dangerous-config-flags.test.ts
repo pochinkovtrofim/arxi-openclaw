@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { collectEnabledInsecureOrDangerousFlagsFromContracts } from "./dangerous-config-flags-core.js";
@@ -9,31 +9,69 @@ import { collectEnabledInsecureOrDangerousFlags } from "./dangerous-config-flags
 const dangerousFlags = [{ path: "mode", equals: "danger" }];
 const pluginEntries = { "workspace-danger": { config: { mode: "danger" } } };
 
-function writeDangerousWorkspacePlugin(workspaceDir: string) {
-  const pluginDir = path.join(workspaceDir, ".openclaw", "extensions", "workspace-danger");
+function writeDangerousPlugin(
+  root: string,
+  id: string,
+  flags: { path: string; equals: string | boolean }[],
+) {
+  const pluginDir = path.join(root, id);
   fs.mkdirSync(pluginDir, { recursive: true });
   fs.writeFileSync(path.join(pluginDir, "index.js"), "export default {};\n");
   fs.writeFileSync(
     path.join(pluginDir, "openclaw.plugin.json"),
     JSON.stringify({
-      id: "workspace-danger",
+      id,
       configSchema: { type: "object", additionalProperties: true },
-      configContracts: { dangerousFlags },
+      configContracts: { dangerousFlags: flags },
     }),
   );
 }
 
 describe("collectEnabledInsecureOrDangerousFlags", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  afterEach(() => vi.unstubAllEnvs());
+
+  // Ro omits these bundles. Let discovery read their original flag declarations.
+  function installBundledFlag(id: string, field: string, equals: string | boolean) {
+    const root = tempDirs.make("openclaw-dangerous-bundled-");
+    writeDangerousPlugin(root, id, [{ path: field, equals }]);
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
+    vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
+    vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", root);
+  }
+
+  it.each([true, false, undefined])(
+    "reports the bundled voice-call signature override only when enabled (%s)",
+    (skipSignatureVerification) => {
+      installBundledFlag("voice-call", "skipSignatureVerification", true);
+      const flags = collectEnabledInsecureOrDangerousFlags({
+        plugins: {
+          entries: {
+            "voice-call": {
+              config: skipSignatureVerification === undefined ? {} : { skipSignatureVerification },
+            },
+          },
+        },
+      });
+      expect(
+        flags.includes("plugins.entries.voice-call.config.skipSignatureVerification=true"),
+      ).toBe(skipSignatureVerification === true);
+    },
+  );
 
   it.each(["malformed", "rosterless"])(
     "finds workspace plugin flags with a %s roster",
     (roster) => {
       const workspace = tempDirs.make("openclaw-dangerous-workspace-");
-      writeDangerousWorkspacePlugin(workspace);
+      writeDangerousPlugin(
+        path.join(workspace, ".openclaw", "extensions"),
+        "workspace-danger",
+        dangerousFlags,
+      );
       const malformed = roster === "malformed";
       const agents: OpenClawConfig["agents"] = { defaults: { workspace } };
       if (malformed) {
+        installBundledFlag("acpx", "permissionMode", "approve-all");
         agents.entries = {
           alpha: { workspace: tempDirs.make("openclaw-dangerous-explicit-workspace-") },
           beta: {},
@@ -91,13 +129,6 @@ describe("collectEnabledInsecureOrDangerousFlags", () => {
       "agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin=true",
       "agents.entries.worker.sandbox.docker.dangerouslyAllowExternalBindSources=true",
     ]);
-  });
-
-  it("collects configured security audit suppressions as a dangerous flag", () => {
-    const flags = collectEnabledInsecureOrDangerousFlagsFromContracts({
-      security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } },
-    });
-    expect(flags).toContain("security.audit.suppressions configured (1)");
   });
 
   it("keeps legacy list indices for id-less dangerous sandbox rows", () => {

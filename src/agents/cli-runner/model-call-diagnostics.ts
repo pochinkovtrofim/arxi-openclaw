@@ -1,4 +1,3 @@
-/** Trusted turn-level model-call diagnostics for the Claude Code CLI runtime. */
 import crypto from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -35,8 +34,6 @@ const FALLBACK_RESPONSE_RESERVE_BYTES = 16 * 1024;
 const MAX_CAPTURED_OUTPUT_MESSAGES = 200;
 const MAX_CAPTURED_OUTPUT_BLOCKS = 200;
 const TRUNCATED_CONTENT_SUFFIX = "...(truncated)";
-// One maximal tool-call block per envelope plus stopReason is the largest
-// structure possible under the shared 200-envelope/item caps.
 const MAX_CAPTURED_OUTPUT_STRUCTURE_BYTES = Buffer.byteLength(
   JSON.stringify(
     Array.from({ length: MAX_CAPTURED_OUTPUT_MESSAGES }, () => ({
@@ -116,8 +113,6 @@ function captureTextWithinBudget(
     budget.truncated = true;
     return undefined;
   }
-  // Escaped UTF-8 needs at least one byte per UTF-16 code unit. A value
-  // longer than the budget cannot fit, so only serialize its bounded prefix.
   if (value.length <= budget.remainingBytes) {
     const valueBytes = serializedStringContentBytes(value);
     if (valueBytes <= budget.remainingBytes) {
@@ -168,9 +163,6 @@ function assistantMessageHasText(message: Pick<ParsedAssistantMessage, "content"
   return message.content.some((block) => block?.type === "text" && block.text.length > 0);
 }
 
-// Claude's assistant envelopes can contain native tool arguments and opaque
-// thinking signatures. Keep only the visible response blocks OpenClaw can
-// represent accurately; external harness tool spans stay metadata-only.
 function parseClaudeAssistantMessage(message: unknown): ParsedAssistantMessage | undefined {
   if (!isRecord(message) || message.content === "") {
     return undefined;
@@ -321,8 +313,6 @@ export function createClaudeCliModelCallDiagnostics(params: {
   transport: "paired-node-cli" | "stdio" | "stdio-live";
   now?: () => number;
 }) {
-  // Listener registration is process-stable after plugin startup. This attempt-local
-  // snapshot avoids trace ids, capture buffers, and byte accounting when nobody consumes them.
   if (
     params.context.backendResolved.id !== "claude-cli" ||
     !areDiagnosticsEnabledForProcess() ||
@@ -380,8 +370,6 @@ export function createClaudeCliModelCallDiagnostics(params: {
       MAX_CAPTURED_OUTPUT_STRUCTURE_BYTES -
       TRUNCATED_CONTENT_SUFFIX_BYTES -
       FALLBACK_RESPONSE_RESERVE_BYTES,
-    // One item stays available for the truncation marker; one more is held
-    // separately for the final visible fallback until normal text arrives.
     remainingItems: MAX_CAPTURED_OUTPUT_BLOCKS - 2,
     fallbackReserveBytes: FALLBACK_RESPONSE_RESERVE_BYTES,
     fallbackReserveItems: 1,
@@ -395,6 +383,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
   let firstCliOutputAt: number | undefined;
   let observedUsage: CliUsage | undefined;
   let observedTerminalUsage: CliUsage | undefined;
+  let readCurrentUsage: (() => CliUsage | undefined) | undefined;
   let requestSentAt: number | undefined;
   const startupStages: Array<{ name: string; startedAt: number; endedAt: number }> = [];
   const reportedPostSendStages = new Set<string>();
@@ -693,6 +682,9 @@ export function createClaudeCliModelCallDiagnostics(params: {
         capturedAssistantMessages.push(normalized);
       }
     },
+    bindUsageReader: (read: () => CliUsage | undefined): void => {
+      readCurrentUsage = read;
+    },
     observeUsage: (usage: CliUsage, terminal: boolean): void => {
       observedUsage = usage;
       if (terminal) {
@@ -742,7 +734,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
             diagnosticErrorCategory(error),
           ...(failureKind ? { failureKind } : {}),
           ...sizeTimingFields(),
-          ...usageField(observedTerminalUsage ?? observedUsage),
+          ...usageField(readCurrentUsage?.() ?? observedTerminalUsage ?? observedUsage),
         },
         privateData({
           modelContent: completedModelContent(),

@@ -30,9 +30,8 @@ function declaredConfig(
   return { models: { providers: { [provider]: providerConfig } } };
 }
 
-const vendorWireId = "arcee-ai/trinity-large-thinking";
 it.each([
-  ["arcee", "trinity-large-thinking", vendorWireId, vendorWireId],
+  ["openai", "gpt-5.4-codex", "gpt-5.4", "gpt-5.4"],
   ["openai", "gpt-5.6-luna", "gpt-5.6-luna", "gpt-5.6-luna-2026-08-02"],
 ])(
   "keeps %s/%s wire equivalents from producing a model-switch fact",

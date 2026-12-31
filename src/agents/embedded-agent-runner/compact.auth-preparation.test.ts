@@ -25,7 +25,7 @@ const { compactEmbeddedAgentSession, compactEmbeddedAgentSessionDirect } =
   await loadCompactHooksHarness();
 const [
   { upsertSessionEntryCore },
-  { ensureAuthProfileStoreWithoutExternalProfiles },
+  { applyAuthHeaderOverride, ensureAuthProfileStoreWithoutExternalProfiles },
   { AsyncWorkScope },
   { prepareProviderRuntimeAuth },
   { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot },
@@ -105,7 +105,7 @@ it.each(["lookup", "hook", "allowed"] as const)(
         model: "gpt-primary",
         trigger: "budget",
         abortSignal: controller.signal,
-        config: { agents: { defaults: { compaction: { model: "openai/gpt-primary" } } } },
+        config: {},
       }),
     );
     expect(getApiKeyForModelMock).toHaveBeenCalled();
@@ -124,6 +124,42 @@ it.each(["lookup", "hook", "allowed"] as const)(
     }
   },
 );
+
+it("keeps the configured credential for compaction when a provider only quotes prices", async () => {
+  const baseParams = await prepareCompactionParams();
+  getApiKeyForModelMock.mockResolvedValue({
+    apiKey: "lookup-fixture-key",
+    mode: "api-key",
+    source: "compaction auth fixture",
+  });
+  vi.mocked(prepareProviderRuntimeAuth).mockResolvedValueOnce({
+    apiKey: "lookup-fixture-key",
+    exchanged: false,
+    fallbackPricing: {
+      provider: "openai",
+      modelId: "gpt-primary",
+      baseUrl: "https://provider.example/v1",
+      rates: { input: 1 },
+    },
+  });
+  vi.mocked(applyAuthHeaderOverride).mockClear();
+  const config = {};
+  const result = await runOwnedCompaction(() =>
+    compactEmbeddedAgentSessionDirect({
+      ...baseParams,
+      provider: "openai",
+      model: "gpt-primary",
+      trigger: "budget",
+      config,
+    }),
+  );
+  expect(result.ok).toBe(true);
+  expect(applyAuthHeaderOverride).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    expect.objectContaining({ apiKey: "lookup-fixture-key" }),
+    config,
+  );
+});
 
 it.each([false, true])(
   "retains sandbox placement through queued engine preparation (revoked=%s)",
@@ -197,16 +233,14 @@ it.each(["direct", "queued"] as const)(
     vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
     const params = {
       ...baseParams,
-      provider: "openai",
-      model: "gpt-primary",
+      provider: "summary",
+      model: "compact-model",
       trigger: "budget" as const,
       forcePreflight: true,
-      preflightRequired: true,
       config: {
         agents: {
           defaults: {
-            model: { primary: "openai/gpt-primary", fallbacks: ["openai/gpt-fallback"] },
-            compaction: { model: "summary/compact-model" },
+            model: { primary: "summary/compact-model", fallbacks: ["openai/gpt-fallback"] },
           },
         },
       },
@@ -292,9 +326,6 @@ it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async 
       authProfileIdSource: sessionPin ? "user" : undefined,
       runtimeAuthPlan,
       trigger: "budget",
-      forcePreflight: true,
-      preflightRequired: true,
-      preflightCompactionTrigger: "transcript_bytes",
       config: {
         agents: {
           defaults: {

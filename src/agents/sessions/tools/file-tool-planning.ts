@@ -34,12 +34,7 @@ async function planInline(input: FileToolPlanningRequest): Promise<FileToolPlann
   const { prepareFileWriteDiff } = await import("./file-diff.js");
   return {
     kind: "write",
-    receipt: prepareFileWriteDiff({
-      path: input.path,
-      content: input.content,
-      beforeText: input.beforeText,
-      created: input.created,
-    }),
+    receipt: prepareFileWriteDiff(input),
   };
 }
 

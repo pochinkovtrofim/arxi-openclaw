@@ -1,6 +1,7 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createGatedToolFactory } from "./code-mode-concurrency.test-support.js";
+import { shippedCodeModeExecutors } from "./code-mode-executors.test-support.js";
 import type { CodeModeNamespaceDescriptor } from "./code-mode-namespaces.js";
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "./code-mode.js";
 import {
@@ -127,6 +128,19 @@ describe("headless Code Mode", () => {
     } finally {
       await resetCodeModeTestState();
     }
+  });
+
+  it("uses Code Mode search defaults without an embedded chat profile", async () => {
+    const tools = Array.from({ length: 9 }, (_, index) =>
+      fakeTool(`fixture_${index}`, async () => jsonResult({})),
+    );
+    const result = await complete(
+      tools,
+      `return [(await catalog.search("fixture")).length,
+               (await catalog.search("fixture", { limit: 9 })).length];`,
+    );
+    expect(result.value).toEqual([8, 9]);
+    expectToolCalls(0, ...tools);
   });
 
   it("completes multi-round tool calls without publishing active runs", async () => {
@@ -315,7 +329,7 @@ describe("headless Code Mode", () => {
     expect(result.error).toContain("module access is disabled");
   });
 
-  it.each(["node", "quickjs"] as const)(
+  it.each(shippedCodeModeExecutors)(
     "%s injects detached, normalized, deeply frozen trigger state",
     async (executor) => {
       const state = {
@@ -451,7 +465,6 @@ describe("headless Code Mode", () => {
   it.each([false, true])("enforces the wall deadline with abortable tool=%s", async (abortable) => {
     const fixture = deadlineFixture(abortable ? 30_000 : null, 15_000, abortable);
 
-    // Advance the shared deadline only after the real worker reaches the tool leg.
     await fixture.started.promise;
     await vi.advanceTimersByTimeAsync(15_000);
     const result = expectFailed(await fixture.result);

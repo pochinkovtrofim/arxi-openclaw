@@ -38,9 +38,19 @@ const storage = {
   },
 };
 
+const googleProviders = ["google", "google-gemini-cli", "google-vertex"];
+const google: ManifestPlugin = {
+  id: "google",
+  channels: [],
+  origin: "bundled",
+  enabledByDefault: true,
+  providers: googleProviders,
+  autoEnableWhenConfiguredProviders: googleProviders,
+};
+
 afterAll(resetPluginAutoEnableTestState);
 
-it.each<[string, OpenClawConfig]>([
+it.each<[string, OpenClawConfig, ManifestPlugin[]?]>([
   [
     "OpenAI model selection",
     {
@@ -56,9 +66,14 @@ it.each<[string, OpenClawConfig]>([
   [
     "Google auth",
     { auth: { profiles: { "google:default": { provider: "google", mode: "api_key" } } } },
+    [google],
   ],
-])("keeps bundled default activation implicit on reload after %s", (_label, sourceConfig) => {
-  const candidate = resolveGatewayReloadPluginActivationCandidate({ sourceConfig, env });
+])("keeps bundled default activation implicit on reload after %s", (_label, config, plugins) => {
+  const candidate = resolveGatewayReloadPluginActivationCandidate({
+    sourceConfig: config,
+    env,
+    manifestRegistry: plugins && makeRegistry(plugins),
+  });
   expect(candidate.plugins).toBeUndefined();
 });
 
@@ -84,7 +99,7 @@ it.each<OpenClawConfig>([
   { auth: { profiles: { "google:default": { provider: "google", mode: "api_key" } } } },
   { models: { providers: { google: { baseUrl: "https://example.test", models: [] } } } },
 ])("auto-enables Google from auth or provider config: %j", (config) => {
-  expectEnabled(restricted(config), "google");
+  expectEnabled(restricted(config, [google]), "google");
 });
 
 it("reads configured models once across provider claims and skips auth profiles without claims", () => {

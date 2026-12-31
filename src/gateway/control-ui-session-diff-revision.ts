@@ -5,22 +5,21 @@ import nodePath from "node:path";
 import { unavailableDiffRevision, type DiffReadTiming } from "../infra/diff-read-timing.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { GIT_USAGE_EXIT_CODE, resolveLegacyGitSystemFiles } from "../infra/git-attribute-files.js";
+import { createGitCommandError } from "../infra/git-exec.js";
 import type { GitReadOperations } from "../infra/git-read-operations.js";
-import {
-  findGitRoot,
-  readGitMetadataDirectories,
-  readGitMetadataPrefix,
-} from "../infra/git-root.js";
+import { readGitMetadataPrefix } from "../infra/git-root.js";
 import { gitFilesystemEnvironmentRevision } from "../infra/git-worker-context.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import { gitOutput, runPullRequestGit } from "./control-ui-session-prs-landing.js";
+import {
+  readSessionGitDiffMetadata,
+  runSessionGitDiscovery,
+} from "../sessions/session-git-checkout.js";
+import { gitOutput } from "./control-ui-session-prs-landing.js";
 
 type GitInstallationFiles = { revision: string; config: string[]; attributes: string[] };
-// One installation per worker; environment or executable replacement retires its discovery.
 let gitInstallationFiles:
   | { key: string; promise: Promise<GitInstallationFiles | null> }
   | undefined;
-// Worker retirement drops these bounded observations of externally owned checkouts.
 const smallDiffRevisions = new Map<
   string,
   {
@@ -29,11 +28,16 @@ const smallDiffRevisions = new Map<
   }
 >();
 
-async function readGitInstallationFiles(
+export async function readGitInstallationFiles(
   root: string,
   environment: string,
+  gitSearchPath?: string,
 ): Promise<GitInstallationFiles | null> {
-  const executable = resolveExecutablePath("git", { cwd: root, useCache: false });
+  const executable = resolveExecutablePath("git", {
+    cwd: root,
+    useCache: false,
+    env: gitSearchPath === undefined ? process.env : { PATH: gitSearchPath },
+  });
   if (!executable) {
     return null;
   }
@@ -47,63 +51,67 @@ async function readGitInstallationFiles(
   if (gitInstallationFiles?.key !== key) {
     const promise = Promise.allSettled(
       (["GIT_CONFIG_SYSTEM", "GIT_ATTR_SYSTEM"] as const).map(async (variable) => {
-        const result = await runPullRequestGit(root, ["var", variable], {
+        const result = await runSessionGitDiscovery(root, ["var", variable], {
           maxOutputBytes: 64 * 1024,
           terminateOnOutputLimit: true,
         });
         if (result.termination === "exit" && result.code === GIT_USAGE_EXIT_CODE) {
           return resolveLegacyGitSystemFiles(variable, async ([, ...args]) => {
-            const probe = await runPullRequestGit(root, args);
+            const probe = await runSessionGitDiscovery(root, args);
             return probe.termination === "exit" && !probe.stdoutTruncatedBytes
               ? probe
               : { code: null, stdout: "" };
           });
         }
-        // Known disabled paths have no diagnostics.
-        if (
-          result.termination === "exit" &&
-          result.code === 1 &&
-          !result.stdout.trim() &&
-          !result.stderr.trim()
-        ) {
+        if (result.termination !== "exit") {
+          throw createGitCommandError("git var", result);
+        }
+        if (result.code === 1 && !result.stdout.trim() && !result.stderr.trim()) {
           return [];
         }
         const paths = result.stdout.replace(/\n$/, "").split("\n").filter(Boolean);
-        return result.termination === "exit" &&
-          result.code === 0 &&
+        return result.code === 0 &&
           !result.stdoutTruncatedBytes &&
           paths.every((file) => nodePath.isAbsolute(file))
           ? paths
           : null;
       }),
-    )
-      .then((probes) => {
-        const [config, attributes] = probes.map((probe) => {
-          if (probe.status === "rejected") {
-            throw probe.reason;
-          }
-          return probe.value;
-        });
-        return config && attributes ? { revision: key, config, attributes } : null;
-      })
-      .catch((error: unknown) => {
-        if (gitInstallationFiles?.key === key) {
-          gitInstallationFiles = undefined;
+    ).then((probes) => {
+      const [config, attributes] = probes.map((probe) => {
+        if (probe.status === "rejected") {
+          throw probe.reason;
         }
-        throw error;
+        return probe.value;
       });
+      return config && attributes ? { revision: key, config, attributes } : null;
+    });
     gitInstallationFiles = { key, promise };
   }
-  return await gitInstallationFiles.promise;
+  const entry = gitInstallationFiles;
+  let files: GitInstallationFiles | null = null;
+  try {
+    files = await entry.promise;
+    return files;
+  } finally {
+    if (!files && gitInstallationFiles === entry) {
+      gitInstallationFiles = undefined;
+    }
+  }
 }
 
-/** Git owns ignored paths and index refreshes; observe only its changed-file inventory. */
 export async function readCheckoutDiffRevision(
   cwd: string,
-  previousPaths: string[] = [],
-  summaryOnly = false,
+  {
+    paths: previousPaths = [],
+    summaryOnly = false,
+    refreshIndex = false,
+    workspaceRoot,
+    checkWorkspaceGitDir,
+  }: Pick<
+    GitReadOperations["checkout.revision"]["input"],
+    "paths" | "summaryOnly" | "refreshIndex" | "workspaceRoot" | "checkWorkspaceGitDir"
+  > = {},
   timing?: DiffReadTiming,
-  refreshIndex = false,
 ): Promise<GitReadOperations["checkout.revision"]["output"]> {
   const environment = createHash("sha256")
     .update(
@@ -114,24 +122,21 @@ export async function readCheckoutDiffRevision(
       ),
     )
     .digest("hex");
-  // Reused workers may have an older environment; Windows path translation retains native reads.
   if (environment !== gitFilesystemEnvironmentRevision()) {
     return unavailableDiffRevision(timing, "no-revision-environment");
   }
   if (process.platform === "win32") {
     return unavailableDiffRevision(timing, "no-revision-platform");
   }
-  // Diff collection accepts nested/aliased cwd paths; validate the same physical checkout.
-  const root = findGitRoot(fs.realpathSync(cwd));
-  if (!root) {
-    return unavailableDiffRevision(timing, "no-revision-metadata");
-  }
-  const directories = readGitMetadataDirectories(root);
+  const directories = readSessionGitDiffMetadata({ cwd, workspaceRoot, checkWorkspaceGitDir });
   if (!directories) {
     return unavailableDiffRevision(timing, "no-revision-metadata");
   }
-  const { gitDir, commonDir } = directories;
+  const { physicalRoot: root, gitDir, commonDir, workspaceGitDir } = directories;
   const hash = createHash("sha256").update(environment);
+  if (workspaceGitDir !== undefined) {
+    hash.update(JSON.stringify(workspaceGitDir));
+  }
   let remaining = 10_000;
   const oversized = () => {
     if (timing) {
@@ -183,7 +188,6 @@ export async function readCheckoutDiffRevision(
     if (!observe(directory)?.isDirectory()) {
       return;
     }
-    // Inventory first: oversized trees cannot yield a revision, so do not stat/hash their files.
     const pendingDirectories = [directory];
     const files: string[] = [];
     for (const parent of pendingDirectories) {
@@ -202,7 +206,6 @@ export async function readCheckoutDiffRevision(
     }
   };
   for (const file of directories.paths) {
-    // Index lock/rename and ignored output change directory stamps, not identity.
     observe(file, false, hash, true);
   }
   const home = process.env.HOME ?? os.homedir();
@@ -244,9 +247,7 @@ export async function readCheckoutDiffRevision(
     hasSparseCheckoutConfig ||= /sparsecheckout/i.test(config);
   }
   if (hasExcludesFile) {
-    // Git owns precedence, quoting and ~/ expansion; the external ignore file
-    // must invalidate both the filesystem memo and the semantic revision.
-    const excludes = await runPullRequestGit(root, [
+    const excludes = await runSessionGitDiscovery(root, [
       "config",
       "--null",
       "--path",
@@ -278,7 +279,6 @@ export async function readCheckoutDiffRevision(
       walk(nodePath.join(directory, child));
     }
   }
-  // Object IDs are immutable; directory stamps capture newly hydrated loose objects/packs.
   const objects = nodePath.join(commonDir, "objects");
   if (observe(nodePath.join(objects, "info/alternates"))) {
     return unavailableDiffRevision(timing, "no-revision-alternates");
@@ -290,13 +290,9 @@ export async function readCheckoutDiffRevision(
       observe(nodePath.join(objects, child));
     }
   }
-  // Preserve the zero-Git path for small idle checkouts. Any filesystem churn
-  // revalidates through Git; only Git's semantic revision invalidates the diff.
   const semanticBudget = remaining;
   const fingerprint = (() => {
     try {
-      // Sparse configuration can pair a large index with a small working tree.
-      // Otherwise skip likely oversized censuses; Git still establishes freshness.
       if (
         !summaryOnly &&
         !hasSparseCheckoutConfig &&
@@ -326,7 +322,6 @@ export async function readCheckoutDiffRevision(
           }
         }
       }
-      // Keep the parent census budget, but let Git own opaque repositories' state.
       if (hasNestedRepository) {
         return undefined;
       }
@@ -338,13 +333,10 @@ export async function readCheckoutDiffRevision(
       }
       return stamp.digest("hex");
     } catch (error) {
-      // Optional memo admission must not disable the semantic revision.
       return unavailableDiffRevision(timing, undefined, error);
     }
   })();
   remaining = semanticBudget;
-  // Oversized summaries already allow a 10-second fallback. A full status scan
-  // on each poll costs more than that retained summary; full diffs require freshness.
   if (fingerprint === null && summaryOnly) {
     return null;
   }
@@ -361,10 +353,9 @@ export async function readCheckoutDiffRevision(
     smallDiffRevisions.set(memoKey, memo);
     return memo.revision;
   }
-  const status = await runPullRequestGit(
+  const status = await runSessionGitDiscovery(
     root,
     [
-      // Managed checkouts retain verified stat data so the diff need not hash it again.
       ...(refreshIndex ? [] : ["--no-optional-locks"]),
       "status",
       "--porcelain=v2",
@@ -404,14 +395,12 @@ export async function readCheckoutDiffRevision(
       untrackedSet.update(file).update("\0");
       untrackedPaths.push(file);
     } else {
-      // Porcelain v2 preserves index object/mode identity without index stat-cache bytes.
       const entry = /^1 (..) (....) (\d+) (\d+) (\d+) ([a-f0-9]+) ([a-f0-9]+) (.*)$/su.exec(record);
       if (!entry) {
         return unavailableDiffRevision(timing, "no-revision-unmerged");
       }
       file = entry[8]!;
       if (entry[2] !== "N...") {
-        // The changed-commit flag alone cannot distinguish two non-index commits.
         const submoduleHead = await gitOutput(nodePath.join(root, file), [
           "rev-parse",
           "--verify",
@@ -428,14 +417,11 @@ export async function readCheckoutDiffRevision(
       worktreeMtime.update(JSON.stringify([file, entry[1]![1], entry[2], entry[5]]));
     }
     paths.add(file);
-    // Untracked repositories are opaque directory rows; gitlinks expose their
-    // dirtiness above. Neither publishes nested working-tree file contents.
     observe(nodePath.join(root, file), true, worktreeMtime);
   }
   const worktreeStatus = cleanHead
     ? { root, head: cleanHead, clean: paths.size === 0, untrackedPaths }
     : undefined;
-  // Clean committed previews still depend on file type and hardlink eligibility.
   for (const file of previousPaths.toSorted()) {
     if (!paths.has(file)) {
       const stat = readStat(nodePath.join(root, file));
@@ -443,7 +429,6 @@ export async function readCheckoutDiffRevision(
       paths.add(file);
     }
   }
-  // Displayed paths also depend on ignored attribute files in parent directories.
   const attributes = new Set([nodePath.join(root, ".gitattributes")]);
   for (const file of paths) {
     let directory = nodePath.dirname(nodePath.join(root, file));

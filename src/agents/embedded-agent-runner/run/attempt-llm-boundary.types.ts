@@ -5,6 +5,7 @@ export type UserTranscriptContext = {
   runtimeMessage: AgentMessage;
   transcriptMessage: AgentMessage;
   recorder?: UserTurnTranscriptRecorder;
+  timestampedExcerpt?: string;
 };
 
 export type CurrentUserTimestampMatch = {
@@ -15,6 +16,7 @@ export type CurrentUserTimestampMatch = {
 };
 
 export type LlmBoundaryOptions = {
+  supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   timezone?: string;
   includeTimestamp?: boolean;

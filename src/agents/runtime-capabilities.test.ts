@@ -1,8 +1,16 @@
-// Verifies runtime channel capabilities derived from channel account config.
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as conversation from "../channels/conversation-resolution.js";
 import { resolveRuntimeChannelPromptContext } from "./runtime-capabilities.js";
 
 describe("resolveRuntimeChannelPromptContext", () => {
+  beforeEach(() => {
+    vi.spyOn(conversation, "supportsThreadBindingSpawn").mockImplementation(
+      (channel) => channel === "discord",
+    );
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it("advertises markdown details for internal webchat", () => {
     expect(resolveRuntimeChannelPromptContext({ channel: "webchat" }).runtimeCapabilities).toEqual([
       "markdownDetails",

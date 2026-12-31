@@ -107,13 +107,11 @@ beforeEach(async () => {
 afterEach(async () => {
   testState.agentsConfig = undefined;
   resetConfigRuntimeState();
-  // Vitest can finish a timed-out case while its provider is still awaiting a fixture gate.
   for (const release of providerGateReleases) {
     release();
   }
   providerGateReleases.clear();
   await drainRetainedOpenAiEmbeddingProviders();
-  // Pending cleanup must consume its implementation before queued fixture behavior is reset.
   [createProvider, embedBatch, closeProvider].forEach((mock) => mock.mockReset());
   Reflect.set(openAiAdapter, "transport", "remote");
   clearEmbeddingProviders();
@@ -453,7 +451,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     );
   });
 
-  it("enforces trusted-proxy embedding scopes before provider work", async () => {
+  it("enforces trusted-proxy embedding scopes and agent access before provider work", async () => {
     await withEnvAsync(
       { OPENCLAW_GATEWAY_TOKEN: undefined, OPENCLAW_GATEWAY_PASSWORD: undefined },
       async () => {
@@ -462,6 +460,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
         testState.gatewayAuth = auth;
         let server: Awaited<ReturnType<typeof startOpenAiCompatGatewayServer>> | undefined;
         try {
+          testState.agentsConfig = { ownership: "explicit", entries: { main: {}, beta: {} } };
           await writeEmbeddingConfig({
             gateway: {
               auth,
@@ -470,7 +469,11 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
                 default: "reader",
                 definitions: {
                   reader: { agents: "*", scopes: ["operator.read"], sessions: { others: "view" } },
-                  writer: { agents: "*", scopes: ["operator.write"], sessions: { others: "view" } },
+                  writer: {
+                    agents: ["main"],
+                    scopes: ["operator.write"],
+                    sessions: { others: "view" },
+                  },
                 },
               },
             },
@@ -486,7 +489,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
           for (const role of ["reader", "writer"]) {
             setUserProfileRole(ensureProfileForEmail(`${role}@embeddings.example.test`).id, role);
           }
-          const proxyPost = (role: "reader" | "writer", override?: string) =>
+          const proxyPost = (role: "reader" | "writer", override?: string, model?: string) =>
             fetch(`http://127.0.0.1:${portClaim.port}/v1/embeddings`, {
               method: "POST",
               headers: {
@@ -497,7 +500,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
                 "x-openclaw-scopes": role === "reader" ? "operator.read" : "operator.write",
                 ...(override ? { "x-openclaw-model": override } : {}),
               },
-              body: embeddingBody(),
+              body: embeddingBody({ model: model ?? "openclaw/main" }),
             });
           createProvider.mockClear();
           embedBatch.mockClear();
@@ -510,6 +513,13 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
           expect(await denied.json()).toMatchObject({
             error: { type: "forbidden", message: "missing scope: operator.write" },
           });
+          const excludedAgent = await proxyPost("writer", undefined, "openclaw/beta");
+          expect(excludedAgent.status).toBe(403);
+          expect(await excludedAgent.json()).toMatchObject({
+            error: { type: "forbidden", message: expect.stringContaining('agent "beta"') },
+          });
+          expect(createProvider).not.toHaveBeenCalled();
+          expect(embedBatch).not.toHaveBeenCalled();
           await expectDefaultResponse(await proxyPost("writer"));
           expect(createProvider).toHaveBeenCalledOnce();
           expect(embedBatch).toHaveBeenCalledOnce();
@@ -643,7 +653,6 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
       registerEmbeddingProvider({ ...openAiAdapter, id: "local", transport: "local" });
       createProvider.mockResolvedValueOnce(makeProvider({ id: "local", model: "local-embed" }));
     }
-    // Concurrent provider admission needs distinct connections; each socket owns serial requests.
     const request = (input: string, model: string) =>
       post(
         { input },

@@ -17,12 +17,13 @@ import {
   setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
 import { currentGitHubPublicationConfig } from "./github-publication-availability.js";
-import { prepareGitHubPublicationRequesterV2 } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import { readRepositoryGitHubPublicationFixture as readRepositoryGitHubPublication } from "./github-publication-store.test-support.js";
 import { readGitHubPublicationRequest } from "./github-publication-store.worker.js";
 import {
   BRANCH,
   NEW_HEAD,
+  commandResult,
   createRealPublicationWorkspace,
   createTestGitHubPublicationCoordinator,
   overrideCommands,
@@ -70,6 +71,17 @@ export const publicationPullRequest = (
   baseRef: "main",
   ...overrides,
 });
+
+export function publicationContributors(headRefOid: string, accountIds: number[]) {
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  const commit = {
+    id: "commit-node",
+    authors: { nodes: accountIds.map((databaseId) => ({ user: { databaseId } })), pageInfo },
+    committer: { user: { databaseId: 42 } },
+  };
+  const pullRequest = { headRefOid, commits: { nodes: [{ commit }], pageInfo } };
+  return commandResult(JSON.stringify({ data: { repository: { pullRequest } } }));
+}
 
 export function createPublicationRepositories(fork = false) {
   const baseRepo = {
@@ -147,7 +159,7 @@ export async function createGitHubPublicationRequesterFixture(params: {
     getCommittedRuntimeConfig: params.getCommittedRuntimeConfig ?? currentGitHubPublicationConfig,
   };
   const session = { sessionKey: params.sessionKey, agentId: params.agentId };
-  const captured = await prepareGitHubPublicationRequesterV2({ client, context }, session);
+  const captured = await admitGitHubPublicationRequester(session, { request: { client, context } });
   onTestFinished(captured.release);
   return { ...captured, client, context, session };
 }
@@ -195,7 +207,9 @@ async function createRequesterPolicySources(
   const publishedTitles: string[] = [];
   const publishedBodies: string[] = [];
   const externalWrites: string[] = [];
+  const hooks: { onCommand?: (argv: readonly string[]) => void } = {};
   overrideCommands((argv, input) => {
+    hooks.onCommand?.(argv);
     if (argv.includes("push") || argv.includes("POST") || argv.includes("graphql")) {
       externalWrites.push(argv.join(" "));
     }
@@ -218,6 +232,7 @@ async function createRequesterPolicySources(
     publishedTitles,
     publishedBodies,
     externalWrites,
+    hooks,
     async revoke() {
       await setCanonicalUserProfileRole(guestProfile, "revoked");
       invalidateOperatorRolePolicy(guestProfile);

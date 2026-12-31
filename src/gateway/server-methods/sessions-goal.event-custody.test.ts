@@ -87,10 +87,6 @@ vi.mock("./gateway-client-identity.js", () => ({
   gatewayClientSessionCreator: () => ({ type: "human", id: "operator" }),
 }));
 vi.mock("./session-change-event.js", () => ({ emitSessionsChanged: edge.emit }));
-// mock-isolation: Fingerprinting must not create a process device identity.
-vi.mock("./session-goal-request.js", () => ({
-  fingerprintSessionGoalRequest: () => "fingerprint",
-}));
 
 const result = () => ({ operationId: "operation-id", status: "updated" });
 
@@ -131,7 +127,7 @@ it.each([false, true])(
     edge.mutate.mockImplementation(async () => {
       await committed.promise;
       order.push("commit");
-      return { replayed: false, sessionEntry: edge.target.entry, result: result() };
+      return { sessionEntry: edge.target.entry, result: result() };
     });
     edge.record.mockImplementation(() => {
       order.push("event-start");
@@ -157,10 +153,10 @@ it.each([false, true])(
   },
 );
 
-it("replies to a durable replay without issuing another event or projection change", async () => {
-  edge.mutate.mockResolvedValue({ replayed: true, result: result() });
+it("replies to an unchanged Goal without issuing another event or projection change", async () => {
+  edge.mutate.mockResolvedValue({ result: result() });
   const { pending, respond } = invoke();
   await pending;
-  expect(respond).toHaveBeenCalledWith(true, { ...result(), replayed: true }, undefined);
+  expect(respond).toHaveBeenCalledWith(true, result(), undefined);
   expect([edge.record, edge.emit].map((mock) => mock.mock.calls)).toEqual([[], []]);
 });

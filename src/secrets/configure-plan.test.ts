@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import {
   buildTalkTestProviderConfig,
   TALK_TEST_PROVIDER_API_KEY_PATH,
   TALK_TEST_PROVIDER_ID,
 } from "../test-utils/talk-test-provider.js";
+import * as channelContracts from "./channel-contract-api.js";
+import { createChannelSecretTargetRegistryEntries } from "./channel-secret-basic-runtime.js";
 import {
   buildConfigureCandidatesForScope,
   buildSecretsConfigurePlan,
@@ -32,7 +34,22 @@ describe("secrets configure plan helpers", () => {
     expect(changes.deletes).toEqual(["legacy"]);
   });
 
-  it("captures existing refs for prefilled configure prompts", () => {
+  it("captures existing refs for prefilled configure prompts", ({ onTestFinished }) => {
+    // Ro omits Nostr. Supply only its target declaration, keeping real Telegram discovery.
+    const load = channelContracts.loadChannelSecretContractApi;
+    const spy = vi
+      .spyOn(channelContracts, "loadChannelSecretContractApi")
+      .mockImplementation((params) =>
+        params.channelId === "nostr"
+          ? {
+              secretTargetRegistryEntries: createChannelSecretTargetRegistryEntries({
+                channelKey: "nostr",
+                channel: ["privateKey"],
+              }),
+            }
+          : load(params),
+      );
+    onTestFinished(() => spy.mockRestore());
     const candidates = buildConfigureCandidatesForScope({
       config: {
         ...buildTalkTestProviderConfig(envRef("TALK_API_KEY")),

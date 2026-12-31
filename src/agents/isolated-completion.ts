@@ -3,14 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
-/**
- * Fresh, prompt-only inference through the selected runtime.
- *
- * This operation deliberately bypasses the ordinary agent attempt, retry,
- * transcript, hook, and delivery lifecycle. Execution owners either prove a
- * literal empty native tool surface or fail before inference starts, except
- * Agents API: its restricted sessions may retain service-owned helpers.
- */
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
@@ -29,6 +21,7 @@ import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { FailoverError } from "./failover/error.js";
+import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type {
   AgentHarnessIsolatedCompletionAuthorization,
@@ -39,6 +32,7 @@ import {
   observeIsolatedCompletionUsage,
   type IsolatedCompletionDiagnostics,
 } from "./isolated-completion-diagnostics.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { prepareIsolatedHarnessAuth } from "./isolated-completion-harness-auth.js";
 import {
   createIsolatedCompletionModelAuthority,
@@ -47,7 +41,6 @@ import {
   type AgentHarnessIsolatedCompletionParams,
 } from "./isolated-completion-model-authority.js";
 import {
-  IsolatedCompletionError,
   isRetryableIsolatedQuotaFailure,
   requireIsolatedAssistantText,
   type IsolatedCompletionResult,
@@ -139,18 +132,15 @@ async function complete(params: RunIsolatedCompletionParams): Promise<IsolatedCo
     );
   const remainingTimeoutMs = () => {
     const remaining = deadline - performance.now();
-    // Check the clock at ownership boundaries even when the timer is starved.
     if (remaining <= 0 && !signal.aborted) {
       expire();
     }
     signal.throwIfAborted();
-    // Runtime timeout APIs require integers; the shared signal keeps the exact cutoff.
     return Math.ceil(remaining);
   };
   const cancelDeadline = scheduleAbsoluteDeadline(deadline, expire, () => performance.now());
   return await runWithAsyncWorkResources(async (onAcquired, captureWorkContext) => {
     let release: (() => Promise<void>) | undefined;
-    // Register before acquisition: failed preparation can still own an async cleanup tail.
     onAcquired({
       release: async () => {
         let settlementOutcome: "completed" | "error" = "error";
@@ -164,7 +154,6 @@ async function complete(params: RunIsolatedCompletionParams): Promise<IsolatedCo
     });
     try {
       const result = await racePromiseWithAbortSignal(
-        // Timeout ends observation, not ownership of preparation or runtime cleanup.
         () =>
           trackAsyncWork(() =>
             runIsolatedCompletionOwned(
@@ -197,7 +186,6 @@ async function runIsolatedCompletionOwned(
   diagnostics: IsolatedCompletionDiagnostics,
   remainingTimeoutMs: () => number,
 ): Promise<IsolatedCompletionResult> {
-  // Snapshot caller choices and validators before admission yields; callbacks expire on close.
   const input = {
     ...params,
     streamParams: params.streamParams && { ...params.streamParams },
@@ -277,7 +265,6 @@ async function runIsolatedCompletionOwned(
     assertCurrent();
     const run = async (): Promise<IsolatedCompletionResult> => {
       captureWorkContext();
-      // A new admission owns config and directories; the caller keeps its explicit route and profile.
       const context = {
         config: lease.snapshot.config,
         agentId,
@@ -326,6 +313,9 @@ async function runIsolatedCompletionOwned(
           "The check requires the selected host credential and model.",
         );
       }
+      if (request.onWebSearchResults && cliOwner !== "claude-cli") {
+        throw new IsolatedCompletionError("unsupported", "Native web search requires Claude CLI.");
+      }
       if (cliOwner) {
         const tmpRoot = resolvePreferredOpenClawTmpDir();
         const stableCwd = await ensureIsolatedCompletionStableCwd(tmpRoot);
@@ -337,7 +327,6 @@ async function runIsolatedCompletionOwned(
             const { cliBackendAcceptsAuthProfileForwarding, resolveCliExecutionAuthProfileId } =
               await import("./cli-execution-auth.js");
             request.assertCurrent?.();
-            // Fresh completions use the same account order as new CLI sessions.
             const authProfileId = cliBackendAcceptsAuthProfileForwarding({
               provider: cliOwner,
               config: request.config,
@@ -388,7 +377,11 @@ async function runIsolatedCompletionOwned(
                   assertCurrent: request.assertCurrent,
                   mapOperatorAuthorizationError: request.mapOperatorAuthorizationError,
                   executionMode: "side-question",
-                  cliToolAvailability: { native: [], openClaw: [] },
+                  cliToolAvailability: {
+                    native: request.onWebSearchResults ? ["WebSearch"] : [],
+                    openClaw: [],
+                  },
+                  onWebSearchResults: request.onWebSearchResults,
                   disableTools: true,
                   disableCliLiveSession: true,
                   cleanupCliLiveSessionOnRunEnd: true,
@@ -478,7 +471,6 @@ async function runIsolatedCompletionOwned(
         );
       }
 
-      // Retain the validated plugin instance; load the built-in runner only when selected.
       const harness = selection.builtIn
         ? (await import("./harness/builtin-openclaw.js")).createOpenClawAgentHarness()
         : selection.harness;
@@ -499,6 +491,7 @@ async function runIsolatedCompletionOwned(
         assertCurrent,
         thinkLevel: request.thinkLevel,
         outputTextPolicy: request.outputTextPolicy,
+        streamParamsMode: request.streamParamsMode,
         onRequestComplete: request.onRequestComplete,
       };
       const prepareHostAuthorization = async (
@@ -602,8 +595,6 @@ async function runIsolatedCompletionOwned(
               resolveIsolatedCompletionAuthorizationOwner(attempt.plan) === "harness"
             ) {
               const plan = attempt.plan;
-              // Auth owns the resolved model tuple; a manifest alias remains only
-              // on the caller's dispatch envelope, not on the materialization target.
               const { model: runtimeModel, store: authProfileStore } = harnessAuth;
               completionModel = await materializePreparedRuntimeModel({
                 plan,
@@ -658,6 +649,8 @@ async function runIsolatedCompletionOwned(
                   harness.runIsolatedCompletionV2!({
                     ...commonParams,
                     ...execution,
+                    purpose: request.purpose,
+                    allowProcessReuse: request.operatorAuthority === undefined,
                     onResult,
                     assertCurrent: execution.assertCurrent,
                     timeoutMs: remainingTimeoutMs(),
@@ -676,15 +669,15 @@ async function runIsolatedCompletionOwned(
             execution.assertCurrent();
             assertCurrent();
             if (isRetryableIsolatedQuotaFailure(candidate.assistant)) {
-              // Returned quota failures must enter the same core-owned profile loop as throws.
-              // Terminal errors and tool-bearing output never authorize another attempt.
               requireIsolatedAssistantText(candidate.assistant);
             }
             result = candidate;
             break;
           } catch (error) {
-            // A retired caller cannot authorize another credential attempt.
             assertCurrent();
+            if (error instanceof AgentHarnessModelRequestPolicyError) {
+              throw error;
+            }
             firstError ??= error;
           }
         }

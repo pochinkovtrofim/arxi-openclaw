@@ -1,4 +1,4 @@
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 
 // Claude Code caps each hook's additionalContext at 10,000 UTF-16 code units.
 const HOOK_CONTEXT_MAX_CHARS = 10_000;
@@ -19,7 +19,7 @@ type CachedSlots = {
 };
 
 const slotCache = new WeakMap<
-  NonNullable<CliBackendExecuteContext["promptContext"]>,
+  NonNullable<CliBackendExecuteContextV2["promptContext"]>,
   CachedSlots
 >();
 
@@ -132,7 +132,7 @@ function buildContextSlots(text: string, maxSlots: number): string[] {
 }
 
 function resolvePromptContextSlots(
-  promptContext: CliBackendExecuteContext["promptContext"],
+  promptContext: CliBackendExecuteContextV2["promptContext"],
 ): readonly string[] {
   if (!promptContext) {
     return [];
@@ -167,7 +167,7 @@ function resolvePromptContextSlots(
 
 /** One callback's part of the turn's private context; empty when the context is shorter. */
 export function promptContextHookValue(
-  promptContext: CliBackendExecuteContext["promptContext"],
+  promptContext: CliBackendExecuteContextV2["promptContext"],
   slot: number,
 ): string {
   if (slot < 0) {

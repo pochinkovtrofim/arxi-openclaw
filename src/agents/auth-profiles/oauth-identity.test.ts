@@ -46,6 +46,19 @@ describe("isSafeToCopyOAuthIdentity (unified copy gate, used for mirror and adop
     ["public and enterprise", undefined, "acme.ghe.com", false],
     ["unsupported host", "attacker.example", "attacker.example", false],
   ])("keeps GitHub Copilot routing scope isolated: %s", (_name, existing, incoming, expected) => {
+    // The policy belongs to an optional plugin. Exercise the host's scope comparison independently.
+    using _ = vi
+      .spyOn(facadeLoader, "loadBundledPluginPublicSurfaceModuleSyncCore")
+      .mockReturnValue({
+        normalizeGithubCopilotOAuthScope(value?: string) {
+          if (!value) return "github.com";
+          const host = value
+            .toLowerCase()
+            .replace(/^https:\/\//, "")
+            .replace(/\/$/, "");
+          return host === "acme.ghe.com" ? host : undefined;
+        },
+      });
     expect(isSafeToCopyOAuthRoutingScope(copilot(existing), copilot(incoming))).toBe(expected);
   });
 });

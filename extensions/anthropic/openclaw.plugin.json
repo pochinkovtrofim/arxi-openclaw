@@ -21,6 +21,10 @@
   },
   "enabledByDefault": true,
   "providers": ["anthropic"],
+  "providerNames": {
+    "anthropic": "Anthropic",
+    "claude-cli": "Claude CLI"
+  },
   "providerUsageAuthEnvVars": {
     "anthropic": ["ANTHROPIC_ADMIN_KEY", "ANTHROPIC_ADMIN_API_KEY"]
   },
@@ -68,7 +72,7 @@
             "id": "claude-opus-5-6",
             "name": "Claude Opus 5.6",
             "reasoning": true,
-            "input": ["text", "image"],
+            "input": ["text", "image", "document"],
             "mediaInput": {
               "image": { "maxSidePx": 2576, "preferredSidePx": 2576, "tokenMode": "provider" }
             },
@@ -182,7 +186,7 @@
             "id": "claude-sonnet-5-6",
             "name": "Claude Sonnet 5.6",
             "reasoning": true,
-            "input": ["text", "image"],
+            "input": ["text", "image", "document"],
             "mediaInput": {
               "image": { "maxSidePx": 2576, "preferredSidePx": 2576, "tokenMode": "provider" }
             },
@@ -317,7 +321,7 @@
           "opus-5.5": "claude-opus-5-5",
           "opus-5-5": "claude-opus-5-5",
           "opus-5": "claude-opus-5",
-          "opus": "claude-opus-5-5",
+          "opus": "claude-opus-5-6",
           "opus-4.8": "claude-opus-4-8",
           "opus-4.7": "claude-opus-4-7",
           "opus-4.6": "claude-opus-4-6",
@@ -327,7 +331,7 @@
           "sonnet-5.5": "claude-sonnet-5-5",
           "sonnet-5-5": "claude-sonnet-5-5",
           "sonnet-5": "claude-sonnet-5",
-          "sonnet": "claude-sonnet-5-5",
+          "sonnet": "claude-sonnet-5-6",
           "sonnet-4.6": "claude-sonnet-4-6"
         }
       }
@@ -434,7 +438,7 @@
     "anthropic": {
       "capabilities": ["image"],
       "defaultModels": {
-        "image": "claude-opus-5-5"
+        "image": "claude-opus-5-6"
       },
       "autoPriority": {
         "image": 20

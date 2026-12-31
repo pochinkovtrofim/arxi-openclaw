@@ -3,6 +3,7 @@ import path from "node:path";
 import { ToolInputError } from "openclaw/plugin-sdk/code-mode-executor-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { readStringParam } from "openclaw/plugin-sdk/param-readers";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { pathExists } from "openclaw/plugin-sdk/security-runtime";
@@ -42,7 +43,6 @@ const readToolStringParam = readStringParam;
 const asToolParamsRecord = (value: unknown): Record<string, unknown> =>
   isRecord(value) ? value : {};
 
-/** Shown in tool catalogs; matches the summary core used before the plugin owned the tool. */
 const SKILL_WORKSHOP_TOOL_DISPLAY_SUMMARY =
   "Save, improve, archive, and restore your learned skills.";
 
@@ -60,7 +60,6 @@ ${SKILL_AUTHORING_STANDARDS_PROMPT}`;
 
 const GUARDED_ACTIONS = new Set(["patch", "write_file", "remove_file", "archive"]);
 const MAX_TRACKED_RUNS = 256;
-// Retries and fallbacks rebuild tools within one run; reads must survive that.
 const viewedSkillsByRun = new Map<string, Set<string>>();
 const MAX_VIEW_DEDUP_SESSIONS = 64;
 const MAX_VIEW_DEDUP_ENTRIES = 200;
@@ -75,7 +74,11 @@ export function resetSkillWorkshopViewDedup(sessionKey?: string): void {
   viewedSkillDigestsBySession.delete(normalized);
 }
 
-function dropSkillFromSessionDedup(sessionKey: string | undefined, skillName: string, filePath?: string): void {
+function dropSkillFromSessionDedup(
+  sessionKey: string | undefined,
+  skillName: string,
+  filePath?: string,
+): void {
   const sessionCache = sessionKey ? viewedSkillDigestsBySession.get(sessionKey) : undefined;
   if (!sessionCache) {
     return;
@@ -98,12 +101,8 @@ export type SkillWorkshopToolOptions = {
   agentId: string;
   sessionKey?: string;
   runId?: string;
-  /**
-   * Background review of this originating session: edits of existing skills require a prior
-   * view, archive needs a why, and change rows credit the review to that conversation.
-   */
+  readOnly?: boolean;
   reviewOf?: string;
-  /** Live host authority for this invocation; rechecked right before every write. */
   assertInvocationCurrent?: () => void;
 };
 
@@ -124,7 +123,6 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
   const baseCtx: WorkshopMutationContext = {
     config: options.config,
     agentId: options.agentId,
-    // A background review credits "review" and records the conversation it learned from.
     actor: options.reviewOf ? "review" : "agent",
     ...((options.reviewOf ?? options.sessionKey)
       ? { sessionKey: options.reviewOf ?? options.sessionKey }
@@ -137,11 +135,9 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
     const action = readToolStringParam(params, "action", { required: true });
     const ctx: WorkshopMutationContext = {
       ...baseCtx,
-      // Library writes recheck this under the skill lock, right before each file effect.
       assertLive: () => {
         signal?.throwIfAborted();
         options.assertInvocationCurrent?.();
-        // The operator may switch the learning mode mid-review.
         const mode = resolveSkillWorkshopConfig(readWorkshopRuntimeConfig()).autonomous.mode;
         if (options.reviewOf && mode === "off") {
           throw new WorkshopWriteError(
@@ -155,7 +151,14 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         }
       },
     };
-    const runMutation = <T>(run: () => Promise<T>) => run();
+    const runMutation = <T>(run: () => Promise<T>) => {
+      if (options.readOnly) {
+        throw new WorkshopWriteError(
+          operatorRefusalText("managed-skill-read-only", "change this skill"),
+        );
+      }
+      return run();
+    };
     if (action === "list") {
       const [skills, archive] = await Promise.all([
         listWorkshopSkills(options.config, options.agentId),
@@ -222,9 +225,6 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         filePath,
         version,
       );
-      // Only a view of the live skill counts: it satisfies the review read-before-edit guard,
-      // and a foreground view is skill use (review trigger and unused-skill archive clock,
-      // through the same skill_usage owner as file reads).
       if (!version) {
         viewed.add(name);
       }
@@ -265,10 +265,12 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
           );
         }
       }
-      return textResult(
-        renderedText,
-        { name, filePath: view.filePath, files: view.files, ...(version ? { version } : {}) },
-      );
+      return textResult(renderedText, {
+        name,
+        filePath: view.filePath,
+        files: view.files,
+        ...(version ? { version } : {}),
+      });
     }
 
     if (action === "draft") {
@@ -297,7 +299,6 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       );
     }
 
-    // SKILL.md writes get advisory feedback, so the prior text is read before the write.
     const skillFileWrite =
       action === "create" ||
       ((action === "patch" || action === "write_file") &&
@@ -408,13 +409,12 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       lines.push(...skillWriteAdvisories(before, after));
     }
     if (action === "create") {
-      // The agent, not a string heuristic, judges whether a new skill duplicates an old one.
       const others = (await listWorkshopSkills(options.config, options.agentId)).filter(
         (skill) => skill.name !== name,
       );
       if (others.length > 0) {
         lines.push(
-          "Other learned skills; if one covers the same class of task, merge (patch the broader one, archive the other with absorbed_into):",
+          "Other learned skills (overlap alone is not a reason to merge or archive):",
           ...others.map((skill) => `- ${skill.name}: ${skill.description}`),
         );
       }

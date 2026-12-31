@@ -14,13 +14,19 @@ import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/sess
 import { recordSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillEntry } from "../../skills/types.js";
 import { resolveWorkspaceSkillSourcePath } from "../../skills/workspace-skill-read-path.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { readCodeModeSkill } from "../code-mode-skills.js";
 import { getTextContent } from "../test-helpers/agent-tools-fs-helpers.js";
 import { registerAgentWorkspaceAccess } from "../workspace-access.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
 
-const temps = useAutoCleanupTempDirTracker(afterEach);
+const temps = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 afterEach(() => vi.unstubAllEnvs());
 
 const skillSources = (entries: SkillEntry[], executionEntries: SkillEntry[] = []) => ({
@@ -42,7 +48,7 @@ const prepare = (
     sandbox: undefined,
     sessionAgentId: "main",
     includeCodeModeSkills: true,
-    applySkillEnvironment: false,
+    resolveSkillEnvironment: false,
   });
 
 function requireNamedSkill<T extends { name: string }>(skills: T[], name: string): T {
@@ -219,7 +225,7 @@ it.each([
     await write(gateway, "project-guide", "Gateway project instructions");
     await fs.writeFile(path.join(gateway, "skills/guide/ordinary.txt"), "Gateway ordinary file");
     const collidingGatewayFile = path.join(nodeRoot, "skills/guide/config.json");
-    if (!samePath && !sameName) {
+    if (!samePath) {
       await fs.mkdir(path.dirname(collidingGatewayFile), { recursive: true });
       await fs.writeFile(collidingGatewayFile, '{"owner":"gateway"}');
     }
@@ -362,9 +368,7 @@ it.each([
               readCodeModeSkill(requireNamedSkill(next.codeModeSkills, "project-guide")),
             ).resolves.toContain("Gateway project instructions");
             await expect(readCodeModeSkill(node)).rejects.toThrow("stopped or not ready");
-            next.restoreSkillEnv();
           }
-          prepared.restoreSkillEnv();
         }),
       );
     } finally {

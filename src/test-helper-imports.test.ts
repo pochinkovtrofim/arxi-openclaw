@@ -30,9 +30,13 @@ describe("test helper imports", () => {
       }
       for (const file of testFiles(directory)) {
         for (const match of readFileSync(file, "utf8").matchAll(HELPER_IMPORT)) {
-          const target = path.resolve(path.dirname(file), match[1].replace(/\.js$/u, ""));
+          const specifier = match[1];
+          if (!specifier) {
+            throw new Error("Missing helper import in " + file);
+          }
+          const target = path.resolve(path.dirname(file), specifier.replace(/\.js$/u, ""));
           if (![".ts", ".tsx", ".js", ".mjs"].some((extension) => existsSync(target + extension))) {
-            missing.push(`${path.relative(ROOT, file)} -> ${match[1]}`);
+            missing.push(`${path.relative(ROOT, file)} -> ${specifier}`);
           }
         }
       }

@@ -11,6 +11,7 @@ import { normalizeCompatibilityConfigValues } from "../commands/doctor/shared/le
 import { loadCronJobsStore, resolveCronJobsStorePathFromConfig } from "../cron/store.js";
 import { loadGatewayStartupConfigSnapshot } from "../gateway/server-startup-config-helpers.js";
 import { resolveBundledDirFromPackageRoot } from "../plugins/bundled-dir.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { resolveProviderChannelLoginChoice } from "../plugins/provider-login-options.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -172,7 +173,6 @@ describe("operator config startup corpus", () => {
         'export default { id: "fixture-extension", register() {} };\n',
       );
 
-      // Relocate sanitized operator paths without removing their config contracts.
       const raw: unknown = JSON.parse(readConfigCorpusFixture(name), (_key, value: unknown) =>
         typeof value === "string" && value.startsWith("/home/fixture/")
           ? path.join(home, value.slice("/home/fixture/".length))
@@ -183,6 +183,11 @@ describe("operator config startup corpus", () => {
       const snapshot = await io.readConfigFileSnapshot();
       const migrated = applyLegacyCompatibilityStep({
         snapshot,
+        contracts: await readPluginDoctorContracts({
+          config: snapshot.sourceConfig,
+          env,
+          surface: "configRepair",
+        }),
         state: {
           cfg: snapshot.sourceConfig,
           candidate: snapshot.sourceConfig,

@@ -27,6 +27,7 @@ import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-em
 import * as pluginMetadata from "../plugins/plugin-metadata-snapshot.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   getPluginRuntimeGatewayRequestScope,
@@ -37,6 +38,7 @@ import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js"
 import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
@@ -44,6 +46,7 @@ import {
   loadSetupInferencePluginGeneration,
   revalidateStableSetupInferenceOwner,
   runSetupInferenceTurn,
+  verifySetupInference,
   verifySetupInferenceConfig,
 } from "./setup-inference-turn.js";
 import { createSystemAgentVerifiedInferenceTestFixture } from "./system-agent.test-helpers.js";
@@ -117,6 +120,24 @@ function revalidateOwner(
     stagedOwnerPluginArtifacts: binding,
   });
 }
+
+it.each([
+  ["work", undefined, "openclaw --profile work onboard"],
+  ["default", undefined, "openclaw --profile default onboard"],
+  ["work", "demo", "openclaw --container demo onboard"],
+])("scopes setup errors (profile=%s, hint=%s)", async (profile, container, command) => {
+  const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+  const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+  const hint = `Run \`${command}\` first.`;
+  await withOpenClawTestState({ label: "setup-onboard" }, () =>
+    withEnvAsync(env, async () => {
+      const missing = await verifySetupInference({ runtime });
+      const empty = await verifySetupInferenceConfig({ runtime, config: {} });
+      expect.soft(missing).toMatchObject({ error: `No OpenClaw config exists. ${hint}` });
+      expect(empty).toMatchObject({ error: `No agent model is configured. ${hint}` });
+    }),
+  );
+});
 
 describe("setup inference plugin ownership", () => {
   it.each([
@@ -315,11 +336,19 @@ describe("setup inference plugin ownership", () => {
       modelUrl: "https://models.example.com/v1",
       timeoutMs: 30_000,
     },
-    { provider: "ollama-cloud", timeoutMs: 30_000 },
-    { provider: "ollama", remote: true as const, timeoutMs: 30_000 },
+    { provider: "ollama-cloud", external: true, timeoutMs: 30_000 },
+    { provider: "ollama", external: false, baseUrl: "https://local.example", timeoutMs: 90_000 },
+    { provider: "ollama", external: false, remote: true as const, timeoutMs: 30_000 },
   ])(
     "gives $provider its $timeoutMs setup budget",
-    async ({ provider, baseUrl, modelUrl, remote, timeoutMs }) => {
+    async ({ provider, baseUrl, modelUrl, remote, external, timeoutMs }) => {
+      if (external !== undefined) {
+        vi.spyOn(pluginMetadata, "resolvePluginMetadataSnapshot").mockReturnValue(
+          createPluginMetadataSnapshotFixture({
+            plugins: [{ id: "ollama", modelPricing: { providers: { [provider]: { external } } } }],
+          }),
+        );
+      }
       const route = embeddedRoute("openclaw", provider, "fixture-model");
       route.runConfig.models = {
         providers: {
@@ -351,7 +380,6 @@ describe("setup inference plugin ownership", () => {
         disableTools: true,
         thinkLevel: "off",
       });
-      // Reasoning models spend a small cap on thinking; the check sends chat's limits.
       expect(params.streamParams?.maxTokens).toBeUndefined();
       return probeReply(route);
     });
@@ -588,11 +616,16 @@ describe("setup inference plugin ownership", () => {
     expect(mocks.loadAgentRuntimePluginRegistryHandle).toHaveBeenCalledWith(
       expect.objectContaining({
         preferBuiltPluginArtifacts: true,
+        // Unrelated Gateway plugins and harnesses stay out of the private generation.
+        basePluginIds: [],
+        getConfiguredHarnessRuntimes: expect.any(Function),
         selections: [
           { provider: "openai", modelId: "gpt-5.6-sol", runtime: "codex", agentId: "main" },
         ],
       }),
     );
+    const [loadParams] = mocks.loadAgentRuntimePluginRegistryHandle.mock.lastCall ?? [];
+    expect(loadParams?.getConfiguredHarnessRuntimes()).toEqual([]);
   });
 
   it("does not load plugins for a direct custom provider using the built-in OpenClaw harness", async () => {
@@ -658,7 +691,6 @@ describe("setup probe projection", () => {
         expect(runId).toBeDefined();
         expect(getAgentRunContext(runId!)).toBeUndefined();
 
-        // Gateway delivery can consume retained events after the producer has cleaned up.
         for (const event of events) {
           await gateway.handler(event);
         }

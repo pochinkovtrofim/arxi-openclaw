@@ -1,7 +1,6 @@
-/** Tests degraded-owner attribution during runtime SecretRef preparation. */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.ts";
 import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { prepareRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
@@ -14,7 +13,13 @@ import {
   digestSecretOwnerContract,
 } from "./runtime-owner-contract.js";
 import { activateSecretsRuntimeSnapshotState } from "./runtime-state.js";
+import { buildTestWebFetchProviders } from "./runtime-web-tools-provider.test-support.js";
 import { asConfig, setupSecretsRuntimeSnapshotTestHooks } from "./runtime.test-support.ts";
+
+// mock-isolation: Both web tools must own the same reference even without installed plugins.
+vi.mock("../plugins/web-fetch-providers.runtime.js", () => ({
+  resolvePluginWebFetchProvidersAsync: async () => buildTestWebFetchProviders(),
+}));
 
 const EMPTY_LOADABLE_PLUGIN_ORIGINS = new Map();
 const { prepareSecretsRuntimeSnapshot } = setupSecretsRuntimeSnapshotTestHooks();

@@ -1,4 +1,3 @@
-/** Verifies hook decision type guards and normalization helpers. */
 import { describe, expect, it } from "vitest";
 import { isHookDecision, resolveHoldReason } from "./hook-decision-types.js";
 

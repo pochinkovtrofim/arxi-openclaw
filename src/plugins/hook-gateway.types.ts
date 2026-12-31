@@ -14,12 +14,10 @@ export type PluginHookGatewayContext = {
   config?: OpenClawConfig;
   workspaceDir?: string;
   getCron?: () => PluginHookGatewayCronService | undefined;
-  /** In gateway_start, aborts at drain to stop producers; gateway_stop owns resource disposal. */
   abortSignal?: AbortSignal;
 };
 
 export type PluginHookCronReconciledContext = PluginHookGatewayContext & {
-  /** Aborts when this exact scheduler snapshot is superseded or the Gateway closes. */
   abortSignal: AbortSignal;
 };
 
@@ -37,14 +35,11 @@ export type PluginHookCronReconciledEvent = {
 };
 
 export type PluginHookCronChangedEvent = {
-  /** Versioned content-free facts, present only for the selected failed agent attempt. */
   agentTerminal?: AgentTerminalSnapshot;
   action: "added" | "updated" | "removed" | "started" | "finished" | "scheduled";
   jobId: string;
   job?: PluginHookGatewayCronJob;
-  /** Top-level session target for downstream routing (mirrors job.sessionTarget). */
   sessionTarget?: string;
-  /** Agent id that owns this cron job (mirrors job.agentId). */
   agentId?: string;
   runAtMs?: number;
   durationMs?: number;

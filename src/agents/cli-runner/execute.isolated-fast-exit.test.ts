@@ -30,7 +30,7 @@ function buildIsolatedContext(isolatedCompletion: boolean) {
     },
   });
   context.backendResolved.bundleMcp = false;
-  context.params.isolatedCompletion = isolatedCompletion;
+  context.params.isolatedCompletion = isolatedCompletion || undefined;
   return context;
 }
 
@@ -73,10 +73,12 @@ it("finishes isolated Claude stream-json completions promptly after the terminal
       pid: 4242,
       startedAtMs: Date.now(),
       stdin: undefined,
+      activity: { resultSettled: false, lastOutputAtMs: Date.now() },
       cancel,
-      wait: () => new Promise((resolve) => {
-        resolveExit = resolve;
-      }),
+      wait: () =>
+        new Promise((resolve) => {
+          resolveExit = resolve;
+        }),
     };
   });
 
@@ -121,10 +123,12 @@ it("waits for process exit on non-isolated Claude runs after a terminal result",
       pid: 4243,
       startedAtMs: Date.now(),
       stdin: undefined,
+      activity: { resultSettled: false, lastOutputAtMs: Date.now() },
       cancel,
-      wait: () => new Promise((resolve) => {
-        resolveExit = resolve;
-      }),
+      wait: () =>
+        new Promise((resolve) => {
+          resolveExit = resolve;
+        }),
     };
   });
 
@@ -173,16 +177,18 @@ it("does not cancel isolated Claude runs early on an error result record", async
       pid: 4244,
       startedAtMs: Date.now(),
       stdin: undefined,
+      activity: { resultSettled: false, lastOutputAtMs: Date.now() },
       cancel,
-      wait: () => new Promise((resolve) => {
-        resolveExit = resolve;
-      }),
+      wait: () =>
+        new Promise((resolve) => {
+          resolveExit = resolve;
+        }),
     };
   });
 
-  await expect(
-    wrapPreparedCliRunWithTestAdmission(executePreparedCliRun)(context),
-  ).rejects.toThrow(/error_during_execution/i);
+  await expect(wrapPreparedCliRunWithTestAdmission(executePreparedCliRun)(context)).rejects.toThrow(
+    /error_during_execution/i,
+  );
   expect(cancel).not.toHaveBeenCalled();
 });
 
@@ -206,6 +212,7 @@ it("uses sideQuestionSystemPromptFileArg instead of append-system-prompt-file on
       pid: 4245,
       startedAtMs: Date.now(),
       stdin: undefined,
+      activity: { resultSettled: false, lastOutputAtMs: Date.now() },
       cancel: vi.fn(),
       wait: async () => ({
         reason: "exit" as const,

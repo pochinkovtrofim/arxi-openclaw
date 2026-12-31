@@ -2,12 +2,11 @@ import type {
   GatewaySuspendBlocker,
   GatewayWriteCustody,
 } from "../../packages/gateway-protocol/src/schema/gateway-suspend.js";
-// Collects process activity shared by restart and host-suspension decisions.
 import { getActiveAcpTurnCount } from "../acp/control-plane/active-turns.js";
 import { getActiveBackgroundExecSessionCount } from "../agents/bash-process-registry.js";
 import { getActiveMediaGenerationRunCount } from "../agents/media-generation-activity.js";
 import { getTotalPendingReplies } from "../auto-reply/reply/dispatcher-registry.js";
-import { getActiveCronJobCount } from "../cron/active-jobs.js";
+import { getActiveCronJobCount, listActiveCronJobIds } from "../cron/active-jobs.js";
 import { getSuspensionVisibleCronTaskRunCount } from "../cron/service/active-run-cancellation.js";
 import { getTotalQueueSize, listCommandLaneTotals } from "../process/command-queue.js";
 import {
@@ -59,7 +58,14 @@ function normalizeCount(value: number): number {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
-/** Cheap projection for status; suspension still uses the complete snapshot below. */
+export function readGatewayRunWork(inspectors: Partial<GatewayActiveWorkInspectors>) {
+  return {
+    agentRuns: normalizeCount((inspectors.getAgentRuns ?? defaultInspectors.getAgentRuns)()),
+    chatRuns: normalizeCount((inspectors.getChatRuns ?? defaultInspectors.getChatRuns)()),
+    queuedTurns: normalizeCount((inspectors.getQueuedTurns ?? defaultInspectors.getQueuedTurns)()),
+  };
+}
+
 export function readGatewayMaintenanceWork(inspectors: Partial<GatewayActiveWorkInspectors> = {}) {
   const resolved = { ...defaultInspectors, ...inspectors };
   const writeCustody: GatewayWriteCustody = readLifecycleWriteCustody();
@@ -100,7 +106,6 @@ export function createGatewayActiveWorkSnapshot(
     queuedTurns: normalizeCount(resolved.getQueuedTurns()),
     terminalSessions: normalizeCount(resolved.getTerminalSessions()),
     ...maintenance.counts,
-    /** Compatibility aggregate. Categories can overlap; use individual counts for diagnostics. */
     totalActive: 0,
   };
   counts.totalActive =
@@ -144,7 +149,7 @@ export function createGatewayActiveWorkSnapshot(
   add(counts.pendingReplies, "reply", "pending reply delivery operation(s)");
   add(counts.embeddedRuns, "embedded-run", "active embedded run(s)");
   add(counts.backgroundExecSessions, "background-exec", "active background exec session(s)");
-  add(counts.cronRuns, "cron-run", "active cron run(s)");
+  add(counts.cronRuns, "cron-run", "active cron run(s)", listActiveCronJobIds);
   add(counts.agentRuns, "agent-run", "admitted agent run(s)");
   add(counts.acpRuns, "acp-run", "active ACP turn(s)");
   add(counts.mediaRuns, "media-generation", "active media generation(s)");
@@ -185,7 +190,6 @@ export function createGatewayActiveWorkSnapshot(
 
 const GATEWAY_ACTIVE_WORK_POLL_MS = 250;
 
-/** Waits for the complete process-wide active-work inventory to become idle. */
 export async function waitForGatewayActiveWork(
   timeoutMs?: number,
   options: { onSnapshot?: (snapshot: GatewayActiveWorkSnapshot) => void } = {},

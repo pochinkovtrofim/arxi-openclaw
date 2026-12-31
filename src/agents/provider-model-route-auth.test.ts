@@ -380,45 +380,49 @@ it.each([
   expect(decision.kind === "selected" && decision.attempts).toMatchObject(attempts);
 });
 
-const googleKey = profile("google:key", "api_key");
-const googlePlan = profile("google:plan", "oauth");
+const directKey = profile("openai:key", "api_key");
+const subscriptionPlan = profile("openai:plan", "oauth");
 
-it.each([
-  "gemini-4-hydrogen",
-  "gemini-4-neon",
-  "gemini-4-carbon",
-  "gemini-3.5-flash-lite",
-  "gemini-flash-lite-latest",
-])("routes Google plan model %s by the account the user has", (modelId) => {
-  const resolution = resolveProviderModelRoutes({ provider: "google", modelId });
-  if (resolution?.kind !== "routes") {
-    throw new Error(`expected Google routes for ${modelId}`);
-  }
-  const select = (plan: Plan) =>
-    selectProviderModelRouteAuth({
-      provider: "google",
-      resolution,
-      sourcePlan: buildProviderModelAuthSourcePlan({ profiles: [], ...plan }),
-    });
-  const requirements = (plan: Plan) => {
-    const decision = select(plan);
-    return decision.kind === "selected"
-      ? decision.attempts.map((attempt) => attempt.route.authRequirement)
-      : decision;
-  };
+it.each(["gpt-5.4", "gpt-5.5"])(
+  "routes OpenAI subscription model %s by the account the user has",
+  (modelId) => {
+    const resolution = resolveProviderModelRoutes({ provider: "openai", modelId });
+    if (resolution?.kind !== "routes") {
+      throw new Error(`expected OpenAI routes for ${modelId}`);
+    }
+    const select = (plan: Plan) =>
+      selectProviderModelRouteAuth({
+        provider: "openai",
+        resolution,
+        sourcePlan: buildProviderModelAuthSourcePlan({ profiles: [], ...plan }),
+      });
+    const requirements = (plan: Plan) => {
+      const decision = select(plan);
+      return decision.kind === "selected"
+        ? decision.attempts.map((attempt) => attempt.route.authRequirement)
+        : decision;
+    };
 
-  expect(select({ profiles: [googleKey] })).toMatchObject(selected("google:key", "api-key"));
-  expect(select({ ownership: { reason: "provider-binding", source: googleKey } })).toMatchObject(
-    selected("google:key", "api-key"),
-  );
-  expect(requirements({ fallback: { ...direct(), evidence: "environment" } })).toEqual(["api-key"]);
-  expect(select({ profiles: [googlePlan] })).toMatchObject(selected("google:plan", "subscription"));
-  expect(requirements({ profiles: [googleKey, googlePlan] })).toEqual(["subscription"]);
-  expect(select({ profiles: [googleKey, googlePlan] })).toMatchObject(
-    selected("google:plan", "subscription"),
-  );
-  expect(requirements({ profiles: [googleKey, googlePlan], explicitOrder: true })).toEqual([
-    "api-key",
-    "subscription",
-  ]);
-});
+    expect(select({ profiles: [directKey] })).toMatchObject(selected("openai:key", "api-key"));
+    expect(select({ ownership: { reason: "provider-binding", source: directKey } })).toMatchObject(
+      selected("openai:key", "api-key"),
+    );
+    expect(requirements({ fallback: { ...direct(), evidence: "environment" } })).toEqual([
+      "api-key",
+    ]);
+    expect(select({ profiles: [subscriptionPlan] })).toMatchObject(
+      selected("openai:plan", "subscription"),
+    );
+    expect(requirements({ profiles: [directKey, subscriptionPlan] })).toEqual([
+      "subscription",
+      "api-key",
+    ]);
+    expect(select({ profiles: [directKey, subscriptionPlan] })).toMatchObject(
+      selected("openai:plan", "subscription"),
+    );
+    expect(requirements({ profiles: [directKey, subscriptionPlan], explicitOrder: true })).toEqual([
+      "api-key",
+      "subscription",
+    ]);
+  },
+);

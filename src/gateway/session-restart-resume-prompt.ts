@@ -1,10 +1,9 @@
 export const GATEWAY_RESTART_RESUME_TEXT =
   "The Gateway restarted while you were working. Resume without replaying the request. " +
-  "Do not send another short acknowledgement or status opener before your first tool call if you already acknowledged the user before the restart. " +
-  "Child runs do not resume independently. Inspect saved work before continuing the same child. " +
+  "If you already acknowledged the user, skip any further status opener before the first tool call. " +
+  "A running child resumes on its own only after a graceful restart. Inspect saved work before continuing or replacing a child. " +
   "A stop is not a yield; workspace and publication ownership do not transfer.";
 
-/** Preserve structured provenance even when an operator-supplied ID is unsuitable for prompt text. */
 export function buildGatewayRestartResumeText(
   sourceRunId?: string,
   unresolvedShell = false,

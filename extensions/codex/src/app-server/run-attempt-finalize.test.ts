@@ -213,6 +213,8 @@ describe("finalizeCodexAttempt empty result classification", () => {
     const params = Object.assign(createTestParams(), {
       runtimePlan: createCodexRuntimePlanFixture(),
       disableTools: false,
+      // The first native child loads its tool policy before the parent can yield.
+      timeoutMs: 30_000,
     });
     await attachSqliteSessionTarget(
       params,
@@ -267,7 +269,7 @@ describe("finalizeCodexAttempt empty result classification", () => {
     const yieldResponse = await callTool(harness, "sessions_yield", "call-yield", {
       message: "Waiting on subagent",
     });
-    expect(yieldResponse).toMatchObject({
+    expect(yieldResponse, JSON.stringify(yieldResponse)).toMatchObject({
       success: true,
       contentItems: [{ type: "inputText", text: expect.stringContaining('"yielded"') }],
     });

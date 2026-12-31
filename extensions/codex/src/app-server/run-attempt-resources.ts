@@ -4,11 +4,13 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
+import { retainCodexInstructionSources } from "./attempt-context.js";
 import { resolveCodexStartupTimeoutMs } from "./attempt-timeouts.js";
 import {
   isCodexAppServerLiveThreadProtected,
@@ -63,13 +65,14 @@ import {
 } from "./thread-ownership.js";
 import { isCodexNativeDelegationDisabledForRun } from "./thread-requests.js";
 import { createCodexTrajectoryRecorder } from "./trajectory.js";
-import type { CodexAppServerTurnRouter, CodexThreadRouteReservation } from "./turn-router.js";
+import {
+  getCodexAppServerTurnRouter,
+  type CodexAppServerTurnRouter,
+  type CodexThreadRouteReservation,
+} from "./turn-router.js";
 
 const CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS = {
   exitTimeoutMs: 6_000,
-  // A clean Codex shutdown can spend several seconds flushing its state database
-  // after stdin closes under release-path load. Preserve a bounded grace period
-  // so that work is not converted into a forced, uncertain cleanup receipt.
   forceKillDelayMs: 5_000,
 } as const;
 
@@ -94,7 +97,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     : undefined;
   let nativeModelAdmission: CodexStartOrResumeThreadParams["nativeModelAdmission"];
   try {
-    // Private completions keep the owner's optional hook configuration without its source grant.
     nativeModelAdmission =
       runtime.nativeToolSurfaceEnabled && params.hostCapabilities.retainSourceAuthority
         ? modelAdmissionSource && modelAdmissionSource.modelPolicyRequired !== false
@@ -107,8 +109,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     modelAdmissionSource?.release();
   }
   let nativeProcessAuthorityReleased = false;
-  // Cancellation still owes cleanup. Keep host/lineage authority until this
-  // resource owner closes, without inheriting the foreground abort signal.
   const cleanupAuthority = connection.authority.withLiveness(() => {
     CodexNativeProcessAuthority.assertCleanup(nativeProcessAuthority, params.hostCapabilities);
     if (nativeProcessAuthorityReleased) {
@@ -177,7 +177,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     release?.();
   };
   const retireSharedCodexClientForOneShotCleanup = async () => {
-    // Gateway background turns release their own resources, not the shared process.
     if (!params.oneShotCliRun || state.sharedCodexClientRetiredForOneShotCleanup) {
       return;
     }
@@ -218,11 +217,8 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
   };
   const releaseSharedClientLeaseAndRetireOneShotClient = async () => {
     if (connection.callerOwnedAttemptClient) {
-      // Close the authorized node lease first; losing its socket first is a real disconnect.
       await releaseSandboxExecEnvironment();
       const ownedClient = state.releaseSharedClientLease ? state.client : undefined;
-      // Releasing an isolated lease calls close(). Start shutdown with the
-      // one-shot policy while this run still owns the first close.
       const oneShotClose = params.oneShotCliRun
         ? ownedClient?.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS)
         : undefined;
@@ -359,9 +355,54 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           assertCurrent: assertRegistrationCurrent,
           assertCurrentAsync: assertParentSessionCurrent,
           isTurnYielded: () => attemptTools.toolState.yieldDetected,
+          captureNativeWaitDecisions: (...args) =>
+            attemptTools.toolState.captureNativeWaitDecisions?.(...args),
           retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
           retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
-          claimDirectChild: (childThreadId) => nativeHookRelay?.claimDirectChild(childThreadId),
+          claimDirectChild: (threadId) => {
+            if (!nativeHookRelay) {
+              return undefined;
+            }
+            const route = getCodexAppServerTurnRouter(client).reserveThread({
+              threadId,
+              releaseOn: nativeHookRelay.childRouteSignal,
+              onRequest: async (request, { turnId }, signal) => {
+                if (!turnId || request.method !== "item/commandExecution/requestApproval") {
+                  return undefined;
+                }
+                const isCurrent = await codexNativeSubagentMonitorRuntime.prepareChildApproval(
+                  client,
+                  threadId,
+                  turnId,
+                );
+                if (!isCurrent) {
+                  return undefined;
+                }
+                const decision = await nativeHookRelay.withChildApproval(
+                  threadId,
+                  signal,
+                  (hostCapabilities) =>
+                    handleCodexAppServerApprovalRequest({
+                      method: request.method,
+                      requestParams: request.params,
+                      threadId,
+                      turnId,
+                      paramsForRun: { workspaceDir: params.workspaceDir, hostCapabilities },
+                      // Codex child agents inherit the parent turn's cwd.
+                      defaultCwd: state.codexExecutionCwd,
+                      nativeHookRelay: { ...nativeHookRelay, parentThreadId },
+                      signal,
+                    }),
+                );
+                return isCurrent() ? decision : undefined;
+              },
+            });
+            const release = nativeHookRelay.claimDirectChild(threadId);
+            return () => {
+              route.release();
+              release();
+            };
+          },
           rejectPendingDirectChild: (childThreadId, reason) =>
             nativeHookRelay?.rejectPendingDirectChild(childThreadId, reason),
           ...(params.sessionKey && params.agentHarnessCompletionScope
@@ -412,8 +453,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     state.routeActivated = false;
     await unregisterNativeSubagentMonitor();
   };
-  // Startup transfers the claim with state.thread. Both pre-turn failure and
-  // active-turn cleanup settle it here; neither may unsubscribe a successor.
   let subscriptionSettlement:
     | { thread: CodexAppServerThreadLifecycleBinding; retained: boolean }
     | undefined;
@@ -432,7 +471,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     if (afterConfirmedStop && unsettled && !hasNativeRetentionAuthority()) {
       return false;
     }
-    // Expired settlement cannot start optional retention or queue a row read.
     if (state.nativeSettlementExpired) {
       return false;
     }
@@ -456,8 +494,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         ) {
           return;
         }
-        // Decide at publication, after lease and any row-admission wait.
-        // Concrete native work may outlive the foreground row that created it.
         if (hasNativeRetentionAuthority()) {
           cleanupAuthority.assertCurrent();
         } else {
@@ -474,12 +510,16 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           serviceTier: state.turnStartAttempted
             ? connection.mutable.pluginAppServer.serviceTier
             : thread.liveThreadOwnership?.serviceTier,
-          ephemeralPolicy: thread.liveThreadEphemeralPolicy,
+          ephemeralPolicy: thread.liveThreadEphemeralPolicy && {
+            ...thread.liveThreadEphemeralPolicy,
+            instructionSources: retainCodexInstructionSources(
+              thread.preparedInstructionSources,
+              context.workspaceBootstrapContext,
+            ),
+          },
         });
       };
       try {
-        // Child protection is subscription custody, not session authority. Even
-        // after foreground cancellation, publish only under the original lineage.
         await (hasNativeRetentionAuthority()
           ? cleanupAuthority.withCurrent(publish)
           : connection.withCurrent(publish));
@@ -489,7 +529,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         }
         await cleanupAuthority.withCurrent(publish);
       } finally {
-        // A reader-release failure after publication still owes its retention join.
         await pending;
       }
       return pending ?? false;
@@ -504,13 +543,9 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     if (!client || !thread || subscriptionSettlement?.thread === thread) {
       return true;
     }
-    // Record the attempted settlement before awaiting; failed acknowledgments
-    // retire the client, not a second unsubscribe from a competing cleanup path.
     subscriptionSettlement = { thread, retained: false };
     if (thread.liveThreadOwnership) {
       try {
-        // This branded handle fences the exact physical client/thread/claim.
-        // Releasing it is required cleanup, not a new foreground-row operation.
         await thread.liveThreadOwnership.release(thread.threadId);
         return true;
       } catch (error) {
@@ -519,7 +554,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       }
     }
     if (state.nativeSettlementExpired) {
-      // Untracked cleanup has no exact claim to prove release authority.
       await closeCodexStartupClientBestEffort(client);
       return false;
     }
@@ -545,8 +579,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       }
       let retained = false;
       try {
-        // Only a pre-write failure may restore an unchanged warm claim. A
-        // rejected/ambiguous turn start keeps its existing release semantics.
         retained = Boolean(
           !state.turnStartAttempted &&
           !runAbortController.signal.aborted &&
@@ -558,7 +590,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         if (!retained) {
           let bindingReleased = false;
           try {
-            // Temporary threads have no durable binding to clear before release.
             bindingReleased =
               !isIncognitoSessionKey(params.sessionKey) ||
               thread.lifecycle.preserveExistingBinding === true ||
@@ -609,8 +640,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       : undefined;
     const requiresWorkspaceAdmission =
       workspaceReadiness !== undefined && decision.nativeModelInputTools !== undefined;
-    // Optional hook admission can be unavailable on supported native installations.
-    // Finish checkout before starting those threads instead of requiring a new hook policy.
     if (workspaceReadiness && !requiresWorkspaceAdmission) {
       await workspaceReadiness.waitUntilReady();
       connection.assertCurrent();
@@ -704,7 +733,13 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     });
     await state.nativeHookRelay?.prepareInvocation();
     connection.assertCurrent();
-    if (!isCodexNativeDelegationDisabledForRun(params)) {
+    if (
+      !isCodexNativeDelegationDisabledForRun(
+        params,
+        undefined,
+        runtime.nativeExecutionPolicy.policy,
+      )
+    ) {
       params.hostCapabilities.assertNativeSubagentSpawnAllowed?.();
     }
     return {
@@ -713,7 +748,6 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
             relay: state.nativeHookRelay,
             nativeToolNames,
             events: relayEvents,
-            // The workspace owner bounds readiness; its wait must fit inside the hook transport.
             hookTimeoutSec: requiresWorkspaceAdmission
               ? Math.max(options.nativeHookRelay?.hookTimeoutSec ?? 0, params.timeoutMs / 1_000)
               : options.nativeHookRelay?.hookTimeoutSec,

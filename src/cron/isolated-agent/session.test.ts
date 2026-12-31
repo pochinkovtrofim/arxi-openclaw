@@ -32,7 +32,6 @@ function resolveWithStoredEntry(params?: {
   fresh?: boolean;
   freshContext?: boolean;
   exactRunSession?: boolean;
-  inferenceCaptured?: boolean;
 }) {
   const sessionKey = params?.sessionKey ?? "webhook:stable-key";
   const sourceSessionKey = params?.sourceSessionKey;
@@ -57,7 +56,6 @@ function resolveWithStoredEntry(params?: {
     forceNew: params?.forceNew,
     freshContext: params?.freshContext,
     exactRunSession: params?.exactRunSession,
-    inferenceCaptured: params?.inferenceCaptured,
     store,
     lifecycleTimestamps: {},
   });
@@ -142,12 +140,14 @@ it.each([
         updatedAt: NOW_MS,
         usageFamilyKey: sourceSessionKey,
         usageFamilySessionIds: ["source-first", "source-last"],
+        communication: { send: "never", receive: "ask" },
       },
       targetEntry: existingTarget
         ? {
             sessionId: "target-last",
             updatedAt: NOW_MS,
             usageFamilySessionIds: ["target-first", "target-last"],
+            communication: { send: "ask", receive: "never" },
           }
         : undefined,
     });
@@ -156,6 +156,9 @@ it.each([
       existingTarget ? ["target-first", "target-last", result.sessionEntry.sessionId] : undefined,
     );
     expect(result.sessionEntry.createdActor).toBeUndefined();
+    expect(result.sessionEntry.communication).toEqual(
+      existingTarget ? { send: "ask", receive: "never" } : undefined,
+    );
     expect(result.lifecycleRevision).not.toBe("source-revision");
   },
 );
@@ -171,6 +174,7 @@ it.each([true, false])("resets routing and runtime handles (forced=$0)", (forceN
     color: "purple",
     boardFace: "dashboard" as const,
     boardPresentation: "expanded" as const,
+    communication: { send: "never", receive: "ask" } as const,
     modelOverride: "claude-sonnet-4-6",
     providerOverride: "anthropic",
     modelOverrideSource: "user" as const,
@@ -287,18 +291,9 @@ it.each([
   },
 );
 
-it.each([
-  { name: "a captured job copying its conversation", source: true, captured: true, carries: false },
-  {
-    name: "an uncaptured job copying its conversation",
-    source: true,
-    captured: false,
-    carries: true,
-  },
-  { name: "a captured job rolling its own row", source: false, captured: true, carries: true },
-])(
-  "seeds inference selection only when it is not captured ($name)",
-  ({ source, captured, carries }) => {
+it.each([true, false])(
+  "carries model and account selection during rollover (source=%s)",
+  (source) => {
     const selection = {
       modelOverride: "gpt-4.1",
       providerOverride: "openai",
@@ -311,18 +306,10 @@ it.each([
       sessionKey: "agent:main:cron:job-1",
       ...(source ? { sourceSessionKey: "agent:main:dashboard:parent" } : {}),
       forceNew: true,
-      inferenceCaptured: captured,
       entry: { thinkingLevel: "high", ...selection },
     });
-    // Preferences other than inference keep following the copied row.
     expect(result.sessionEntry.thinkingLevel).toBe("high");
-    if (carries) {
-      expect(result.sessionEntry).toMatchObject(selection);
-    } else {
-      for (const field of Object.keys(selection)) {
-        expect(result.sessionEntry).not.toHaveProperty(field);
-      }
-    }
+    expect(result.sessionEntry).toMatchObject(selection);
   },
 );
 

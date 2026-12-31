@@ -36,10 +36,6 @@ export const sharedVitestConfig = {
   test: {
     ...nodeVitestConfig.test,
     runner: nonIsolatedRunnerPath,
-    // Vitest matches these with picomatch against absolute changed-file paths, so every entry
-    // must resolve absolute; relative entries silently never match. Explicit lane files keep
-    // watcher registration working (chokidar v4+ ignores globs in watcher.add) while the glob
-    // keeps match coverage for files added after config load.
     forceRerunTriggers: [
       "package.json",
       "pnpm-lock.yaml",
@@ -48,6 +44,7 @@ export const sharedVitestConfig = {
       "test/setup.env.ts",
       "test/setup.shared.ts",
       "test/setup.extensions.ts",
+      "test/setup-removed-databases.ts",
       "test/setup-openclaw-runtime.ts",
       ...vitestConfigFiles,
       "test/vitest/**/*.{ts,mts,mjs}",

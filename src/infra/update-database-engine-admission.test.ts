@@ -3,6 +3,7 @@ import "./backup-sqlite-snapshot.js";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { writeCliPluginFixture } from "../cli/cli-fixtures.test-support.js";
 import { readPostgresBackupFamily } from "../snapshot/database-backup.js";
 import { DatabaseSearchCapabilityUnavailableError } from "./database-engine/capability-unavailable.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -26,13 +27,28 @@ const capabilityError = new DatabaseSearchCapabilityUnavailableError(
 
 async function store(engine: "sqlite" | "postgres", enabled = true) {
   const stateDir = directories.make("update-engine-admission-");
-  const file = path.join(stateDir, "plugins", "workboard", "workboard.sqlite");
+  const bundled = directories.make("update-engine-bundled-");
+  const relativePath = "plugins/workboard/workboard.sqlite";
+  await writeCliPluginFixture(
+    path.join(bundled, "workboard"),
+    "fixture-workboard",
+    {
+      id: "workboard",
+      backupResources: [{ disposition: "include", scope: "state", relativePath }],
+    },
+    'export default { id: "workboard", register() {} };',
+  );
+  const file = path.join(stateDir, relativePath);
   await createStore(file, engine, "retained_workboard");
   return {
     file,
     context: {
       config: { plugins: { entries: { workboard: { enabled } } } },
-      env: { OPENCLAW_STATE_DIR: stateDir },
+      env: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_BUNDLED_PLUGINS_DIR: bundled,
+        OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      },
     },
   };
 }

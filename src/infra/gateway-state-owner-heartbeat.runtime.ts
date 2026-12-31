@@ -32,7 +32,6 @@ export type GatewayStateOwnerHeartbeatData = {
   failureMs: number;
   lastBeat: SharedArrayBuffer;
   events: MessagePort;
-  /** Older retained drivers can start this worker without the cold-stop handoff. */
   startup?: Int32Array<SharedArrayBuffer>;
 };
 
@@ -47,7 +46,6 @@ function selectHeartbeatClock(data: GatewayStateOwnerHeartbeatData, seed: bigint
   if (!Number.isFinite(createdAt) || createdAt > epoch || monotonic >= BigInt(createdAt)) {
     return undefined;
   }
-  // Shipped drivers omitted the clock. Classify its domain once without refreshing custody.
   const processStart = monotonic - BigInt(Math.ceil(process.uptime() * 1_000));
   if (!process.versions.bun && seed >= processStart && seed <= monotonic) {
     return "monotonic";
@@ -55,7 +53,6 @@ function selectHeartbeatClock(data: GatewayStateOwnerHeartbeatData, seed: bigint
   return seed >= BigInt(createdAt) && seed <= BigInt(epoch) ? "epoch" : undefined;
 }
 
-/** Both I/O adapters compare the held descriptor, real leaf, and acquisition bytes. */
 export function isGatewayStateOwnerLockSnapshotCurrent(
   held: fs.BigIntStats,
   current: fs.BigIntStats,
@@ -71,37 +68,34 @@ export function isGatewayStateOwnerLockSnapshotCurrent(
   );
 }
 
-/** The same physical check serves renewal and fresh worker-dispatch admission. */
 function verifyGatewayStateOwnerLock(fd: number, lockPath: string, raw: string): boolean {
   const held = fs.fstatSync(fd, { bigint: true });
-  const current = fs.lstatSync(lockPath, { bigint: true });
   const bytes = Buffer.alloc(Buffer.byteLength(raw) + 1);
-  const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
-  if (
-    !isGatewayStateOwnerLockSnapshotCurrent(
-      held,
-      current,
-      raw,
-      bytes.subarray(0, length).toString("utf8"),
-    )
-  ) {
+  const readOwner = () => {
+    const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    return bytes.toString("utf8", 0, length);
+  };
+  const observed = readOwner();
+  const current = fs.lstatSync(lockPath, { bigint: true });
+  if (!isGatewayStateOwnerLockSnapshotCurrent(held, current, raw, observed)) {
     return false;
   }
-  const after = fs.lstatSync(lockPath, { bigint: true });
-  return after.isFile() && held.dev === after.dev && held.ino === after.ino;
+  if (held.size !== current.size) {
+    return false;
+  }
+  return (
+    (held.mtimeNs === current.mtimeNs && held.ctimeNs === current.ctimeNs) || readOwner() === raw
+  );
 }
 
-/** Verify the held inode and exact acquisition bytes before touching it. */
 export function renewGatewayStateOwnerLock(fd: number, lockPath: string, raw: string, stamp: Date) {
   if (!verifyGatewayStateOwnerLock(fd, lockPath, raw)) {
     return false;
   }
-  // Suspension can only touch this held inode, never its successor.
   fs.futimesSync(fd, stamp, stamp);
   return true;
 }
 
-/** Native main-thread work cannot stall renewal; clock gaps require physical custody checks. */
 export function runGatewayStateOwnerHeartbeat(
   initialData: GatewayStateOwnerHeartbeatData,
   parent: MessagePort | null,
@@ -109,7 +103,12 @@ export function runGatewayStateOwnerHeartbeat(
   type ActiveSession = {
     stop(): void;
     park(): void;
-    handleMessage(message: Exclude<HeartbeatCommand, "stop" | "park" | { type: "start"; data: GatewayStateOwnerHeartbeatData }>): void;
+    handleMessage(
+      message: Exclude<
+        HeartbeatCommand,
+        "stop" | "park" | { type: "start"; data: GatewayStateOwnerHeartbeatData }
+      >,
+    ): void;
   };
   let activeSession: ActiveSession | undefined;
   let workerClosed = false;
@@ -304,8 +303,12 @@ export function runGatewayStateOwnerHeartbeat(
     activeSession = session;
     if (
       data.startup &&
-      Atomics.compareExchange(data.startup, 0, heartbeatStartup.pending, heartbeatStartup.active) !==
-        heartbeatStartup.pending
+      Atomics.compareExchange(
+        data.startup,
+        0,
+        heartbeatStartup.pending,
+        heartbeatStartup.active,
+      ) !== heartbeatStartup.pending
     ) {
       stop();
       return;

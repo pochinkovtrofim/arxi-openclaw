@@ -1,8 +1,6 @@
 import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { prepareSimilarityText } from "./tokenize.js";
 
-// Carbonell & Goldstein (1998): maximize λ * relevance - (1-λ) * similarity.
-
 type MMRItem = {
   score: number;
   snippet: string;
@@ -83,8 +81,6 @@ export function* iterateMMR<T extends MMRItem>(items: T[], lambda: number): Gene
     }
     yield bestItem.item;
     remaining.delete(bestItem);
-    // A selected item's contribution never changes, so update each candidate's
-    // running maximum once per pair instead of rescanning selected items.
     for (const candidate of remaining) {
       const similarity =
         candidate.tokens.length === 0 && bestItem.tokens.length === 0

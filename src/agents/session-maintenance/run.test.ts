@@ -21,6 +21,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { waitForSessionMaintenance, yieldSessionMaintenanceToMessage } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
 import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
@@ -49,7 +50,7 @@ it("preserves prepared model facts and restrictive policy without foreground aut
   const maintenance = createSessionMaintenanceFollowup({
     run,
     ...model,
-    sessionEntry: { sessionId: "maintenance", updatedAt: 1 },
+    sessionEntry: { sessionId: "maintenance" },
     sessionKey: "agent:main:maintenance",
     cfg: run.config,
     auth: {},
@@ -77,9 +78,6 @@ it.each([false, true])(
       const record = (event: string) => events.push(event);
       let scheduler: ReplyOperation | undefined;
       const flush = blockFlush(() => record("flush"));
-      memory.runSessionCompactionIfNeeded.mockImplementationOnce(
-        async () => void record("compaction"),
-      );
       try {
         await withSessionTurn(scope, async (operation) => {
           scheduler = operation;
@@ -88,7 +86,7 @@ it.each([false, true])(
           );
           schedule(waitForOwner ? ownerSettles : undefined);
           const checkpoint = waitForSessionMaintenance(scope.sessionKey).then(() => record("read"));
-          await drainContinuations(); // Drain no-I/O admission/checkpoint continuations.
+          await drainContinuations();
           expect(events).toEqual(["read"]);
           await checkpoint;
         });
@@ -105,7 +103,7 @@ it.each([false, true])(
         yieldSessionMaintenanceToMessage(scope.sessionKey);
         flush.release();
         await drained;
-        expect(events).toEqual(["read", "flush", "compaction", "drained"]);
+        expect(events).toEqual(["read", "flush", "drained"]);
         expectEffects(1);
       } finally {
         flush.release();
@@ -129,9 +127,10 @@ it("admits maintenance on its Gateway successor after the foreground plugin scop
     const effects: string[] = [];
     const callable = instance.wrap(() => effects.push("maintenance"));
     let selected: ReturnType<typeof getPluginRegistryForContext> = null;
-    memory.runSessionCompactionIfNeeded.mockImplementationOnce(async () => {
+    memory.runMemoryFlushIfNeeded.mockImplementationOnce(async () => {
       selected = getPluginRegistryForContext();
       callable();
+      return {};
     });
     setActivePluginRegistry(previous);
     const owner = createPluginRegistryOwner(previous);
@@ -157,4 +156,20 @@ it("admits maintenance on its Gateway successor after the foreground plugin scop
       restoreActivePluginRegistrySnapshot(snapshot);
     }
   });
+});
+
+it("keeps an explicitly passed operator authority on the maintenance run", () => {
+  const model = { provider: "test-provider", model: "test-model" };
+  const { run } = createTestFollowupRun({ ...model });
+  const operatorAuthority = createTestOperatorAuthority({ profileId: "proof", scopes: [] });
+  const maintenance = createSessionMaintenanceFollowup({
+    run,
+    ...model,
+    sessionEntry: { sessionId: "maintenance-authority" },
+    sessionKey: "agent:main:maintenance-authority",
+    cfg: run.config,
+    auth: {},
+    operatorAuthority,
+  });
+  expect(maintenance.operatorAuthority).toBe(operatorAuthority);
 });

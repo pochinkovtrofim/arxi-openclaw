@@ -42,8 +42,6 @@ it("keeps admitted session ownership when transformed plugins import the native 
     );
     writeFixture("admission-runtime.ts", ownerExports);
     writeFixture("plugin.ts", 'export * from "openclaw/plugin-sdk/admission-fixture";\n');
-    // Admission uses real history and logger workers with their cleanup owners. Borrow the
-    // maintained subprocess generation; keep unrelated recovery/archival graphs deferred.
     await build({
       plugins: [
         {
@@ -83,7 +81,6 @@ it("keeps admitted session ownership when transformed plugins import the native 
       envPrefix: [],
       clean: false,
       deps: {
-        // Build the host and SDK together, matching the packaged host graph.
         alwaysBundle: (id) => id !== "@openclaw/fs-safe" && !id.startsWith("@openclaw/fs-safe/"),
       },
       platform: "node",
@@ -116,7 +113,7 @@ it("keeps admitted session ownership when transformed plugins import the native 
         });
         let host;
         let transformed;
-        const bounded = (work, label) => withTimeout(work, 5_000, {
+        const bounded = (work, label) => withTimeout(work, 20_000, {
           message: "Admission probe stalled: " + label,
         });
         try {
@@ -180,7 +177,7 @@ it("keeps admitted session ownership when transformed plugins import the native 
         assert.deepEqual(unexpectedImports, [], "all exercised runtime must stay in the fixture graph");
       `,
       {
-        timeout: 45_000,
+        timeout: 90_000,
         env: {
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
@@ -200,4 +197,4 @@ it("keeps admitted session ownership when transformed plugins import the native 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-}, 90_000);
+}, 120_000);

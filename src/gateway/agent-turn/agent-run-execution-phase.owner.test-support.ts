@@ -187,7 +187,6 @@ export async function bindRegisteredExecution(
     ...registration,
     run: () => {
       const completion = startAgentRunExecution(params);
-      // Execution has installed its own cleanup custody before preparation releases.
       sourceWork.resolve();
       return completion;
     },

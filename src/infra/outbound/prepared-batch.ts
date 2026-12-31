@@ -27,11 +27,9 @@ export type PreparedOutboundBatchEntry =
   | PreparedOutboundAcceptedEntry
   | PreparedOutboundSuppressedEntry;
 
-/** Canonical post-policy payload custody persisted by the durable outbound queue. */
 export type PreparedOutboundBatch = {
   schemaVersion: typeof PREPARED_OUTBOUND_BATCH_SCHEMA_VERSION;
   sourcePayloadCount: number;
-  /** True only when accepted payloads already passed post-policy channel normalization. */
   channelNormalized?: true;
   runId?: string;
   replyKind?: ReplyDispatchKind;
@@ -41,7 +39,6 @@ export type PreparedOutboundBatch = {
   entries: PreparedOutboundBatchEntry[];
 };
 
-/** Captures already-owned content without invoking modifying policy. */
 export function createUnmodifiedPreparedOutboundBatch(
   payloads: readonly ReplyPayload[],
 ): PreparedOutboundBatch {
@@ -59,7 +56,6 @@ export function createUnmodifiedPreparedOutboundBatch(
   };
 }
 
-/** Retains terminal legacy cardinality without copying unavailable pre-policy content. */
 export function createUnavailablePreparedOutboundBatch(
   sourcePayloadCount: number,
 ): PreparedOutboundBatch {
@@ -121,7 +117,6 @@ export function preparedOutboundSuppressionOutcomes(
   );
 }
 
-/** Removes process-local hook details before a prepared batch enters durable custody. */
 export function projectPreparedOutboundBatchForStorage(
   batch: PreparedOutboundBatch,
 ): PreparedOutboundBatch {

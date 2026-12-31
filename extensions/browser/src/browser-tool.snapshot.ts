@@ -1,8 +1,3 @@
-/**
- * Owns the model-facing snapshot result shape (untrusted-content wrapping,
- * caps, dialog states) and attaches fresh page state to actions that changed
- * the page document so the model does not need a follow-up snapshot call.
- */
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import { imageResultFromFile } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -67,7 +62,6 @@ function truncateBrowserToolText(value: string, marker: string, maxChars: number
   };
 }
 
-/** Bound and wrap browser-originated text before it reaches the model. */
 export function wrapBrowserExternalText(params: {
   value: string;
   marker: string;
@@ -100,7 +94,6 @@ export function wrapBrowserExternalText(params: {
   return { text: wrappedText, boundedText: bounded.text, truncated: bounded.truncated };
 }
 
-/** Wrap page-controlled JSON payloads as untrusted browser content. */
 export function wrapBrowserExternalJson(params: {
   kind: BrowserExternalJsonKind;
   payload: unknown;
@@ -113,8 +106,6 @@ export function wrapBrowserExternalJson(params: {
         typeof value === "string" ? neutralizeMediaDirectives(value) : value,
       2,
     ) ?? "null";
-  // Browser tabs, snapshots, and console output are page-controlled data. Keep
-  // text wrapped even when details carry the structured fields for callers.
   const wrapped = wrapBrowserExternalText({
     value: serialized,
     marker: BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS[params.kind],
@@ -136,7 +127,6 @@ export function wrapBrowserExternalJson(params: {
   };
 }
 
-/** Keep debug log counts aligned with complete records inside the output budget. */
 export function formatBrowserDebugLogResult(
   kind: "requests" | "errors",
   result: { ok: true; targetId: string; url?: string },
@@ -160,8 +150,6 @@ export function formatBrowserDebugLogResult(
       includeWarning: false,
     });
   let wrapped = wrap();
-  // Whole JSON records have independent serialized and sanitized lengths, so
-  // dropping older records can only reduce the space needed by the suffix.
   if (wrapped.truncated && records.length > 0) {
     const initialRecords = records;
     let lower = 1;
@@ -236,8 +224,6 @@ export async function executeSnapshotAction(params: {
     : format === "ai" && mode !== "efficient"
       ? DEFAULT_AI_SNAPSHOT_MAX_CHARS
       : undefined;
-  // AI snapshots have a compact default cap; ARIA snapshots keep full structure
-  // unless maxChars is explicit, because agents often need complete node refs.
   const snapshotTimeoutMs =
     readPositiveIntegerParam(input, "timeoutMs", {
       message: "timeoutMs must be a positive integer.",
@@ -310,7 +296,6 @@ export async function executeSnapshotAction(params: {
         label: "browser:snapshot",
         path: snapshot.imagePath,
         extraText: text,
-        // Keep model-only screenshots out of automatic channel delivery.
         details: { ...resultDetails, media: { outbound: false } },
         imageSanitization: resolveRuntimeImageSanitization(getConfig),
       });
@@ -319,7 +304,6 @@ export async function executeSnapshotAction(params: {
   };
   const query = normalizeOptionalString(input.query);
   if (query && !snapshot.blockedByDialog) {
-    // Compare canonical forms without rewriting returned page text or element refs.
     const tokens = query.toLowerCase().normalize("NFC").split(/\s+/);
     const source =
       snapshot.format === "ai"
@@ -400,14 +384,6 @@ export async function executeSnapshotAction(params: {
   });
 }
 
-/**
- * Attach fresh page state to the result of an action that changed the page
- * document (navigate, act that navigated). The model can act on the new page
- * without a follow-up snapshot call. The inline state uses the efficient
- * interactive tier so the unsolicited payload stays bounded on every profile
- * (mode=efficient forces the capped ai format even where the profile default
- * would be an uncapped aria tree); a full snapshot stays one explicit call away.
- */
 export async function appendNavigatedPageState(params: {
   getConfig?: () => OpenClawConfig;
   result: AgentToolResult<unknown>;
@@ -426,9 +402,6 @@ export async function appendNavigatedPageState(params: {
       signal: params.signal,
     });
   } catch (err) {
-    // Cancellation must keep aborting the whole tool call; only genuine
-    // snapshot failures degrade, because page state is feedback on an
-    // already-successful mutation and must not fail the action.
     params.signal?.throwIfAborted();
     if (err instanceof Error && err.name === "AbortError") {
       throw err;

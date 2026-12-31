@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -7,10 +5,8 @@ import { afterEach, describe, expect, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
 import { resolveStateDir } from "../config/paths.js";
-import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as mutationAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
-import type { OpenClawConfig, OpenClawPluginToolContext } from "../plugin-sdk/plugin-entry.js";
 import { preparePluginStateRead } from "../plugin-sdk/plugin-state-runtime.js";
 import {
   createPluginStateKeyedStoreForTests,
@@ -18,16 +14,10 @@ import {
   createPluginStateSyncKeyedStoreForTests,
   importPluginStateEntriesForDoctorForTests,
 } from "../plugin-sdk/plugin-state-test-runtime.js";
-import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { markPluginRegistryActive, revokePluginRecord } from "../plugins/registry-lifecycle.js";
 import type { PluginRecord } from "../plugins/registry-types.js";
 import { createPluginRegistry } from "../plugins/registry.js";
-import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
-import {
-  startPluginServices,
-  type PluginServicesHandle,
-} from "../plugins/services.test-support.js";
 import { createPluginRecord as pluginRecord } from "../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
@@ -111,7 +101,6 @@ describe("plugin-state-store.authority", () => {
         const postMessageSpy = vi.spyOn(Worker.prototype, "postMessage");
         postMessageSpy.mockImplementationOnce(function (this: Worker, message, transferList) {
           if (workerCommand(message)?.type === "pluginState.register") {
-            // The caller passed its pre-dispatch check; the write is now queued for SQLite.
             current = false;
           }
           postMessageSpy.mockRestore();

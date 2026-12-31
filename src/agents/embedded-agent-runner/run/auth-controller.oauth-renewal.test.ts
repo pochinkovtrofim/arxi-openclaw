@@ -42,7 +42,6 @@ function createMutableAuthControllerHarness(): EmbeddedRunAuthState {
     runtimeAuthState: null,
     runtimeAuthRefreshCancelled: false,
     profileIndex: 0,
-    thinkLevel: "medium",
   };
 }
 
@@ -59,8 +58,6 @@ function createMutableEmbeddedRunAuthController(params: {
     authStore: { version: 1, profiles: {} } as AuthProfileStore,
     authStorage: { setRuntimeApiKey: params.setRuntimeApiKey },
     profileCandidates: params.profileCandidates ?? ["default"],
-    initialThinkLevel: "medium",
-    attemptedThinking: new Set(),
     fallbackConfigured: false,
     allowTransientCooldownProbe: false,
     provider: "custom-openai",

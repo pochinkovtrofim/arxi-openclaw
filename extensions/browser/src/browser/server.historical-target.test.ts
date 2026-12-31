@@ -7,6 +7,7 @@ import {
   installBrowserControlServerHooks,
   makeResponse,
   setBrowserControlServerReachable,
+  setBrowserControlServerTabUrl,
   startBrowserControlServerFromConfig,
 } from "./server.control-server.test-harness.js";
 import { getBrowserTestFetch } from "./test-support/fetch.js";
@@ -32,7 +33,9 @@ async function request(path: string, body?: unknown) {
   return await getBrowserTestFetch()(`${getBrowserControlServerBaseUrl()}${path}`, init);
 }
 async function expectResponse(response: Response, status: number, body: object) {
-  expect(response.status).toBe(status);
+  expect(response.status, response.status === status ? undefined : await response.text()).toBe(
+    status,
+  );
   expect(await response.json()).toMatchObject(body);
 }
 const screenshot = () => request("/screenshot", { targetId: "closed-historical-tab" });
@@ -69,6 +72,7 @@ it.each([
 });
 
 it("still resolves a live tab alias", async () => {
+  setBrowserControlServerTabUrl("about:blank");
   await start(true);
   await expectResponse(await request("/snapshot?targetId=t1&format=ai"), 200, {
     targetId: "abcd1234",
@@ -76,15 +80,16 @@ it("still resolves a live tab alias", async () => {
 });
 
 it("preserves intentional startup when opening a tab", async () => {
+  setBrowserControlServerTabUrl("about:blank");
   await start();
   getCdpMocks().createTargetViaCdp.mockResolvedValue({
     targetId: "abcd1234",
-    finalUrl: "https://example.com",
+    finalUrl: "about:blank",
   });
 
   const response = await request("/tabs/open", { url: "about:blank" });
 
-  expect(response.status).toBe(200);
+  expect(response.status, response.status === 200 ? undefined : await response.text()).toBe(200);
   expect(launchOpenClawChrome).toHaveBeenCalledOnce();
 });
 

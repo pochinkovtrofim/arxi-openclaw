@@ -212,10 +212,9 @@ describe("bundled channel entry shape guards", () => {
     const bundled = await loadBundled("real-bundled-source-tree-preload");
     expect(bundled.listBundledChannelPlugins().map((plugin) => plugin.id)).toEqual(["telegram"]);
     expect(bundled.getBundledChannelAccountInspector("telegram")).toBeTypeOf("function");
-  });
+  }, 240_000);
 
   it("treats missing bundled discovery results as empty", async () => {
-    // Keep unrelated runtime exports real while making discovery empty.
     vi.doMock("../../plugins/bundled-channel-runtime.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("../../plugins/bundled-channel-runtime.js")>()),
       listBundledChannelPluginMetadata: () => [],

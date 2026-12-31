@@ -15,7 +15,7 @@ import {
   mockLinuxNamespace,
   seedOwner,
   useGatewayOwnerLeaseFixture,
-} from "./gateway-owner-lease.test-support.js";
+} from "./gateway-owner-lease.replay.test-support.js";
 import { acquireGatewayStateOwner } from "./gateway-state-owner.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as snapshotSource from "./sqlite-snapshot-source.js";

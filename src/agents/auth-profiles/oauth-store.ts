@@ -1,4 +1,3 @@
-import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { syncSqliteDatabaseFiles } from "../../infra/sqlite-files.js";
@@ -22,8 +21,9 @@ import {
 import type { OAuthRefreshPeerClaim } from "./oauth-refresh-peers.js";
 import {
   hasMatchingOAuthIdentity,
+  hasOAuthIdentity,
   isSafeOAuthPostClaimSettlement,
-  isSafeToAdoptMainStoreOAuthIdentity,
+  selectNewerMainOAuthCredential,
 } from "./oauth-shared.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import type { PersonalAuthProfileStore } from "./personal-store.js";
@@ -95,21 +95,8 @@ export async function adoptNewerMainOAuthCredential(params: {
     const mainStore = await ensureAuthProfileStoreWithoutExternalProfilesAsync(undefined, {
       allowKeychainPrompt: false,
     });
-    const mainCred = mainStore.profiles[params.profileId];
-    if (mainCred?.type !== "oauth") {
-      return null;
-    }
-    const mainExpires = asDateTimestampMs(mainCred.expires);
-    const localExpires = asDateTimestampMs(params.credential.expires);
-    if (
-      mainCred.provider === params.credential.provider &&
-      hasUsableOAuthCredential(mainCred) &&
-      mainExpires !== undefined &&
-      (localExpires === undefined || mainExpires > localExpires) &&
-      isSafeToAdoptMainStoreOAuthIdentity(params.credential, mainCred)
-    ) {
-      return mainCred;
-    }
+    const main = mainStore.profiles[params.profileId];
+    return main?.type === "oauth" ? selectNewerMainOAuthCredential(params.credential, main) : null;
   } catch (err) {
     authProfilesLog.debug("adoptNewerMainOAuthCredential failed", {
       profileId: params.profileId,
@@ -119,7 +106,6 @@ export async function adoptNewerMainOAuthCredential(params: {
   return null;
 }
 
-/** Validate and mirror the current shared credential before peer settlement. */
 async function resolveAuthoritativeSharedOAuthCredentialUnderLock(params: {
   profileId: string;
   candidate: OAuthCredential;
@@ -168,7 +154,14 @@ async function resolveAuthoritativeSharedOAuthCredentialUnderLock(params: {
       if (existing?.type === "oauth" && !acceptAuthoritative(existing)) {
         return false;
       }
-      store.profiles[params.profileId] = { ...params.candidate };
+      const next = { ...params.candidate };
+      store.profiles[params.profileId] =
+        !existing ||
+        (existing.type === "oauth" &&
+          existing.authFlow === next.authFlow &&
+          hasOAuthIdentity(existing))
+          ? continueAuthProfileAuthorization(existing, next)
+          : next;
       validatedAuthoritative = true;
       return true;
     },
@@ -208,7 +201,6 @@ async function updateOAuthStore(
     : updateAuthProfileStoreWithLock(params);
 }
 
-/** Claim against the persisted credential, which may differ from an adopted bootstrap token. */
 export async function persistOAuthRefreshClaim(params: {
   personalStore?: PersonalAuthProfileStore;
   agentDir?: string;
@@ -225,8 +217,6 @@ export async function persistOAuthRefreshClaim(params: {
     profileId: params.profileId,
     assertCurrent: params.assertCurrent,
     updater: (store) => {
-      // Admit before this claim publishes its own pending-credential denial.
-      // Accepted claim persistence and refresh settlement retain their native owner.
       params.assertAdmission?.();
       if (!isExactOAuthCredential(store.profiles[params.profileId], params.expected)) {
         return false;
@@ -281,8 +271,6 @@ export async function settleOAuthRefreshClaim(params: {
         persisted = true;
         return true;
       }
-      // A reconnect or newer owner generation wins. The stale refresh may use
-      // that live credential for this call, but it never overwrites it.
       credential = isSafeOAuthPostClaimSettlement(params.generation, existing) ? existing : null;
       return false;
     },
@@ -410,10 +398,6 @@ export async function settleOAuthRefreshPeerClaimsUnderLock(params: {
   });
 }
 
-/**
- * A running Gateway owns shared credentials and their refresh. Another process uses a still-valid
- * token as is and refuses before any write; it never refreshes beside the owner.
- */
 export async function resolveOAuthAccessBesideStateOwner(
   credential: OAuthCredential,
   params: Parameters<typeof buildValidatedOAuthAccess>[1] & {
@@ -422,7 +406,6 @@ export async function resolveOAuthAccessBesideStateOwner(
   },
 ): Promise<ResolvedOAuthAccess | undefined> {
   const { readActiveGatewayLockIdentity } = await import("../../infra/gateway-lock.js");
-  // An exec run can redirect its own state while it retains the original credential scope.
   const env = getScopedAuthProfileEnv() ?? process.env;
   const owner = await readActiveGatewayLockIdentity({ env, includeEmbedded: true });
   if (!owner || owner.pid === process.pid) {

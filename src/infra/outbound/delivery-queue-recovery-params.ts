@@ -33,7 +33,6 @@ export async function buildRecoveryDeliverParams(
     entry.deliveryCompletion?.kind === "pending-final" ? entry.deliveryCompletion : undefined;
   const pluginNotice =
     entry.deliveryCompletion?.kind === "plugin-notice" ? entry.deliveryCompletion : undefined;
-  // The initial owner check precedes awaited recovery preparation; recheck the plugin at I/O.
   const assertPluginOwner = pluginNotice
     ? await preparePluginNoticeOwnerCheck(pluginNotice.pluginId)
     : undefined;
@@ -53,7 +52,6 @@ export async function buildRecoveryDeliverParams(
         env: resolveDeliveryQueueStateEnv(stateDir, stateContext),
       });
     } catch (error) {
-      // Preparation may lose its process lifetime after reading durable facts.
       throw new PlatformMessageNotDispatchedError(
         "Original channel owner preparation interrupted",
         { cause: error },
@@ -62,11 +60,8 @@ export async function buildRecoveryDeliverParams(
     if (!owner.source) {
       throw rejection(new GatewayOperatorAccessDeniedError());
     }
-    // Recovered work admits the original owner's policy once. Later callbacks
-    // retain only data-owner and transport lifecycle fences for this batch.
     try {
       if (!owner.isCurrent(cfg)) {
-        // A stale capture is not proof that the durable reference was retired.
         throw new Error("Original channel owner capture changed during delivery");
       }
     } catch (error) {
@@ -93,6 +88,7 @@ export async function buildRecoveryDeliverParams(
     release: writer.release,
     cfg,
     ...projectQueuedDeliveryOptions(entry),
+    completionRetention: entry.completionRetention,
     ...(entry.queuePolicy !== undefined ? { queuePolicy: entry.queuePolicy } : {}),
     ...(entry.requireUnknownSendReconciliation === true
       ? { requireUnknownSendReconciliation: true }
@@ -101,8 +97,6 @@ export async function buildRecoveryDeliverParams(
     preparedBatch: entry.preparedBatch,
     nativeDeliveryPurpose: entry.preparedBatch.nativeDeliveryPurpose,
     reply: entry.reply,
-    // Recovery owns terminal completion because nested delivery only reports
-    // process-local evidence that cannot survive another restart.
     ...(conversationCompletion
       ? {
           conversationDeliveryAttemptAuthority: {
@@ -117,7 +111,6 @@ export async function buildRecoveryDeliverParams(
           },
         }
       : {}),
-    // Recovery retains completion settlement and fences its data/transport owners at I/O.
     ...(pendingFinal || pluginNotice
       ? {
           onDirectAdapterHandoff: async () => assertCurrent(),
@@ -129,7 +122,7 @@ export async function buildRecoveryDeliverParams(
     deliveryQueueStateDir: stateDir,
     ...(producerClaimId ? { deliveryProducerClaimId: producerClaimId } : {}),
     ...(entry.requiresProducerClaim === true ? { deliveryProducerLeaseRequired: true } : {}),
-    skipQueue: true, // Prevent re-enqueueing during recovery.
+    skipQueue: true,
     deferredDeliveryAdmissionPassed: true,
     deferCommitHooks: true,
   } satisfies InternalDeliverOutboundPayloadsParams & { release: () => void };

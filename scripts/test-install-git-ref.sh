@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Run each installer in a fresh environment, without the developer's Git/npm config.
+
 if [[ "${1:-}" != --case ]]; then
   root="$(cd "$(dirname "$0")/.." && pwd)"
   default_installer="$root/scripts/install-cli.sh"
@@ -27,6 +27,7 @@ scenario="$3"
 export OPENCLAW_INSTALL_CLI_SH_NO_RUN=1 OPENCLAW_INSTALL_SH_NO_RUN=1
 # shellcheck source=/dev/null
 source "$installer"
+install_node() { :; }
 run_quiet_step() { shift; "$@"; }
 git() {
   if [[ " $* " == *' ls-remote '* ]]; then
@@ -118,6 +119,7 @@ if [[ "$scenario" == branch || "$scenario" == main ]]; then
   [[ "$(command git -C "$repo" rev-parse HEAD)" == "$expected" ]] || exit 1
   if [[ "$scenario" == main ]]; then
     [[ "$(command git -C "$repo" symbolic-ref --short HEAD)" == main ]] || exit 1
+    [[ "$(command git -C "$repo" rev-parse --abbrev-ref '@{upstream}')" == origin/main ]] || exit 1
   elif [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
     echo 'FAIL: reinstall moved the local release-test branch' >&2
     exit 1
@@ -133,7 +135,7 @@ else
 fi
 printf '0\n' > "$work/probes"
 
-# Keep retry tests fast without replacing any Git behavior.
+
 sleep() { :; }
 export GIT_UPDATE=0
 if [[ "$scenario" == full ]]; then
@@ -141,7 +143,9 @@ if [[ "$scenario" == full ]]; then
   git -C "$repo" config status.showUntrackedFiles no
   ensure_node() { exit 90; }
   ensure_pnpm() { exit 90; }
-  for local_file in local-note state.txt; do
+  PREFIX="$repo/.openclaw"
+  mkdir -p "$PREFIX/tools"
+  for local_file in .openclaw/tools/local-note state.txt; do
     echo keep > "$repo/$local_file"
     result=0
     (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
@@ -153,15 +157,33 @@ if [[ "$scenario" == full ]]; then
       rm "$repo/$local_file"
     fi
   done
-  linked="$work/linked"
-  command git -C "$repo" worktree add -q --detach "$linked" "$original"
-  printf 'fixture-launcher\n' > "$linked/.openclaw-launcher"
-  result=0
-  (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$linked") > "$work/linked.log" 2>&1 || result=$?
-  [[ "$result" == 90 && "$(command git -C "$linked" rev-parse HEAD)" == "$expected" ]] || {
-    cat "$work/linked.log"
-    exit 1
-  }
+  if [[ "$(basename "$installer")" == install-cli.sh ]]; then
+    git -C "$repo" worktree add -q --detach "$work/nested" HEAD
+    for target in "$expected" "$original"; do
+      set +e
+      (
+        set -e
+        PREFIX="$work/nested/.openclaw"
+        install_node() {
+          mkdir -p "$(node_dir)/bin"
+          touch "$(node_bin)"
+          ln -sfn "$(node_dir)" "$PREFIX/tools/node"
+        }
+        ensure_pnpm() { exit 73; }
+        if [[ "$target" == "$original" ]]; then
+          NODE_VERSION=26.12.1
+          install_node
+        fi
+        main --git --git-dir "$work/nested" --prefix "$PREFIX" --version "$target"
+      ) > "$work/nested.log" 2>&1
+      result=$?
+      set -e
+      [[ "$result" == 73 && -f "$work/nested/.openclaw/tools/node/bin/node" &&
+        "$(git -C "$work/nested" rev-parse HEAD)" == "$target" ]] || { cat "$work/nested.log"; exit 1; }
+    done
+    touch "$work/nested/.openclaw/tools/node/bin/personal"
+    [[ "$(git -C "$work/nested" status --porcelain --untracked-files=all)" == '?? .openclaw/tools/node-v26.12.1/bin/personal' ]] || exit 1
+  fi
 fi
 requested="$ref"
 [[ "$scenario" != missing ]] || requested=v404
@@ -198,4 +220,52 @@ case "$scenario" in
   authentication|ssh-auth|lightweight|annotated|full|retained|retained-annotated) [[ "$(cat "$work/probes")" == 1 ]] ;;
   missing) [[ "$(cat "$work/probes")" == 2 ]] ;;
 esac || exit 1
+if [[ "$scenario" == full ]]; then
+  node_bin="$(command -v node)"
+  PREFIX="$work/prefix"
+  mkdir -p "$PREFIX/tools/node/bin"
+  ln -s "$node_bin" "$PREFIX/tools/node/bin/node"
+  printf 'dist/\npackage.json\nrelease-launcher-forward.mjs\n' >> "$repo/.git/info/exclude"
+  git -C "$repo" worktree add -q --detach "$work/linked" "$expected"
+  printf 'console.log("previous-release");\n' > "$work/launcher.mjs"
+  ensure_node() { :; }
+  ensure_pnpm() { :; }
+  ensure_user_local_bin_on_path() { mkdir -p "$HOME/.local/bin"; }
+  should_prefer_offline_pnpm_install() { return 1; }
+  run_pnpm() {
+    [[ "$3" == build ]] || return 0
+    [[ "$build_mode" != failed ]] || return 41
+    mkdir -p "$repo/dist"
+    payload='console.log("requested-checkout");'
+    [[ "$build_mode" != invalid ]] || payload='process.exit(42);'
+    printf 'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";\nif (!(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) %s\n' "$payload" > "$repo/dist/entry.js"
+  }
+  for repo in "$repo" "$work/linked"; do
+    printf '{"type":"module"}\n' > "$repo/package.json"
+    cp "$(dirname "$0")/../release-launcher-forward.mjs" "$repo/release-launcher-forward.mjs"
+    marker="$repo/.openclaw-launcher"
+    [[ ! -d "$repo/.git" ]] || marker="$repo/.git/openclaw-launcher"
+    printf '%s\n' "$work/launcher.mjs" > "$marker"
+    build_mode=valid
+    run_pnpm -C "$repo" build
+    [[ "$("$node_bin" "$repo/dist/entry.js" --version)" == previous-release ]] || exit 1
+    for build_mode in valid failed invalid; do
+      printf '%s\n' "$work/launcher.mjs" > "$marker"
+      set +e
+      (set -e; OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
+      result=$?
+      set -e
+      if [[ "$build_mode" != valid ]]; then
+        [[ "$result" != 0 && "$(cat "$marker")" == "$work/launcher.mjs" ]] || { cat "$work/reinstall.log"; exit 1; }
+        [[ "$("$node_bin" "$repo/dist/entry.js" --version)" == previous-release ]] || exit 1
+      else
+        [[ "$result" == 0 ]] || { cat "$work/reinstall.log"; exit 1; }
+        wrapper="$PREFIX/bin/openclaw"
+        [[ -x "$wrapper" ]] || wrapper="$HOME/.local/bin/openclaw"
+        [[ "$("$wrapper" --version)" == requested-checkout ]] || { cat "$work/reinstall.log"; exit 1; }
+        [[ "$("$node_bin" "$work/launcher.mjs" --version)" == previous-release ]] || exit 1
+      fi
+    done
+  done
+fi
 printf 'PASS: %s %s\n' "$(basename "$installer")" "$scenario"

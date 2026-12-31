@@ -90,7 +90,7 @@ it.each(["deliver", "replace-marker", "acknowledge-only"] as const)(
           acknowledgeOnly: mode === "acknowledge-only",
         });
         if (mode !== "replace-marker") {
-          await expect(paused).resolves.toBe(true);
+          await expect(paused).resolves.toBe(1);
           expect(handedOff).toEqual(mode === "deliver" ? ["original-chat"] : []);
           const recovered = await readSessionEntryReadOnlyInWorker(target);
           expect(recovered?.resumeAfterRestart).toBeUndefined();

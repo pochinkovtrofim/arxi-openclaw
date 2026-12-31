@@ -20,6 +20,7 @@ import { resolveSessionTitleSource } from "../../sessions/session-title-source.j
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
@@ -232,6 +233,7 @@ function maintenance(
           yield { seq: row.rawSeq, facts };
         }
       })(),
+      "custom-branch",
     );
     if (window.events.length > 0) {
       assertCurrentSessionTranscriptHeader(header);
@@ -359,7 +361,6 @@ function branches(navigation: Navigation): SessionBranchSummary[] {
     });
 }
 
-/** Reads run synchronously in the owner's queue; its facade detaches only the selected result. */
 export function readSessionActorMemoryHistoryFacts(
   window: SessionActorMemoryWindow,
   query: SessionActorMemoryHistoryFactsQuery,
@@ -519,7 +520,7 @@ export function readSessionActorMemoryHistoryFacts(
     }
     case "session.history.match": {
       const match = query.input.match;
-      if (match.kind === "canvas-widget") {
+      if (matchesCurrentBranchOnly(match)) {
         const row = navigation.active.findLast(({ event }) => matchesTranscriptEvent(event, match));
         return { kind: "transcript-match", result: row ? { event: row.event } : undefined };
       }

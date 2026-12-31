@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { hasQuickJsExecutor } from "./code-mode-executors.test-support.js";
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "./code-mode.js";
 import * as codeMode from "./code-mode.test-support.js";
 
@@ -8,26 +9,28 @@ afterEach(codeMode.resetCodeModeTestState);
 const quickjs = { codeMode: { executor: "quickjs" as const } };
 const textOutput = (...texts: string[]) => texts.map((text) => ({ type: "text", text }));
 
-it("preserves every namespace row under heap pressure without substituting text", async () => {
-  const rows = Array.from({ length: 100_000 }, (_, index) => ({ index, marker: `row:${index}` }));
-  for (const heapMiB of [128, 16]) {
-    const after = codeMode.jsonTool("fixture_after", true);
-    const result = await runCodeModeScriptHeadless({
-      ctx: codeMode.createHeadlessCodeModeHarness([after], {
-        codeMode: {
-          executor: "quickjs",
-          memoryLimitBytes: heapMiB * 1024 * 1024,
-          timeoutMs: 60_000,
-        },
-      }),
-      extraNamespaces: [
-        {
-          id: "fixture-data",
-          globalName: "fixtureData",
-          scope: { kind: "value", value: rows },
-        },
-      ],
-      code: `
+it.runIf(hasQuickJsExecutor)(
+  "preserves every namespace row under heap pressure without substituting text",
+  async () => {
+    const rows = Array.from({ length: 100_000 }, (_, index) => ({ index, marker: `row:${index}` }));
+    for (const heapMiB of [128, 16]) {
+      const after = codeMode.jsonTool("fixture_after", true);
+      const result = await runCodeModeScriptHeadless({
+        ctx: codeMode.createHeadlessCodeModeHarness([after], {
+          codeMode: {
+            executor: "quickjs",
+            memoryLimitBytes: heapMiB * 1024 * 1024,
+            timeoutMs: 60_000,
+          },
+        }),
+        extraNamespaces: [
+          {
+            id: "fixture-data",
+            globalName: "fixtureData",
+            scope: { kind: "value", value: rows },
+          },
+        ],
+        code: `
         text("guest entered");
         let mismatches = 0;
         for (let i = 0; i < fixtureData.length; i++) {
@@ -37,34 +40,35 @@ it("preserves every namespace row under heap pressure without substituting text"
         await fixture_after({});
         return { array: Array.isArray(fixtureData), rows: fixtureData.length, mismatches };
       `,
-    });
-    if (result.status === "failed") {
-      expect(heapMiB).toBe(16);
-      expect(result).toMatchObject({
-        code: "internal_error",
-        error: expect.stringMatching(/out of memory/i),
-        output: [],
-        toolCallCount: 0,
       });
-      codeMode.expectToolCalls(0, after);
-    } else {
-      expect(result).toMatchObject({
-        status: "completed",
-        value: { array: true, rows: rows.length, mismatches: 0 },
-        toolCallCount: 1,
-      });
-      expect(result.output).toEqual(textOutput("guest entered"));
-      codeMode.expectToolCalls(1, after);
+      if (result.status === "failed") {
+        expect(heapMiB).toBe(16);
+        expect(result).toMatchObject({
+          code: "internal_error",
+          error: expect.stringMatching(/out of memory/i),
+          output: [],
+          toolCallCount: 0,
+        });
+        codeMode.expectToolCalls(0, after);
+      } else {
+        expect(result).toMatchObject({
+          status: "completed",
+          value: { array: true, rows: rows.length, mismatches: 0 },
+          toolCallCount: 1,
+        });
+        expect(result.output).toEqual(textOutput("guest entered"));
+        codeMode.expectToolCalls(1, after);
+      }
+      expect(codeMode.testing.activeRuns.size).toBe(0);
     }
-    expect(codeMode.testing.activeRuns.size).toBe(0);
-  }
-  expect(
-    await runCodeModeScriptHeadless({
-      ctx: codeMode.createHeadlessCodeModeHarness([], quickjs),
-      code: "return 42;",
-    }),
-  ).toMatchObject({ status: "completed", value: 42 });
-});
+    expect(
+      await runCodeModeScriptHeadless({
+        ctx: codeMode.createHeadlessCodeModeHarness([], quickjs),
+        code: "return 42;",
+      }),
+    ).toMatchObject({ status: "completed", value: 42 });
+  },
+);
 
 function snapshotFixture() {
   const pendingStarted = createDeferred<AbortSignal>();
@@ -97,7 +101,7 @@ function snapshotFixture() {
   return { pendingStarted, pending, fixture, fresh, code };
 }
 
-it.each(["exec", "wait", "headless"] as const)(
+it.runIf(hasQuickJsExecutor).each(["exec", "wait", "headless"] as const)(
   "preserves output and cancels earlier tools when a %s resume exceeds the snapshot cap",
   async (mode) => {
     const { pendingStarted, pending, fixture, fresh, code } = snapshotFixture();
@@ -131,7 +135,7 @@ it.each(["exec", "wait", "headless"] as const)(
   },
 );
 
-it("shares the output budget with abort diagnostics", async () => {
+it.runIf(hasQuickJsExecutor)("shares the output budget with abort diagnostics", async () => {
   const controller = new AbortController();
   const fixture = codeMode.pluginToolWithExecute("output_fixture", "Output fixture", async () => {
     controller.abort();
@@ -162,7 +166,7 @@ it("shares the output budget with abort diagnostics", async () => {
   expect(codeMode.testing.activeRuns.size).toBe(0);
 });
 
-it.each([false, true])(
+it.runIf(hasQuickJsExecutor).each([false, true])(
   "fails reply decoding OOM after checkpoint=%s without later effects",
   async (checkpoint) => {
     const started = createDeferred();
@@ -210,5 +214,20 @@ it.each([false, true])(
     codeMode.expectToolCalls(0, after);
     expect(await h.complete("return 42;")).toMatchObject({ status: "completed", value: 42 });
     expect(codeMode.testing.activeRuns.size).toBe(0);
+  },
+);
+
+it.skipIf(hasQuickJsExecutor)(
+  "rejects an unavailable executor without running the script on Node",
+  async () => {
+    const result = await runCodeModeScriptHeadless({
+      ctx: codeMode.createHeadlessCodeModeHarness([], quickjs),
+      code: "return 42;",
+    });
+    expect(result).toMatchObject({
+      status: "failed",
+      code: "runtime_unavailable",
+      toolCallCount: 0,
+    });
   },
 );

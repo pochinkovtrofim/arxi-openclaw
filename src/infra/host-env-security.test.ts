@@ -1,12 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { describe, expect, it } from "vitest";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { loadHostEnvSecurityPolicy } from "./host-env-security-policy.js";
 import {
+  isBlockedHostRequestOverride,
+  isDangerousHostEnvVarName,
+  isDangerousHostInheritedEnvVarName,
   normalizeEnvVarKey,
   sanitizeHostExecEnv,
   sanitizeHostExecEnvWithDiagnostics,
@@ -75,12 +77,10 @@ describe("sanitizeHostExecEnv", () => {
     try {
       setGatewayCredentialEnvKeys("test", ["openclaw_hook_token"]);
       expectEnv(baseEnv, { PATH: "/usr/bin:/bin", OK: "1" });
-      // A command's own requested value is not the Gateway credential and still applies.
       expect(
         sanitizeHostExecEnv({ baseEnv, overrides: { OPENCLAW_HOOK_TOKEN: "requested" } })
           .OPENCLAW_HOOK_TOKEN,
       ).toBe("requested");
-      // Owners publish independently; clearing one keeps the other withheld.
       setGatewayCredentialEnvKeys("other", ["OK"]);
       setGatewayCredentialEnvKeys("test", []);
       expectEnv(baseEnv, {
@@ -106,9 +106,9 @@ describe("sanitizeHostExecEnv", () => {
 });
 
 it("reports blocked and invalid requested overrides", () => {
-  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "PATH"];
+  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "DOCKER_CONFIG", "PATH"];
   const result = sanitizeHostExecEnvWithDiagnostics({
-    baseEnv: { PATH: "/usr/bin:/bin" },
+    baseEnv: { DOCKER_CONFIG: "/operator", PATH: "/usr/bin:/bin" },
     overrides: {
       ...Object.fromEntries(blockedKeys.map((key) => [key, "untrusted"])),
       SAFE_KEY: "ok",
@@ -118,6 +118,7 @@ it("reports blocked and invalid requested overrides", () => {
   expect(result.rejectedOverrideBlockedKeys).toEqual(blockedKeys);
 
   expect(result.rejectedOverrideInvalidKeys).toEqual(["BAD-KEY"]);
+  expect(result.env.DOCKER_CONFIG).toBe("/operator");
   expect(result.env).toMatchObject({ SAFE_KEY: "ok", PATH: "/usr/bin:/bin" });
   expect(result.env.CARGO_REGISTRIES_CRATES_IO_INDEX).toBeUndefined();
 });
@@ -326,7 +327,6 @@ it("keeps the fixed reported dangerous env baseline fully covered by inherited +
     expect(inheritedSanitized[key]).toBe(expected);
   }
 
-  // Pin the reviewed exception set independently of the production policy.
   expect(allowedInheritedOverrideOnlyKeys.toSorted()).toEqual(
     listKeys(
       `ALL_PROXY AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE AWS_WEB_IDENTITY_TOKEN_FILE AZURE_AUTH_LOCATION
@@ -361,66 +361,23 @@ XDG_DATA_DIRS XDG_DATA_HOME XDG_RUNTIME_DIR XDG_STATE_HOME ZDOTDIR`,
   }
 });
 
-function parseSwiftStringArray(source: string, marker: string): string[] {
-  const escapedMarker = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`${escapedMarker}[\\s\\S]*?=\\s*\\[([\\s\\S]*?)\\]`, "m");
-  const match = source.match(re);
-  if (!match) {
-    throw new Error(`Failed to parse Swift array for marker: ${marker}`);
-  }
-  const arrayBody = expectDefined(match[1], `Swift array body for ${marker}`);
-  return Array.from(arrayBody.matchAll(/"([^"]+)"/g), (entry) =>
-    expectDefined(entry[1], `Swift array entry for ${marker}`),
+it("applies every key and prefix in the shared policy to its host environment boundary", () => {
+  const policy = loadHostEnvSecurityPolicy(
+    JSON.parse(fs.readFileSync(path.resolve("src/infra/host-env-security-policy.json"), "utf8")),
   );
-}
-
-function readRepoFile(repoRoot: string, relativePath: string): string {
-  try {
-    return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
+  for (const [keys, prefixes, rejects] of [
+    [policy.blockedKeys, policy.blockedPrefixes, isDangerousHostEnvVarName],
+    [
+      policy.blockedInheritedKeys,
+      policy.blockedInheritedPrefixes,
+      isDangerousHostInheritedEnvVarName,
+    ],
+    [policy.blockedOverrideKeys, policy.blockedOverridePrefixes, isBlockedHostRequestOverride],
+  ] as const) {
+    for (const name of [...keys, ...prefixes.map((prefix) => prefix + "PROBE")]) {
+      expect(rejects(name), name).toBe(true);
+      expect(rejects(name.toLowerCase()), name).toBe(true);
     }
+    expect(rejects("OPENCLAW_TEST_HARMLESS")).toBe(false);
   }
-
-  // Sparse worktrees may omit app sources, but the tracked blob is still the parity source.
-  return execFileSync("git", ["show", `HEAD:${relativePath}`], {
-    cwd: repoRoot,
-    encoding: "utf8",
-  });
-}
-
-it("keeps generated macOS host env policy in sync with shared JSON policy", () => {
-  const repoRoot = process.cwd();
-  const policyPath = path.join(repoRoot, "src/infra/host-env-security-policy.json");
-
-  const rawPolicy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
-  const policy = loadHostEnvSecurityPolicy(rawPolicy);
-  const generatedSource = readRepoFile(
-    repoRoot,
-    "apps/macos/Sources/OpenClaw/HostEnvSecurityPolicy.generated.swift",
-  );
-  const sanitizerSource = readRepoFile(
-    repoRoot,
-    "apps/macos/Sources/OpenClaw/HostEnvSanitizer.swift",
-  );
-
-  const fields = [
-    "blockedInheritedKeys",
-    "blockedInheritedPrefixes",
-    "blockedKeys",
-    "blockedOverrideKeys",
-    "blockedOverridePrefixes",
-    "blockedPrefixes",
-  ] as const;
-  for (const field of fields) {
-    expect(parseSwiftStringArray(generatedSource, `static let ${field}`)).toEqual(policy[field]);
-  }
-
-  // The sanitizer may consume the generated policy directly or through local aliases.
-  const consumedPolicyFields = Array.from(
-    sanitizerSource.matchAll(/\bHostEnvSecurityPolicy\s*\.\s*(\w+)/g),
-    (match) => expectDefined(match[1], "Swift policy field"),
-  );
-  expect(new Set(consumedPolicyFields)).toEqual(new Set(fields));
 });

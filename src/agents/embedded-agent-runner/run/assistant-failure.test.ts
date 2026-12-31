@@ -1,8 +1,13 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../../../test/helpers/gateway-integration-fixtures.js";
 import {
   buildExternalRunFailureReply,
   resolveReplyFailureSummary,
@@ -14,8 +19,12 @@ import {
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
 } from "../../../llm/types.js";
+import type { OpenClawPluginDefinition } from "../../../plugins/types.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { buildRealtimeVoiceAgentErrorProviderResult } from "../../../talk/agent-run-control.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createCapturedPluginRegistration } from "../../../test-utils/plugin-registration.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { createApiKeyCredential } from "../../auth-profiles/credential-fixtures.test-support.js";
 import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -36,6 +45,7 @@ import {
   makeAssistantFailureInput,
   type AssistantFailureInput,
 } from "./assistant-failure.test-support.js";
+import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const providerRuntimeMocks = vi.hoisted(() => ({
@@ -61,7 +71,7 @@ function makeExhaustedCredentialFailureInput() {
     runId: "run:credential-enoent",
   });
   input.runInput.agentDir = "/tmp/openclaw-assistant-failure-test";
-  input.preparedRuntime.attemptedThinking = new Set(["off"]);
+  input.runtime.attemptedThinking = new Set(["off"]);
   input.preparedRuntime.attemptAuthProfileStore = {
     version: 1,
     profiles: {
@@ -329,6 +339,158 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
+  it.each([
+    ["tagged tier", "unsupported_service_tier", true, true],
+    ["tier without fallback", "unsupported_service_tier", false, false],
+    ["untagged tier", undefined, true, false],
+    ["schema", "invalid_schema", true, false],
+  ] as const)(
+    "handles a rejected %s without same-model retries or credential cooldown",
+    async (kind, errorCode, fallbackConfigured, shouldFallback) => {
+      const errorMessage =
+        kind === "schema"
+          ? "Tool schema is invalid."
+          : "gpt-test does not support Ultrafast. Choose a supported speed.";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "openai",
+          model: "gpt-test",
+          content: [],
+          errorMessage,
+          errorCode,
+          errorType: "invalid_request_error",
+        },
+        { fallbackConfigured, profileId: "openai:primary" },
+      );
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const run = vi.fn(async (_provider: string, model: string) => {
+        if (model === "gpt-backup") {
+          return "Fallback answered";
+        }
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("Expected the rejected request to leave the current model immediately");
+      });
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "openai",
+        model: "gpt-test",
+        fallbacksOverride: fallbackConfigured ? ["openai/gpt-backup"] : [],
+        skipAuthProfileRuntime: true,
+        run,
+      }).catch((error: unknown) => error);
+      expect(run.mock.calls.map(([provider, model]) => provider + "/" + model)).toEqual(
+        shouldFallback ? ["openai/gpt-test", "openai/gpt-backup"] : ["openai/gpt-test"],
+      );
+      expect(input.emptyErrorRetries).toBe(0);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      if (shouldFallback) {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "openai",
+          model: "gpt-backup",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      expect(result).toMatchObject({ reason: "format" });
+      const message = formatErrorMessage(result);
+      const failoverFacts = resolveReplyFailoverFacts(result, message);
+      expect(
+        buildExternalRunFailureReply(
+          { message, error: result },
+          {
+            failoverFacts,
+            failureSummary: resolveReplyFailureSummary({
+              error: result,
+              message,
+              facts: failoverFacts,
+            }),
+          },
+        ).text,
+      ).toBe(
+        kind === "schema"
+          ? String.raw`LLM request rejected: Tool schema is invalid\.`
+          : String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+      );
+    },
+  );
+
+  it.each(["none", "succeeds", "fails"] as const)(
+    "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
+    async (fallback) => {
+      const fallbackConfigured = fallback !== "none";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "ollama",
+          model: "local-test",
+          content: [],
+          errorMessage: "500 Internal Server Error",
+          errorBody: JSON.stringify({
+            error: "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+            private: "PRIVATE_MEMORY_CANARY",
+          }),
+        },
+        { fallbackConfigured, profileId: "ollama:primary" },
+      );
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const candidates: string[] = [];
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "ollama",
+        model: "local-test",
+        fallbacksOverride: fallbackConfigured ? ["fallback/small"] : [],
+        skipAuthProfileRuntime: true,
+        run: async (provider, model) => {
+          candidates.push(`${provider}/${model}`);
+          if (provider === "fallback") {
+            if (fallback === "fails") {
+              throw new FailoverError("503 FALLBACK_RAW_CANARY", {
+                provider,
+                model,
+                reason: "server_error",
+                status: 503,
+                userMessage: "FALLBACK_COPY_CANARY",
+                providerAuthoredUserMessage: true,
+              });
+            }
+            return "Fallback answered";
+          }
+          await handleEmbeddedAssistantFailure(input);
+          throw new Error("Expected memory failure to leave the current model immediately");
+        },
+      }).catch((error: unknown) => error);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      expect(candidates).toEqual(
+        fallbackConfigured ? ["ollama/local-test", "fallback/small"] : ["ollama/local-test"],
+      );
+      if (fallback === "succeeds") {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "fallback",
+          model: "small",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      if (!(result instanceof FailoverError)) {
+        throw new Error("Expected a classified failure");
+      }
+      expect(result.reason).toBe(fallback === "fails" ? "server_error" : "route_unavailable");
+      const reply = buildExternalRunFailureReply({ message: result.message, error: result });
+      expect(reply.text).toContain("ran out of memory");
+      expect(reply.text).toContain("smaller model");
+      expect(reply.text).not.toMatch(/10\.2|5\.1|CANARY|Internal Server Error/);
+    },
+  );
+
   it("surfaces storage failure without replaying the run or rotating credentials", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     fixture.input.normalizedAttempt.attemptAssistant = buildEmbeddedRunnerAssistant({
@@ -376,6 +538,34 @@ describe("handleEmbeddedAssistantFailure", () => {
     },
   );
 
+  it("does not renew a provider-declared permanent auth refusal", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "fixture",
+      model: "fixture-model",
+      stopReason: "error",
+      errorMessage: "HTTP 403: OAuth client is not authorized",
+      errorCode: "fixture_client_disabled",
+    });
+    setAttempt(fixture.input, assistant);
+    setRuntimeModel(fixture.input, "fixture", "fixture-model");
+    fixture.input.runInput.fallbackConfigured = false;
+    fixture.input.runtime.lastProfileId = undefined;
+    fixture.input.providerOwner = {
+      id: "fixture",
+      classifyFailoverReason: ({ code }) =>
+        code === "fixture_client_disabled" ? "auth_permanent" : undefined,
+    };
+    fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+
+    const outcome = await handleEmbeddedAssistantFailure(fixture.input);
+
+    expect(outcome).toMatchObject({ authRetryPending: false });
+    expect(
+      fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
+    ).not.toHaveBeenCalled();
+  });
+
   it("uses prepared OpenRouter ownership for custom-provider billing failures", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     const provider = "custom-openrouter";
@@ -414,6 +604,66 @@ describe("handleEmbeddedAssistantFailure", () => {
         stage: "assistant",
       },
     ]);
+  });
+
+  it("keeps the newly committed effort after an assistant auth refresh", async () => {
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({
+        provider: "fixture",
+        model: "primary",
+        stopReason: "error",
+        errorMessage: "401 invalid API key",
+      }),
+    );
+    input.runtime.thinkLevel = "high";
+    input.getThinkLevel = () => "low";
+    input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      authRetryPending: true,
+      thinkLevel: "low",
+    });
+  });
+
+  it("uses the responding API for an effort retry after a native tool redirect", async () => {
+    const model = makeProviderModelFixture({
+      provider: "openai",
+      id: "gpt-6.2-astra",
+      api: "openai-completions",
+      baseUrl: "https://api.openai.com/v1",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["xhigh", "max"] },
+    });
+    const input = makeAssistantFailureInput({
+      provider: model.provider,
+      model: model.id,
+      api: "openai-responses",
+      errorMessage: "Unsupported reasoning_effort. Supported values are: xhigh.",
+    });
+    input.runtime.effectiveModel = model;
+    input.runtime.attemptedThinking = new Set(["max"]);
+    input.runtime.canRetryThinkingLevel = (level) => level === "xhigh" || level === "max";
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "xhigh",
+    });
+  });
+
+  it("skips a disallowed effort suggested by an assistant failure", async () => {
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({
+        provider: "fixture",
+        model: "primary",
+        stopReason: "error",
+        errorMessage: 'Unsupported reasoning_effort. Supported values are: "high", "medium"',
+      }),
+    );
+    input.runtime.attemptedThinking = new Set(["low"]);
+    input.runtime.canRetryThinkingLevel = (level) => level !== "high";
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
   });
 
   it("uses the prepared OpenAI owner for structured Responses failures", async () => {
@@ -537,6 +787,7 @@ describe("handleEmbeddedAssistantFailure", () => {
       const fixture = makeIdleTimeoutFailureInput({ replaySafe: true });
       fixture.input.normalizedAttempt.attempt.terminal = { kind: "timeout", phase, source: "idle" };
       fixture.input.normalizedAttempt.attempt.promptTimeoutOutcome = { providerStarted };
+      fixture.input.failover = { ...fixture.input.failover, transientRetryCount: 6 };
       fixture.input.normalizedAttempt.terminalState = resolveEmbeddedRunAttemptTerminalState({
         attempt: fixture.input.normalizedAttempt.attempt,
         assistant: fixture.input.normalizedAttempt.currentAttemptAssistant,
@@ -556,6 +807,7 @@ describe("handleEmbeddedAssistantFailure", () => {
 
       expect(failure).toBeInstanceOf(FailoverError);
       expect(fixture.input.failover.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(failure).toMatchObject({ timeout: { ...expectedTimeout, retryCount: 6 } });
       const lifecycleFields = resolveAgentRunErrorLifecycleFields(failure, undefined);
       expect(lifecycleFields).toEqual({ stopReason: "timeout", ...expectedTimeout });
       expect(
@@ -617,17 +869,20 @@ describe("handleEmbeddedAssistantFailure", () => {
     expectNoRecovery(fixture);
   });
 
-  it("retries a blank runtime failure and advances to fallback when its budget is spent", async () => {
-    const fixture = makeExhaustedCredentialFailureInput();
-    const assistant = buildEmbeddedRunnerAssistant({
+  const blankFailure = (errorMessage: string) =>
+    buildEmbeddedRunnerAssistant({
       api: "github-copilot",
       provider: "anthropic",
       model: "mock-1",
       stopReason: "error",
-      errorMessage: "No API provider registered for api: github-copilot",
+      errorMessage,
       content: [{ type: "text", text: "" }],
       usage: createMockUsage(0, 0),
     });
+
+  it("retries a blank runtime failure and advances to fallback when its budget is spent", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = blankFailure("No API provider registered for api: github-copilot");
     setAttempt(fixture.input, assistant);
     fixture.input.emptyErrorRetries = 0;
 
@@ -644,6 +899,23 @@ describe("handleEmbeddedAssistantFailure", () => {
       rawError: assistant.errorMessage,
     });
     expect(fixture.advanceAuthProfile).not.toHaveBeenCalled();
+  });
+
+  it("moves a failed history summary to the fallback without retrying it", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    setAttempt(fixture.input, blankFailure(HISTORY_SUMMARY_FAILED_MESSAGE));
+    fixture.input.emptyErrorRetries = 0;
+
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).rejects.toMatchObject({
+      reason: "unknown",
+      rawError: HISTORY_SUMMARY_FAILED_MESSAGE,
+    });
+
+    fixture.input.runInput.fallbackConfigured = false;
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).resolves.toMatchObject({
+      action: "proceed",
+      emptyErrorRetries: 0,
+    });
   });
 
   it.each([
@@ -738,6 +1010,114 @@ describe("handleEmbeddedAssistantFailure", () => {
 });
 
 describe("assistant failure fallback guards", () => {
+  beforeEach(() => {
+    providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockReset();
+  });
+
+  const degradedMessage =
+    "Function id '00000000-0000-4000-8000-000000000001': DEGRADED function cannot be invoked";
+  it("does not fail over on an unrelated provider's malformed request", async () => {
+    const body = { detail: degradedMessage };
+    const provider = "openai";
+    const server = http.createServer((request, response) => {
+      request.resume();
+      response.writeHead(400, {
+        "content-type": "application/problem+json",
+      });
+      response.end(JSON.stringify({ title: "Bad Request", status: 400, ...body }));
+    });
+    try {
+      const model = makeProviderModelFixture<"openai-completions">({
+        provider,
+        id: "synthetic-openai",
+        api: "openai-completions",
+        baseUrl: await listenLoopback(server),
+      });
+      const context: Context = {
+        messages: [{ role: "user", content: "Hello", timestamp: 0 }],
+      };
+      let assistant: AssistantMessage | undefined;
+      const stream = createOpenClawTransportStreamFnForModel(model);
+      assert(stream);
+      const response = await stream(model, context, { apiKey: "synthetic-key" });
+      for await (const event of response) {
+        if (event.type === "error") {
+          assistant = event.error;
+        }
+      }
+      assert(assistant);
+      const input = makeAssistantFailureInput(assistant);
+      const run = vi.fn(async (current: string) => {
+        if (current === "google") {
+          return "Fallback answered";
+        }
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("Expected the failed request to leave the current model");
+      });
+      const result = await runWithModelFallback({
+        cfg: createModelFallbackConfig(`${provider}/${model.id}`, ["google/fallback-model"]),
+        provider,
+        model: model.id,
+        skipAuthProfileRuntime: true,
+        run,
+      }).catch((error: unknown) => error);
+      expect(result).toBeInstanceOf(FailoverError);
+      expect(result).toMatchObject({
+        reason: "format",
+        status: 400,
+        code: "400",
+      });
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      await closeHttpServer(server);
+    }
+  });
+
+  it.each(["Model is not cached at", "Model file is damaged or incomplete at"])(
+    "surfaces llama.cpp cache repair once without empty-error retries: %s",
+    async (problem) => {
+      const { default: plugin } = await loadBundledPluginFacade<{
+        default: OpenClawPluginDefinition;
+      }>({ pluginId: "llama-cpp", artifactBasename: "index.js" });
+      const { api, providers } = createCapturedPluginRegistration({ id: "llama-cpp" });
+      plugin.register?.(api);
+      const errorMessage =
+        `${problem} /models/chat.gguf. ` +
+        "Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "llama-cpp",
+          model: "qwen3.5-4b-q4_k_m",
+          content: [],
+          errorMessage,
+        },
+        { fallbackConfigured: false },
+      );
+      input.providerOwner = providers.find((provider) => provider.id === "llama-cpp");
+      expect(input.providerOwner).toBeDefined();
+      providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockImplementation(
+        ({ context }) => input.providerOwner?.classifyFailoverReason?.(context),
+      );
+      await expect(handleEmbeddedAssistantFailure(input)).rejects.toMatchObject({
+        reason: "model_not_found",
+        userMessage: errorMessage,
+        providerAuthoredUserMessage: true,
+      });
+      expect(input.traceAttempts).toEqual([
+        {
+          provider: "llama-cpp",
+          model: "qwen3.5-4b-q4_k_m",
+          result: "error",
+          reason: "model_not_found",
+          stage: "assistant",
+          status: 404,
+        },
+      ]);
+      expect(input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+    },
+  );
+
   async function failureFor(input: AssistantFailureInput): Promise<FailoverError> {
     const failure: unknown = await handleEmbeddedAssistantFailure(input).catch(
       (error: unknown) => error,

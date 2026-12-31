@@ -1,4 +1,3 @@
-// Gateway cron integration tests cover RPC projection, authority, runs, and webhook delivery.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import type WebSocket from "ws";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createCronTool } from "../agents/tools/cron-tool.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type * as CronDelivery from "../cron/delivery.js";
 import { readCronRunRecordsForTests } from "../cron/run-history.test-support.js";
@@ -15,11 +15,13 @@ import { loadCronStore } from "../cron/store.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
+import { peekSystemEvents } from "../infra/system-events.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -76,7 +78,9 @@ vi.mock("../cron/delivery.js", async () => {
   return { ...actual, sendCronAnnouncePayloadStrict: sendCronAnnouncePayloadStrictMock };
 });
 
-installGatewayTestHooks({ scope: "suite" });
+// Each case starts its own Gateway. Reusing its database path could pair a
+// previous case's still-open SQLite sidecars with a new state database.
+installGatewayTestHooks();
 let cronSuiteTempRoot: string;
 let cronSuiteCaseId = 0;
 let caseDir: string;
@@ -344,10 +348,87 @@ describe("gateway server cron", () => {
   });
 
   beforeEach(async () => {
-    // Keep polling helpers deterministic even if other tests left fake timers enabled.
     vi.useRealTimers();
     sendCronAnnouncePayloadStrictMock.mockClear();
     await setupCronTestRun();
+  });
+
+  test("accepts a deferred event for the first main conversation", async () => {
+    testState.cronEnabled = true;
+    testState.sessionStorePath = path.join(caseDir, "sessions.json");
+    const { request } = await startCronClient();
+    await request("cron.add", makeCronJob("First reminder"));
+    const wake = (text: string) => request("wake", { mode: "next-heartbeat", text });
+    expect((await wake("x".repeat(2001))).error?.message).toContain("prompt limit");
+    const savedNotice = openOpenClawStateDatabase().db.prepare(
+      "SELECT 1 FROM plugin_state_entries WHERE plugin_id = 'core:cron-deferred-notices' AND json_extract(value_json, '$.text') = ?",
+    );
+    const writer =
+      await import("../config/sessions/session-accessor.sqlite-replacement-projection.js");
+    const reader = await import("../config/sessions/session-entry-read-runtime.js");
+    using readback = vi.spyOn(reader, "readSessionEntryReadOnlyInWorker");
+    const write = writer.applySessionEntryCreationReplacement;
+    using writes = vi.spyOn(writer, "applySessionEntryCreationReplacement");
+    for (const canRead of [true, false]) {
+      writes.mockImplementationOnce(async () => {
+        expect(savedNotice.get("No destination")).toBeDefined();
+        if (!canRead) {
+          readback.mockRejectedValueOnce(new Error("session readback failed"));
+        }
+        throw new Error("session write refused");
+      });
+      expect((await wake("No destination")).error?.message).toContain(
+        canRead ? "session write refused" : "session readback failed",
+      );
+      expect(Boolean(savedNotice.get("No destination"))).toBe(!canRead);
+      expect(peekSystemEvents("agent:main:main")).not.toContain("No destination");
+    }
+    writes.mockImplementationOnce(async (params) => {
+      await write(params);
+      throw new Error("session commit result lost");
+    });
+    expect(
+      (await request("sessions.resolve", { key: "main", allowMissing: true })).payload,
+    ).toEqual({ ok: false });
+    expect((await wake("Deploy finished")).payload).toEqual({ ok: true });
+    expect(writes).toHaveBeenCalledTimes(3);
+    expect(savedNotice.get("No destination")).toBeUndefined();
+    expect(savedNotice.get("Deploy finished")).toBeDefined();
+    expect((await request("sessions.resolve", { key: "main" })).payload).toMatchObject({
+      key: "agent:main:main",
+    });
+  });
+
+  test("saves one job after correcting a rejected schedule in its original plan", async ({
+    onTestFinished,
+  }) => {
+    const { ws } = await startCronClient();
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", ws.url);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const tool = createCronTool({ requireCreationPlan: true });
+    const job = makeCronJob("Planned reminder", {
+      schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+    });
+    await tool.execute("plan", { action: "plan", names: [job.name] });
+    const add = (schedule: unknown) =>
+      tool.execute("add", { action: "add", job: { ...job, schedule } });
+    await expect(add({ date: "tomorrow", time: "09:00" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "at", at: "not-a-time" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "cron", expr: "0 0 30 2 *" })).rejects.toThrow(/no upcoming run time/);
+    const saved = await add(job.schedule);
+    expect(saved.details).toMatchObject({ automationCreation: { status: "created" } });
+    await expect(add(job.schedule)).rejects.toThrow(/unused position/);
+    expect(
+      (await loadCronStore(expectDefined(testState.cronStorePath, "cron store"))).jobs,
+    ).toEqual([
+      expect.objectContaining({ name: job.name, schedule: job.schedule, payload: job.payload }),
+    ]);
   });
 
   test("broadcasts cron attention state without repeating job definitions", async () => {
@@ -616,7 +697,6 @@ describe("gateway server cron", () => {
       storePath: expect.stringContaining("openclaw.sqlite"),
     });
 
-    // Exercise live dispatch; overdue work at startup intentionally waits for recovery pacing.
     await cronState.cron.start();
     const autoRes = await cronState.addJob("auto run test", {
       schedule: { kind: "at", at: new Date(Date.now() - 1).toISOString() },
@@ -742,7 +822,6 @@ describe("gateway server cron", () => {
 
     const { request, add, waitForJob } = await startCronClient();
 
-    // Minimal Gateway startup skips cron recovery; finish it before the timed requests.
     const { getGatewayLifecycleRuntime } = await import("./server-lifecycle-runtime-context.js");
     const runtime = expectDefined(getGatewayLifecycleRuntime(), "Gateway runtime");
     const resolveContext = expectDefined(getGatewayContextResolver(runtime), "Gateway context");
@@ -871,7 +950,6 @@ describe("gateway server cron", () => {
   }, 45_000);
 
   test("persists settled failure-alert outcomes for cron get and list", async ({ signal }) => {
-    // Delivery persistence is independent of cold fallback-session creation and runtime preparation.
     testState.sessionStorePath = path.join(caseDir, "sessions.json");
     await writeSessionStore({
       entries: { main: { sessionId: "cron-failure-alert-session", updatedAt: Date.now() } },
@@ -885,7 +963,7 @@ describe("gateway server cron", () => {
         fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error(error));
       } else if (outcome === "unreached") {
         sendCronAnnouncePayloadStrictMock.mockImplementationOnce(async (params) => {
-          params.onDeliveryAttempt?.(false);
+          params.onDeliveryState?.("not-delivered");
           return { status: "suppressed", reason: "adapter_returned_no_send" };
         });
       }
@@ -974,5 +1052,64 @@ describe("gateway server cron", () => {
     expect((await loadCronStore(cronState.storePath)).jobs).toEqual([
       expect.objectContaining({ id: jobId, trigger: validTrigger }),
     ]);
+  });
+
+  test("explains how to keep an automation after its destination gains a worktree", async () => {
+    const ownerKey = "agent:main:dashboard:cron-workspace-owner";
+    const targetKey = "agent:main:dashboard:cron-workspace-target";
+    const foreignTarget = `session:${targetKey}`;
+    const ownerTarget = `session:${ownerKey}`;
+    testState.sessionStorePath = path.join(caseDir, "sessions.json");
+    await writeSessionStore({
+      agentId: "main",
+      entries: {
+        [ownerKey]: { sessionId: "workspace-owner", updatedAt: Date.now() },
+        [targetKey]: { sessionId: "workspace-target", updatedAt: Date.now() },
+      },
+    });
+    const { request } = await startCronClient();
+    const job = makeCronJob("workspace target validation", {
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: foreignTarget,
+      payload: { kind: "agentTurn", message: "Check the dashboard." },
+      delivery: { mode: "none" },
+      owner: { agentId: "main", sessionKey: ownerKey },
+    });
+    const id = expectCronJobIdFromResponse(await request("cron.add", job));
+    await writeSessionStore({
+      agentId: "main",
+      entries: {
+        [targetKey]: {
+          sessionId: "workspace-target",
+          updatedAt: Date.now(),
+          worktree: {
+            id: "workspace-target-tree",
+            branch: "workspace-target-tree",
+            repoRoot: caseDir,
+          },
+        },
+      },
+    });
+    const refused = {
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining(
+          "Edit it to run there or choose “Its own session” instead.",
+        ),
+      },
+    };
+    expect(await request("cron.add", job)).toMatchObject(refused);
+    expect(await request("cron.update", { id, patch: { enabled: false } })).toMatchObject({
+      ok: true,
+    });
+    expect(await request("cron.update", { id, patch: { enabled: true } })).toMatchObject(refused);
+    expect(await request("cron.get", { id })).toMatchObject({
+      ok: true,
+      payload: { id, sessionTarget: foreignTarget, enabled: false },
+    });
+    expect(
+      await request("cron.update", { id, patch: { sessionTarget: ownerTarget, enabled: true } }),
+    ).toMatchObject({ ok: true, payload: { id, sessionTarget: ownerTarget, enabled: true } });
   });
 });

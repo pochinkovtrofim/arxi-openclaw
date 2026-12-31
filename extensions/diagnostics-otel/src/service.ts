@@ -5,15 +5,10 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import * as resources from "@opentelemetry/resources";
 import type { LoggerProvider } from "@opentelemetry/sdk-logs";
 import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
-import {
-  BatchSpanProcessor,
-  BasicTracerProvider,
-  ParentBasedSampler,
-  TraceIdRatioBasedSampler,
-} from "@opentelemetry/sdk-trace-base";
+import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import { ATTR_SERVICE_NAME } from "@opentelemetry/semantic-conventions";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
-import type { OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
 import {
   normalizeOptionalString,
@@ -21,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { DiagnosticSpanBindingEmitter } from "../api.js";
 import { hasPreloadedOtelSdk } from "./service-content-normalization.js";
+import type { ControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsEventHandler, type DiagnosticHandlers } from "./service-events.js";
 import {
   createExporterHealthEventEmitter,
@@ -46,11 +42,14 @@ import { createModelRecorders } from "./service-recorders-model.js";
 import { createOperationsRecorders } from "./service-recorders-operations.js";
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
+import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
+import { resolveTraceOptions } from "./service-trace-options.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
 
 const OTLP_HTTP_PROTOBUF_PROTOCOL = "http/protobuf";
 const DEFAULT_SERVICE_NAME = "openclaw";
+const PROVIDER_SHUTDOWN_TIMEOUT_MS = 3_000;
 const OTEL_EXPORTER_OTLP_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const OTEL_EXPORTER_OTLP_PROTOCOL_ENV = "OTEL_EXPORTER_OTLP_PROTOCOL";
 const RESOURCE_DETECTORS = [
@@ -141,7 +140,7 @@ function publicExporterEventForHealth(event: PublicExporterHealthUpdate): Public
 
 type DiagnosticsOtelState = {
   spanBindingEmitter?: DiagnosticSpanBindingEmitter | null;
-  traceProvider?: BasicTracerProvider;
+  traceProvider?: TracerProvider;
   meterProvider?: MeterProvider;
   logProvider?: LoggerProvider | null;
   unsubscribe?: (() => void) | null;
@@ -152,12 +151,18 @@ type DiagnosticsOtelState = {
   retireExporterRoutes?: (preserveFailures?: boolean) => void;
 };
 
-export function createDiagnosticsOtelService(): OpenClawPluginService {
+export function createDiagnosticsOtelService(
+  controlUiRelay?: ControlUiTelemetryRelay,
+): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
   let preserveExporterRoutesOnNextStop = false;
 
-  const stopStarted = async (options?: { preserveExporterRoutes?: boolean }) => {
+  const stopStarted = async (
+    logger: Pick<PluginLogger, "warn">,
+    options?: { preserveExporterRoutes?: boolean },
+  ) => {
     const current = state;
+    controlUiRelay?.bind(undefined);
     state = options?.preserveExporterRoutes
       ? { retireExporterRoutes: current.retireExporterRoutes }
       : {};
@@ -166,18 +171,28 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       (
         await Promise.allSettled(stops.map((stop) => Promise.resolve().then(() => stop?.())))
       ).flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-    // Preserve cleanup -> provider flush -> handler removal while attempting every step per phase.
     const failures = await settle(
       current.unregisterTracePropagationBridge,
       current.unsubscribe,
       current.stopActiveTrustedSpans,
       current.unregisterOwnedSdkRuntime,
     );
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      deadlineTimer = setTimeout(() => {
+        logger.warn(
+          `diagnostics-otel: stopped waiting for the collector after ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms; unsent telemetry may be lost`,
+        );
+        resolve();
+      }, PROVIDER_SHUTDOWN_TIMEOUT_MS);
+      deadlineTimer.unref?.();
+    });
     const providerFailures = await settle(
-      () => current.logProvider?.shutdown(),
-      () => current.traceProvider?.shutdown(),
-      () => current.meterProvider?.shutdown(),
+      ...[current.logProvider, current.traceProvider, current.meterProvider].map(
+        (provider) => provider && (() => Promise.race([provider.shutdown(), deadline])),
+      ),
     );
+    clearTimeout(deadlineTimer);
     failures.push(...providerFailures);
     // Keep bindings live until the trace provider has flushed its terminal spans.
     failures.push(
@@ -189,7 +204,6 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       current.retireExporterRoutes?.(providerFailures.length > 0);
     }
     if (providerFailures.length > 0) {
-      // Keep final callback failures visible until the next lifecycle call retires them.
       state.retireExporterRoutes = current.retireExporterRoutes;
     }
     failures.push(...(await settle(current.unregisterUnhandledRejectionHandler)));
@@ -210,7 +224,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
     reload: { configPrefixes: ["diagnostics.otel", "diagnostics.enabled"] },
     async start(ctx) {
       preserveExporterRoutesOnNextStop = false;
-      await stopStarted();
+      await stopStarted(ctx.logger);
       const active = state;
 
       const cfg = ctx.config.diagnostics;
@@ -241,9 +255,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
             type: "telemetry.exporter",
             ...publicEvent,
           });
-        } catch {
-          // Public lifecycle telemetry is best effort.
-        }
+        } catch {}
       });
       const emitExporterEvent = createExporterHealthEventEmitter((event) => {
         const key = `${event.signal}\u0000${event.transport}`;
@@ -259,9 +271,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         try {
           const { exporter: _exporter, ...update } = event;
           exporterHealthReporter?.reportExporterHealth?.(update);
-        } catch {
-          // Exporter health must never affect the exporter lifecycle.
-        }
+        } catch {}
         emitPublicExporterEvent(event);
       });
       const tracesEnabled = otel.traces !== false;
@@ -279,7 +289,6 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       if (configuredSignals.length === 0) {
         return;
       }
-      // This capability is the admission gate; no exporter may outlive a denied start.
       const subscribe = ctx.internalDiagnostics?.onEvent;
       if (!subscribe) {
         ctx.logger.error("diagnostics-otel: internal diagnostics capability unavailable");
@@ -347,6 +356,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       const serviceName =
         otel.serviceName?.trim() || process.env.OTEL_SERVICE_NAME || DEFAULT_SERVICE_NAME;
       const sampleRate = asFiniteNumberInRange(otel.sampleRate, { min: 0, max: 1 });
+      const { rootRatio, ...traceOptions } = resolveTraceOptions(sampleRate);
       const captureContent = otel.captureContent === true;
 
       const resource = resources.resourceFromAttributes({
@@ -375,7 +385,6 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
           httpAgentOptions: resolveOtelHttpAgentOptions({ url, signalIdentifier }),
         };
       };
-      // Validate every owned signal before any SDK can export with downgraded TLS trust.
       const { url: logUrl, httpAgentOptions: logHttpAgentOptions } = resolveSignal(
         "logs",
         logsToOtlp,
@@ -388,10 +397,9 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         "metrics",
         metricsToOtlp,
       );
+      let spanProcessor: BatchSpanProcessor | undefined;
       if (tracesToOtlp || metricsToOtlp) {
         try {
-          // Trace and metric providers stay generation-private; only context and propagation
-          // use owner-checked globals so shutdown cannot strand a later generation.
           const detectedResource = resources
             .detectResources({
               detectors: resolveResourceDetectors(),
@@ -407,7 +415,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
                   ...(headers ? { headers } : {}),
                   ...(metricHttpAgentOptions ? { httpAgentOptions: metricHttpAgentOptions } : {}),
                 }),
-                { emitExporterEvent, signal: "metrics" },
+                { emitExporterEvent, signal: "metrics", logger: ctx.logger, url: metricUrl },
               )
             : undefined;
           const metricInterval =
@@ -442,12 +450,13 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
                   ...(headers ? { headers } : {}),
                   ...(traceHttpAgentOptions ? { httpAgentOptions: traceHttpAgentOptions } : {}),
                 }),
-                { emitExporterEvent, signal: "traces" },
+                { emitExporterEvent, signal: "traces", logger: ctx.logger, url: traceUrl },
               )
             : undefined;
           if (traceExporter) {
             const maxQueueSize = readPositiveOtelNumber("OTEL_BSP_MAX_QUEUE_SIZE", 2048);
-            const spanProcessor = new BatchSpanProcessor(traceExporter, {
+            spanProcessor = new BatchSpanProcessor({
+              exporter: traceExporter,
               maxQueueSize,
               maxExportBatchSize: Math.min(
                 readPositiveOtelNumber("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", 512),
@@ -462,16 +471,10 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
                 ? { selfObsMeterProvider: active.meterProvider }
                 : {}),
             });
-            active.traceProvider = new BasicTracerProvider({
+            active.traceProvider = new TracerProvider({
               resource: detectedResource,
               spanProcessors: [spanProcessor],
-              ...(sampleRate !== undefined
-                ? {
-                    sampler: new ParentBasedSampler({
-                      root: new TraceIdRatioBasedSampler(sampleRate),
-                    }),
-                  }
-                : {}),
+              ...traceOptions,
               ...(sdkMetricsEnabled && active.meterProvider
                 ? { meterProvider: active.meterProvider }
                 : {}),
@@ -493,11 +496,9 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
             });
           }
           ctx.logger.error(`diagnostics-otel: failed to start SDK: ${formatError(err)}`);
-          // startPluginServices performs one mandatory cleanup call after a rejected start.
-          // It belongs to this rollback and must not retire the failure it is reporting.
           preserveExporterRoutesOnNextStop = true;
           try {
-            await stopStarted({ preserveExporterRoutes: true });
+            await stopStarted(ctx.logger, { preserveExporterRoutes: true });
           } catch (cleanupError) {
             ctx.logger.error(
               `diagnostics-otel: SDK startup rollback cleanup failed: ${formatError(cleanupError)}`,
@@ -542,6 +543,20 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         serviceName,
       });
       active.logProvider = diagnosticsLogs.logProvider;
+      if (otel.controlUi === true && spanProcessor && rootRatio > 0) {
+        // Browser spans reuse this exporter pipeline; an external preloaded SDK owns no processor here.
+        // A sampler that starts no traces leaves the relay off, so browsers stop tracing too.
+        const processor = spanProcessor;
+        const controlUiLogger = diagnosticsLogs.logProvider?.getLogger("openclaw-control-ui");
+        controlUiRelay?.bind({
+          resource: resources.resourceFromAttributes({
+            [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
+          }),
+          captureContent,
+          exportSpan: (span) => processor.onEnd(span),
+          ...(controlUiLogger ? { emitLog: (record) => controlUiLogger.emit(record) } : {}),
+        });
+      }
 
       const recorderRuntime = {
         ...diagnosticMetrics,
@@ -551,12 +566,17 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
+      const dispatchSpans = createRpcDispatchSpans();
+      active.stopActiveTrustedSpans = () => {
+        dispatchSpans.endAll(Date.now());
+        diagnosticsTrace.stopActiveTrustedSpans();
+      };
       const recorders = {
         ...createUsageRecorders(recorderRuntime),
-        ...createOperationsRecorders(recorderRuntime),
+        ...createOperationsRecorders(recorderRuntime, dispatchSpans),
         ...createHarnessRecorders(recorderRuntime),
         ...createModelRecorders(recorderRuntime),
-        ...createToolAndSystemRecorders(recorderRuntime),
+        ...createToolAndSystemRecorders(recorderRuntime, dispatchSpans),
         "log.record": (evt, metadata) => recordLogEvent?.(evt, metadata),
         "security.event": (evt, metadata) => recordLogEvent?.(evt, metadata),
       } satisfies DiagnosticHandlers;
@@ -568,7 +588,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         }),
         metricsActive
           ? tracesActive
-            ? { exclude: ["worker.request"] }
+            ? {}
             : {
                 exclude: ["diagnostic.phase.completed", "worker.request"],
                 includePromptStats: false,
@@ -576,7 +596,6 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
           : tracesActive
             ? {
                 exclude: [
-                  "worker.request",
                   "gateway.event_loop.sample",
                   "diagnostic.gc",
                   "gateway.ws.event",
@@ -590,9 +609,6 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
             : { include: ["log.record", "security.event"] },
       );
       if (tracesActive) {
-        // Model/tool starts are queued while their lifecycle parents dispatch
-        // synchronously. Prepare these child spans before outbound propagation,
-        // then let the queued recorder reuse them instead of exporting duplicates.
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
             shouldPrepareEvent(event) {
@@ -619,7 +635,6 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
           }) ?? null;
       }
 
-      // Preserve the shipped preloaded-SDK crash guard, but own no handler while disabled.
       if (hasOwnedOtlpSignal || (sdkPreloaded && !sdkDisabled)) {
         active.unregisterUnhandledRejectionHandler = registerUnhandledRejectionHandler((reason) => {
           const otlpError = findOtlpExporterError(reason);
@@ -675,10 +690,13 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         ctx.logger.info(`diagnostics-otel: logs exporter enabled (${label})`);
       }
     },
-    async stop() {
+    async stop(ctx) {
       const preserveExporterRoutes = preserveExporterRoutesOnNextStop;
       preserveExporterRoutesOnNextStop = false;
-      await stopStarted(preserveExporterRoutes ? { preserveExporterRoutes: true } : undefined);
+      await stopStarted(
+        ctx.logger,
+        preserveExporterRoutes ? { preserveExporterRoutes: true } : undefined,
+      );
     },
   } satisfies OpenClawPluginService;
 }

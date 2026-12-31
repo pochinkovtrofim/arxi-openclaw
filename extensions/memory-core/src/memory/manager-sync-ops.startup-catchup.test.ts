@@ -4,10 +4,8 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as memoryFoundation from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import * as memorySessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { deleteSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
@@ -29,7 +27,7 @@ import {
 import * as cpuRuntime from "./manager-cpu-worker-runtime.js";
 import {
   SessionStartupCatchupHarness as Harness,
-  startupHarnessDatabases,
+  cleanupSessionStartupCatchupFixtures,
 } from "./manager-sync-ops.startup-catchup.test-support.js";
 
 describe("session startup catch-up", () => {
@@ -45,19 +43,7 @@ describe("session startup catch-up", () => {
     stateDir = testState.stateDir;
   });
 
-  afterEach(async () => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    for (const database of startupHarnessDatabases) {
-      await database.closeShadow();
-    }
-    startupHarnessDatabases.clear();
-    await testState.restoreEnv();
-    clearRuntimeConfigSnapshot();
-    clearConfigCache();
-    resetPluginStateStoreForTests();
-    await testState.cleanup();
-  });
+  afterEach(() => cleanupSessionStartupCatchupFixtures(testState));
 
   async function writeSessionFile(
     name: string,
@@ -84,7 +70,6 @@ describe("session startup catch-up", () => {
     await fs.mkdir(path.dirname(storePath), { recursive: true });
     await testState.writeConfig({ session: { store: storePath } });
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     await captureRuntimeConfigAsyncReader()();
   }
 
@@ -155,7 +140,6 @@ describe("session startup catch-up", () => {
     const session = await writeSqliteSession({
       sessionId: "cron-base",
       sessionKey: "agent:main:cron:synthetic-job",
-      // Keep the synthetic session recent so retention cannot prune it.
       updatedAt: Date.now(),
       message: {
         role: "user",
@@ -511,7 +495,6 @@ describe("session startup catch-up", () => {
       sibling.startTranscriptListener();
       restarted.startTranscriptListener();
       try {
-        // Retiring one subscriber must leave both independent native listeners attached.
         harness.stopTranscriptListener();
         await append(session, "after restart", "assistant");
         await publishSessionTranscriptUpdateByIdentity(session);

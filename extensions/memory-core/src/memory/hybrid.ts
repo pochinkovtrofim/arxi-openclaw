@@ -22,6 +22,7 @@ export type HybridSearchResult<TSource extends HybridSource = HybridSource> = {
   vectorScore: number;
   textScore: number;
   snippet: string;
+  displaySnippet?: string;
   source: TSource;
   importance?: number;
   triggers?: string;
@@ -57,12 +58,6 @@ export function scoreExactPathTieForTemporalDecay(contentScore: number): number 
   return (1 + Math.max(0, Math.min(1, contentScore))) / 2;
 }
 
-// BM25 keyword scores saturate as relevance / (1 + relevance), and every chunk
-// outside the keyword window scores 0, so a fixed text weight mostly rewards
-// window membership. Undo the saturation and measure each keyword hit against
-// the query's strongest one, which may earn up to the best vector score; no hit
-// gains credit. A score of 1 has no finite relevance (SQLite's unranked filename
-// substring match, PostgreSQL trigram similarity), so it counts as the strongest.
 function createKeywordScoreScale(keywordScores: number[], bestVectorScore: number) {
   if (bestVectorScore === 0) {
     return (score: number) => score;
@@ -102,13 +97,10 @@ export async function rankHybridResults<TSource extends HybridSource>(params: {
   workspaceDir?: string;
   sessionSourceMtimes?: ReadonlyMap<string, number | undefined>;
   memorySourceMtimes?: ReadonlyMap<string, number | undefined>;
-  /** MMR configuration for diversity-aware re-ranking */
   mmr: MMRConfig;
-  /** Temporal decay configuration for recency-aware scoring */
   temporalDecay: TemporalDecayConfig;
   extraPaths?: MemoryExtraPath[];
   activeProjectKeys?: readonly string[];
-  /** Test hook for deterministic time-dependent behavior */
   nowMs?: number;
 }): Promise<RankedHybridResults<TSource>> {
   const { mmr: mmrConfig, temporalDecay: temporalDecayConfig } = params;
@@ -153,14 +145,12 @@ export async function rankHybridResults<TSource extends HybridSource>(params: {
     }
     if (r.snippet && r.snippet.length > 0) {
       existing.snippet = r.snippet;
+      existing.displaySnippet = r.displaySnippet;
     }
     byId.set(r.id, existing);
   }
 
-  // Chunks that never reach results must not set the keyword scale either.
   const candidates = Array.from(byId.values()).filter(hasValidProjectAnnotation);
-  // Exact specificity already carries path precedence. Keep body scores as
-  // the within-tier signal, and use path BM25 only for partial path-only hits.
   const keywordScoreOf = (entry: (typeof candidates)[number]) =>
     entry.textScore > 0 ? entry.rankingScore : entry.exactPathSpecificity > 0 ? 0 : entry.pathScore;
   const scaleKeywordScore = createKeywordScoreScale(
@@ -177,12 +167,7 @@ export async function rankHybridResults<TSource extends HybridSource>(params: {
     const contentScore = dropMediaTextSignal
       ? entry.vectorScore
       : params.vectorWeight * entry.vectorScore + params.textWeight * keywordScore;
-    // LIKE recall has no BM25 confidence. Weight its private ranking signal
-    // through the same passes, then restore public confidence before selection.
     const lexicalRank = entry.hasBodyMatch && entry.textScore === 0 ? entry.rankingScore : 0;
-    // With decay enabled, reserve the lower half of an exact tier for path
-    // identity and the upper half for content relevance. This lets recency beat
-    // a stale cap-selected content hit. Otherwise retain the established score.
     const rankingScore =
       entry.exactPathSpecificity > 0
         ? temporalDecayConfig.enabled
@@ -211,11 +196,11 @@ export async function rankHybridResults<TSource extends HybridSource>(params: {
         projectKey: entry.projectKey,
       },
       entry.provenance ? { provenance: entry.provenance } : {},
+      entry.displaySnippet ? { displaySnippet: entry.displaySnippet } : {},
     );
   });
 
   const activeProjects = prepareActiveProjectKeys(params.activeProjectKeys);
-  // Eligibility keeps importance and project affinity, but never ages out.
   const weighted = applyRetrievalRanking(merged, activeProjects).map((entry) =>
     Object.assign(entry, {
       eligibilityScore:
@@ -236,8 +221,6 @@ export async function rankHybridResults<TSource extends HybridSource>(params: {
     nowMs: params.nowMs,
   });
   const rankable = decayed.map((entry) => {
-    // Exact tiers and recall-only LIKE hits keep their public confidence;
-    // their private ranking score still includes every weighting pass.
     const rankingScore = entry.score;
     return Object.assign(entry, {
       rankingScore,
@@ -260,7 +243,6 @@ export async function rankHybridResults<TSource extends HybridSource>(params: {
     // oxlint-disable-next-line unicorn/no-array-sort -- The filtered partition is privately owned.
     .sort((a, b) => b.score - a.score || compareRankingScores(a, b));
 
-  // Apply MMR re-ranking if enabled
   const rerankExactGroup = (entries: typeof rankable) => {
     if (!mmrConfig.enabled) {
       return entries;

@@ -171,6 +171,7 @@ it("completes a confirmed native retirement after another file replaces the shar
         coordinationKey: `file:${leased.dev}:${leased.ino}`,
         databasePath,
         identity: { key: `file:${leased.dev}:${leased.ino}`, canonicalPath: databasePath },
+        isCurrent: () => true,
         assertCurrent() {},
       },
     };
@@ -192,6 +193,7 @@ it("completes a confirmed native retirement after another file replaces the shar
         checkpoint: {
           health: {
             state: "complete",
+            bytePressure: false,
             observedAtMs: 0,
             walBytes: 0,
             databaseBytes: 0,

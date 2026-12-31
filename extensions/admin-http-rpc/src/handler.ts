@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   dispatchGatewayMethod,
+  revalidateGatewayMethodRequest,
   type GatewayMethodDispatchError,
 } from "openclaw/plugin-sdk/gateway-method-runtime";
 import { sendJsonNoStore as sendJson } from "openclaw/plugin-sdk/http-response-runtime";
-import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   readJsonBodyWithLimit,
@@ -13,7 +13,6 @@ import {
   WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-request-guards";
 
-/** Only these methods can cross the trusted operator HTTP surface. */
 const ADMIN_HTTP_RPC_ALLOWED_METHOD_GROUPS = {
   gateway: [
     "health",
@@ -101,7 +100,6 @@ function sendError(res: ServerResponse, status: number, error: { type: string; m
   sendJson(res, status, { ok: false, error });
 }
 
-/** Handle one gateway-authenticated Admin HTTP RPC request. */
 export async function handleAdminHttpRpcRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -116,8 +114,6 @@ export async function handleAdminHttpRpcRequest(
   }
 
   const body = await readJsonBodyWithLimit(req, {
-    // Admin responses are part of the client contract. The response-first profile
-    // defers destruction so the transport owner can flush the JSON error.
     ...WEBHOOK_BODY_READ_DEFAULTS.postAuthResponseFirst,
     emptyObjectOnEmpty: false,
   });
@@ -186,7 +182,7 @@ export async function handleAdminHttpRpcRequest(
     return true;
   }
 
-  await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
+  await revalidateGatewayMethodRequest();
   const unavailable: GatewayMethodDispatchError = {
     code: "UNAVAILABLE",
     message: "gateway method failed before returning a response",

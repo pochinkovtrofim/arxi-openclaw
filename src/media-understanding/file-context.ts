@@ -1,4 +1,3 @@
-// One file-classification/extraction owner serves live input and retained model context.
 import {
   attachmentClassFromMime,
   type AttachmentClassification,
@@ -40,8 +39,6 @@ import {
 } from "./runner.attachments.js";
 import type { MediaAttachment } from "./types.js";
 
-// URL attachments may carry signed query credentials; only the pathname
-// basename is safe to surface as a model-visible display name.
 function attachmentUrlDisplayName(url: string): string | undefined {
   try {
     const base = new URL(url).pathname.split("/").findLast((segment) => segment.length > 0);
@@ -71,10 +68,6 @@ export async function extractFileContext(params: {
     assertCurrent?.();
     const attachmentFilename =
       attachment.path ?? (attachment.url ? attachmentUrlDisplayName(attachment.url) : undefined);
-    // The staged copy is written under a generated name, so its basename cannot
-    // answer a question that names the attachment. Prefer the sender's own name
-    // for anything the model reads; classification below deliberately stays on the
-    // staged path, because a sender-controlled name must not steer format detection.
     const displayFilename = attachment.fileName ?? attachmentFilename;
     if (skipAttachmentIndexes?.has(attachment.index)) {
       return { outcome: { kind: "claimed-elsewhere" } };
@@ -114,14 +107,8 @@ export async function extractFileContext(params: {
     assertCurrent?.();
     const filename = attachment.fileName ?? bufferResult.fileName;
     const classification: AttachmentClassification = bufferResult.classification;
-    // Marker mime prefers the sender-declared type; never the name-forced text mime,
-    // which would mislabel binary bytes inside a text-named file as a text format.
-    // Both candidates pass strict token validation so raw header text never
-    // reaches model context; undefined drops the mime from block and marker.
     const mimeType = sanitizeMimeType(classification.mime);
     const binaryMime = sanitizeMimeType(normalizeMimeType(attachment.mime)) ?? mimeType;
-    // Preserve only the cache's root-approved local read. Rendering still waits
-    // for the reply runtime's final filesystem capability.
     const selfServeLocalPath = bufferResult.localPath;
     if (
       classification.class !== "text" &&
@@ -131,8 +118,6 @@ export async function extractFileContext(params: {
           officeDocumentFormat(classification.mime ?? ""))
       )
     ) {
-      // An operator-pinned allowlist that excludes this type is a policy "no";
-      // it must win before any self-serve directive can name the file.
       if (limits.allowedMimesConfigured && !(mimeType && limits.allowedMimes.has(mimeType))) {
         return {
           outcome: { kind: "policy-rejected", mime: mimeType ?? binaryMime },
@@ -175,9 +160,6 @@ export async function extractFileContext(params: {
           `media: file attachment skipped (unsupported mime ${mimeType}) index=${attachment.index}`,
         );
       }
-      // Operator-pinned allowlists reject as policy; the default allowlist
-      // rejects as a capability gap. The markers differ so the prompt never
-      // claims support the active configuration disables.
       const outcome: FileAttachmentOutcome = limits.allowedMimesConfigured
         ? { kind: "policy-rejected", mime: mimeType }
         : {
@@ -222,7 +204,7 @@ export async function extractFileContext(params: {
     assertCurrent?.();
     return {
       outcome: resolveFileExtractionOutcome({
-        text: extracted?.text?.trim(),
+        text: extracted?.text?.trimEnd(),
         images: extracted?.images,
         metadata: extracted?.metadata,
       }),
@@ -290,7 +272,6 @@ export async function extractFileContext(params: {
   return { blocks, images, localPathSelfServeUpgrades };
 }
 
-/** Prepares retained document context under the same admission policy as live attachments. */
 export async function prepareFileContextFromMedia(params: {
   media: readonly MediaFact[];
   config: OpenClawConfig;
@@ -317,14 +298,12 @@ export async function prepareFileContextFromMedia(params: {
 
 export type InboundDocumentContext = { text: string; images: ExtractedFileImage[] };
 
-/** Keep prompt expansion separate from inbound state so rejected steers can dispatch normally. */
 export async function renderInboundDocumentContext(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
   workspaceDir?: string;
   maxChars?: number;
   assertCurrent?: () => void;
-  /** Cancels in-flight extraction, such as a worker-owned PDF parse. */
   signal?: AbortSignal;
 }): Promise<InboundDocumentContext> {
   params.assertCurrent?.();

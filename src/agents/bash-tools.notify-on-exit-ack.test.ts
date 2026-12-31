@@ -55,6 +55,7 @@ const startNotifyRun = async (
   const process = await startDeferredNotifyRun({
     spawn: supervisorSpawnMock,
     sessionKey: QUEUE_KEY,
+    agentId: "main",
     notifyDeliveryContext: { channel: "telegram", to: "-100123", threadId: 42 },
     ...runOptions,
   });
@@ -72,7 +73,11 @@ const startNotifyRun = async (
     receipt: result.value,
   };
 };
-const processTool = createProcessTool();
+const processTool = createProcessTool({
+  agentId: "main",
+  scopeKey: QUEUE_KEY,
+  sessionKey: QUEUE_KEY,
+});
 const execute = (action: "poll" | "log" | "clear", sessionId: string) =>
   processTool.execute(`${action}-${sessionId}`, { action, sessionId });
 const contexts = () => peekSystemEventEntries(QUEUE_KEY).map((event) => event.contextKey);
@@ -133,7 +138,6 @@ it("isolates identical completions across exact full-slug reuse", async () => {
   const first = await startNotifyRun();
   await execute("clear", first.id);
   enqueueSystemEventEntry("unrelated", { sessionKey: QUEUE_KEY, contextKey: "marker" });
-  // The first deferred turn still owns the lane; its successor is queued before admission.
   const second = await startNotifyRun({ deferAcceptance: true });
 
   expect(second.id).toBe(first.id);
@@ -172,16 +176,32 @@ it("keeps an identical successor queued when an earlier consumer settles", async
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual([]);
 });
 
-it("consumes a finished completion that the model reads with process log", async () => {
+it("keeps a finished completion through child reads until its own chat reads the log", async () => {
   const { id } = await startNotifyRun();
   const queued = peekSystemEventEntries(QUEUE_KEY);
   expect(queued).toHaveLength(1);
+
+  const sessionKey = "agent:main:subagent:reader";
+  writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), sessionKey, {
+    sessionId: "child-reader",
+    updatedAt: Date.now(),
+    parentSessionKey: QUEUE_KEY,
+  });
+  for (const [action, scopeKey] of [
+    ["log", sessionKey],
+    ["poll", QUEUE_KEY],
+  ] as const) {
+    const child = createProcessTool({ agentId: "main", scopeKey, sessionKey });
+    const result = await child.execute(action, { action, sessionId: id });
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    acknowledgeInternalToolResult(result);
+    expect(peekSystemEventEntries(QUEUE_KEY)).toEqual(queued);
+  }
 
   const log = await execute("log", id);
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual(queued);
   acknowledgeInternalToolResult(log);
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual([]);
-  // The read retires the completion only because it shows how the process ended.
   expect(log.content).toEqual([
     {
       type: "text",

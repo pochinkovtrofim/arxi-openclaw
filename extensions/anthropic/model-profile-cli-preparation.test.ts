@@ -33,11 +33,12 @@ it("carries the admitted Claude route into resumed stdio preparation", async () 
       CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: "1",
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
       CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
       CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3",
       ENABLE_TOOL_SEARCH: "true",
       MAX_THINKING_TOKENS: "16384",
     });
-    expect(prepared?.execute).toBeTypeOf("function");
+    expect(prepared?.executeV2).toBeTypeOf("function");
 
     const args = backend.resolveExecutionArgs?.({
       ...context,
@@ -59,6 +60,15 @@ it("carries the admitted Claude route into resumed stdio preparation", async () 
       useResume: true,
       toolAvailability: context.toolAvailability,
       timeoutMs: 1_000,
+      worktrees: {
+        bindMcpToolCall: async ({ input }) => input,
+        create: async () => {
+          throw new Error("No worktrees in this probe.");
+        },
+        remove: async () => {
+          throw new Error("No worktrees in this probe.");
+        },
+      },
       requestToolPermission: async () => ({ behavior: "deny", message: "Fixture." }),
       requestUserInput: async () => ({ status: "cancelled", message: "Fixture." }),
     });
@@ -95,6 +105,7 @@ it("leaves native login and an omitted compaction budget with Claude Code", asyn
   expect(prepared?.env).toStrictEqual({
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+    CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
   });
   expect(backend).toMatchObject({ ownsNativeCompaction: true });
   expect(backend.manualCompaction?.buildPrompt("  Keep pending work.  ")).toBe(

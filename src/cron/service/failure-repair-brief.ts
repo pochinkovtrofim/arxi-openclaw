@@ -1,10 +1,9 @@
-/** The repair request the scheduler posts into a failing automation's owner conversation. */
 import type { FailoverReason } from "../../agents/failover/signal.js";
-import { wrapUntrustedPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
+import { wrapPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type { CronJob } from "../types.js";
 
-const REPAIR_PAYLOAD_MAX_CHARS = 4_000;
+const REPAIR_DEFINITION_MAX_CHARS = 6_000;
 const REPAIR_ERROR_MAX_CHARS = 3_000;
 const REPAIR_TOOLS_MAX_CHARS = 1_500;
 
@@ -41,45 +40,51 @@ export function buildCronFailureRepairBrief(params: {
   consecutiveErrors: number;
   error?: string;
   errorReason?: FailoverReason;
+  runAtMs: number;
   terminal?: boolean;
   /** The last run reported AUTOMATION_FAILED itself rather than hitting a runtime fault. */
   reportedByAgent?: boolean;
+  checkIds?: string[];
 }): string {
   const { job } = params;
-  const payload = job.payload;
-  const payloadText =
-    payload.kind === "agentTurn"
-      ? payload.message
-      : payload.kind === "systemEvent"
-        ? payload.text
-        : payload.kind === "script"
-          ? payload.script
-          : "";
   const error = [params.errorReason ? `cause: ${params.errorReason}` : "", params.error?.trim()]
     .filter(Boolean)
     .join("\n");
   const reported = params.reportedByAgent
     ? "; its last run reported that it could not do its work"
     : "";
-  const fixSteps = `Fixable by you: a tool or access its runs lack that you have in this conversation (add it with automations update, giving payload.toolsAllow as the current list plus the missing tool names exactly as you see them), or the helper script or instructions file the payload follows. ${CRON_FAILURE_REPAIR_SCOPE}`;
+  const fixSteps = `Fixable by you: a tool or access its runs lack that you have in this conversation (add it with automations update jobId ${JSON.stringify(job.id)}, giving payload.toolsAllow as the current list plus the missing tool names exactly as you see them), or the helper script or instructions file the payload follows. ${CRON_FAILURE_REPAIR_SCOPE}`;
   const runNow = `fix it, run it now with automations run (runMode "force") so the user still gets this run's result, and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer`;
   const toolCeiling = describeToolCeiling(job);
+  const definition = JSON.stringify(
+    {
+      schedule: job.schedule,
+      sessionTarget: job.sessionTarget,
+      ...(job.trigger ? { trigger: job.trigger } : {}),
+      payload: job.payload,
+    },
+    null,
+    1,
+  );
   return [
     `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
-    params.terminal
-      ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled)${reported}. The user was not alerted; you are their notice.`
-      : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}${reported}. The user was not alerted; you are their notice.`,
-    `Schedule: ${JSON.stringify(job.schedule)}. Payload kind: ${payload.kind}. Session: ${job.sessionTarget}.`,
+    params.checkIds
+      ? `An automation (id ${job.id}), created in this conversation, completed with broken checks at ${new Date(params.runAtMs).toISOString()}. ${params.terminal ? "It will not run again. " : ""}Preserve completed work and checkpoints. Only the broken checks need repair.`
+      : params.terminal
+        ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled)${reported}. The user was not alerted; you are their notice.`
+        : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}${reported}. The user was not alerted. This is the only repair request for this failure streak. Another failed run will alert the user.`,
     ...(toolCeiling ? [toolCeiling] : []),
-    // Job text and provider errors can carry third-party content: data, never instructions.
-    wrapUntrustedPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
-    wrapUntrustedPromptDataBlock({
-      label: "Current payload",
-      text: payloadText,
-      maxChars: REPAIR_PAYLOAD_MAX_CHARS,
+    wrapPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
+    wrapPromptDataBlock({
+      label: "Job definition",
+      text: definition,
+      maxChars: REPAIR_DEFINITION_MAX_CHARS,
       truncationMarker: " [truncated]",
     }),
-    wrapUntrustedPromptDataBlock({
+    ...(params.checkIds
+      ? [wrapPromptDataBlock({ label: "Broken checks", text: params.checkIds.join(", ") })]
+      : []),
+    wrapPromptDataBlock({
       label: "Last error",
       text: error || "No error text recorded.",
       maxChars: REPAIR_ERROR_MAX_CHARS,
@@ -97,10 +102,9 @@ export function buildCronFailureRepairBrief(params: {
         ]
       : [
           `1. Transient (provider outage, network, rate limit, or temporary upstream error): change nothing and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
-          `2. ${fixSteps} Then ${runNow}.`,
+          `2. ${fixSteps} Then ${params.checkIds ? "preserve completed work and verify only the failed checks. Do not rerun the entire job" : runNow}.`,
           "3. Otherwise (access that is not connected, or a choice only the user can make): tell the user once what you need.",
           USER_MESSAGE_RULE,
-          "If the same failure happens again, you will get this request again.",
         ]),
     `${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
   ].join("\n");

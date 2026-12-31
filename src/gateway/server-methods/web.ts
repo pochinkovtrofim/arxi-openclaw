@@ -110,14 +110,7 @@ function webLoginHandler<
     const invalidRequest = (message: string) =>
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
     try {
-      // The hosted WhatsApp wizard can finish its config write before the reload
-      // owner applies it. Only this pre-effect refusal is safe to replay.
-      if (
-        gatewayMethod === "loginWithQrStart" &&
-        params.channel === "whatsapp" &&
-        !("force" in params && params.force) &&
-        !context.isConfigReloadSettled()
-      ) {
+      if (gatewayMethod === "loginWithQrStart" && !context.isConfigReloadSettled()) {
         respondSetupAdmissionBusy(respond);
         return;
       }
@@ -148,7 +141,6 @@ function webLoginHandler<
         );
         return;
       }
-      // Preserve single-account providers' omitted-ID credential profile selection.
       const lifecycleAccountId =
         requestedAccountId ?? resolveChannelDefaultAccountId({ plugin: provider, cfg, accountIds });
       const assertCredentialPersistenceCurrent = () => {
@@ -217,7 +209,6 @@ export const webHandlers: GatewayRequestHandlers = {
         await context.stopChannel(provider.id, lifecycleAccountId);
       }
       const stoppedForLogin = stoppedBeforeLogin || stoppedAfterQrTakeover;
-      // A failed start without a QR code must also restore the running account.
       if (stoppedForLogin && (result.connected || (wasRunning && !result.qrDataUrl))) {
         assertCredentialPersistenceCurrent();
         await context.startChannel(provider.id, lifecycleAccountId);

@@ -289,22 +289,23 @@ it.each(seeds)("reads any fenced history as a cold whole-session scan does (seed
         maxBytes: random.pick([1_000_000, 2_000]),
         maxEvents: random.pick([10_000, 10_000, 6]),
       };
+      const bounded = { limits, compareRangeError: true };
       if (random.chance(0.15)) {
         trail.push("read other");
-        return { scope: random.pick(others), limits };
+        return { scope: random.pick(others), ...bounded };
       }
       const users = events.flatMap((event, index) =>
         event.id.startsWith("user-") && index >= events.length - 12 ? [index + 1] : [],
       );
       if (users.length === 0 || random.chance(0.2)) {
         trail.push("read");
-        return { scope, limits };
+        return { scope, ...bounded };
       }
       const rawSeq = random.chance(0.7) ? users.at(-1)! : random.pick(users);
       trail.push(`read before ${rawSeq}`);
       return {
         scope,
-        limits,
+        ...bounded,
         admission: {
           ...scope,
           entryId: events[rawSeq - 1]!.id,
@@ -329,7 +330,7 @@ it.each(seeds)("reads any fenced history as a cold whole-session scan does (seed
         if (!(error instanceof RangeError)) {
           throw error;
         }
-        return String(error);
+        return JSON.stringify({ error: String(error) });
       }
     };
     const readCold = (request: Request) => {

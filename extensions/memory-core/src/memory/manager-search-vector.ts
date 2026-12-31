@@ -13,7 +13,6 @@ import {
 import type { MemoryVectorWorkerQuery } from "./manager-search-types.js";
 import { buildSqliteMemorySourceFilter, type MemorySourceFilter } from "./source-filter.js";
 
-// Bound scan batches so worker cancellation can interrupt large vectorless indexes.
 const FALLBACK_VECTOR_BATCH_SIZE = 256;
 
 function resolveProviderModels(primary: string, aliases: string[] | undefined): string[] {
@@ -105,16 +104,11 @@ export async function searchChunksByEmbedding(
   const candidateFilter = params.candidateIds
     ? ` AND id IN (${params.candidateIds.map(() => "?").join(", ")})`
     : "";
-  // Keep batches bounded instead of calling `.all()` across the entire chunks
-  // table, and do not hold a sqlite iterator open across the setImmediate yield
-  // below. The rowid cursor keeps memory bounded without OFFSET rescans.
   const projection = `SELECT rowid AS rowid, embedding
   FROM memory_index_chunks
  WHERE ${modelFilter}${candidateFilter}`;
   const sourceFilter = buildSqliteMemorySourceFilter(params.sourceFilter);
   const ordering = `${sourceFilter.sql}\n ORDER BY rowid ASC\n LIMIT ?`;
-  // The first batch includes zero and negative identities, including INT64_MIN;
-  // later batches retain an indexed range predicate and the exact native cursor.
   const firstStmt = params.db.prepare(`${projection}${ordering}`);
   const stmt = params.db.prepare(`${projection} AND rowid > ?${ordering}`);
   firstStmt.setReadBigInts(true);

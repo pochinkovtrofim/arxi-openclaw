@@ -21,11 +21,9 @@ export type WorkspaceSkillSources = {
 
 export type WorkspaceSkillSourceRequest = {
   sourcePlan: WorkspaceSkillSourcePlan;
-  /** Direct bundled lookup, before workspace precedence is applied. */
   bundledSkillName?: string;
   executionWorkspaceDir?: string;
   limits: ResolvedSkillDiscoveryLimits;
-  /** Requirements from Gateway-owned Library selections also run on the workspace host. */
   additionalBins: string[];
   status?: { skillCardKey?: string };
 };
@@ -33,7 +31,8 @@ export type WorkspaceSkillSourceRequest = {
 export type WorkspaceSkillSource = {
   dir: string;
   source: string;
-  /** Prepared diagnostic provenance, preserved when roots cross hosts. */
+  pluginId?: string;
+  otherOwnerDirs?: string[];
   worktree?: boolean;
   tier: "extra" | "bundled" | "workshop" | "managed" | "personal" | "workspace";
   rejectHardlinks?: boolean;
@@ -44,7 +43,6 @@ export type WorkspaceSkillSource = {
 
 export type WorkspaceSkillSourcePlan = {
   workspaceDir: string;
-  /** Admitted paths; adapters map them along with the source roots. */
   allowSymlinkTargets?: string[];
   roots: WorkspaceSkillSource[];
   pluginSkillsDir?: string;

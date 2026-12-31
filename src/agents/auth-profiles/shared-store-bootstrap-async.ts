@@ -30,7 +30,6 @@ import {
 import { watchAuthProfileNativeCommits } from "./store-update-commit.js";
 import type { AuthProfileBootstrapResult } from "./store.worker-contract.js";
 
-/** Prepare ownership on the existing actor while the caller retains its accepted write. */
 export async function prepareFreshSharedAuthStoreWriteAsync(params: {
   agentDir: string | undefined;
   allowExplicitMain: boolean;
@@ -61,9 +60,7 @@ export async function prepareFreshSharedAuthStoreWriteAsync(params: {
   let sourceIdentity: DatabasePathIdentity | undefined;
   try {
     sourceIdentity = await inspectDatabasePathIdentity(sourcePath);
-  } catch {
-    // Preserve Doctor ownership when the source cannot even be inspected.
-  }
+  } catch {}
   const legacySourcePaths = resolveLegacyAuthProfileSourceCandidates({ env: params.env }).map(
     ({ path: source }) => source,
   );
@@ -77,7 +74,6 @@ export async function prepareFreshSharedAuthStoreWriteAsync(params: {
   const unchanged = commits.capture();
   const assertBinding = () => {
     const currentOwnership = getPreparedSharedAuthStoreOwnership(params.env);
-    // A concurrent first read can install this root's initial binding while we wait.
     retainedOwnership ??= currentOwnership;
     if (currentOwnership !== retainedOwnership) {
       throw new Error("Shared auth source changed during bootstrap");
@@ -164,7 +160,6 @@ export async function prepareFreshSharedAuthStoreWriteAsync(params: {
       }
       (context.assertPublicationCurrent ?? context.admission.assertCurrent)();
       assertBinding();
-      // The marker is durable even if the original caller or source has since retired.
       publishFreshSharedAuthStoreHandoff(sourcePath, params.env, !sourceFailure);
       if (sourceFailure) {
         throw sourceFailure.error;

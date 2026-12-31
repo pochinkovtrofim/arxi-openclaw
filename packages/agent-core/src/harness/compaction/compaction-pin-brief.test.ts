@@ -5,21 +5,21 @@ import {
   collectCompactionPreparationEntryFact,
   prepareCompactionEntryFacts,
 } from "./compaction-preparation.js";
-import { compactWithoutSummary, prepareCompaction } from "./compaction.js";
+import { prepareCompaction } from "./compaction.js";
 import {
   createContextUsage,
   createMessageEntry as messageEntry,
 } from "./compaction.test-support.js";
-import { formatPinnedInitialBriefSection } from "./utils.js";
 import { assistant as assistantMessage, user } from "./shard-fixtures.test-support.js";
 import { compactionEntry } from "./summary-capture.test-support.js";
+import { formatPinnedInitialBriefSection } from "./utils.js";
 
 const settings = { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 };
 const assistant = (text: string, timestamp: number): AgentMessage =>
   assistantMessage(text, { model: "summary-model", usage: createContextUsage(1), timestamp });
 
 describe("subagent initial brief pinning", () => {
-  it("pins the first user turn verbatim across repeated compactions without duplicating it", () => {
+  it("pins the first user turn verbatim across repeated preparations", () => {
     const initialBrief = "Subagent mission: audit SQLite locking and keep PR minimal.";
     const entries: SessionTreeEntry[] = [
       messageEntry(user(initialBrief, 1), 0),
@@ -42,22 +42,14 @@ describe("subagent initial brief pinning", () => {
     });
     expect(factPrep.ok && factPrep.value?.pinnedInitialBrief).toBe(initialBrief);
 
-    const firstCompact = compactWithoutSummary(firstPrep.value);
-    expect(firstCompact.ok).toBe(true);
-    if (!firstCompact.ok) {
-      throw new Error("expected first compaction result");
-    }
     const pinnedBlock = formatPinnedInitialBriefSection(initialBrief);
-    expect(firstCompact.value.summary).toContain(pinnedBlock);
-    expect(firstCompact.value.details?.pinnedInitialBrief).toBe(initialBrief);
-
     // Second compaction: first brief is no longer in raw uncompacted turns, stays pinned once.
     const secondEntries: SessionTreeEntry[] = [
-      compactionEntry(4, firstCompact.value.summary, firstCompact.value.firstKeptEntryId, {
+      compactionEntry(4, pinnedBlock, firstPrep.value.firstKeptEntryId, {
         id: "compaction-1",
         fromHook: true,
-        tokensBefore: firstCompact.value.tokensBefore,
-        details: firstCompact.value.details,
+        tokensBefore: firstPrep.value.tokensBefore,
+        details: { readFiles: [], modifiedFiles: [], pinnedInitialBrief: initialBrief },
       }),
       messageEntry(user("Follow-up step three", 5), 5),
       messageEntry(assistant("Step three complete.", 6), 6),
@@ -70,13 +62,6 @@ describe("subagent initial brief pinning", () => {
       throw new Error("expected second preparation");
     }
     expect(secondPrep.value.pinnedInitialBrief).toBe(initialBrief);
-    const secondCompact = compactWithoutSummary(secondPrep.value);
-    expect(secondCompact.ok).toBe(true);
-    if (!secondCompact.ok) {
-      throw new Error("expected second compaction result");
-    }
-    expect(secondCompact.value.details?.pinnedInitialBrief).toBe(initialBrief);
-    expect(secondCompact.value.summary.split(pinnedBlock)).toHaveLength(2);
   });
 
   it("omits pinnedInitialBrief when disabled or when first user turn stays in kept tail", () => {

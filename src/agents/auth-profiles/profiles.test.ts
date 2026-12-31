@@ -2,9 +2,9 @@ import "./external-auth.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { AUTH_STORE_VERSION } from "./constants.js";
 import { createApiKeyCredential as apiKey, oauthCred } from "./credential-fixtures.test-support.js";
 import {
@@ -876,13 +876,9 @@ describe("auth profile store updates", () => {
       saveProfile(profileId, original, mainAgentDir);
       saveProfile(profileId, original, peerAgentDir);
 
-      const locked = createDeferredCore();
-      const releaseLock = createDeferredCore();
-      const blocker = withOAuthProfileLock({ profileId, provider: "openai" }, async () => {
-        locked.resolve();
-        await releaseLock.promise;
-      });
-      await locked.promise;
+      const lockedGate = createEnteredGate();
+      const blocker = withOAuthProfileLock({ profileId, provider: "openai" }, lockedGate.wait);
+      await lockedGate.entered;
 
       const removing = removeAuthProfilesAcrossOwnerStores({
         agentDir: mainAgentDir,
@@ -893,7 +889,7 @@ describe("auth profile store updates", () => {
       });
       saveProfile(profileId, replacement, mainAgentDir);
       saveProfile(profileId, replacement, peerAgentDir);
-      releaseLock.resolve();
+      lockedGate.release();
       await blocker;
 
       await expect(removing).resolves.toBe(true);
@@ -976,7 +972,6 @@ describe("setAuthProfileOrder", () => {
         );
       saveAuthProfileStore(mainStore());
 
-      // Local saves must preserve inherited order references.
       const updated = await setAuthProfileOrder({
         agentDir: customAgentDir,
         provider: "openai",

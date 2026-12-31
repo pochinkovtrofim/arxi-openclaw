@@ -20,7 +20,6 @@ export function isAssistantResultEventForRun(event: unknown, runId: string): boo
     !isRecord(event.message) ||
     readSessionTranscriptRunId(event.message) !== runId ||
     resolveTerminalAssistantTranscriptRunId(event.message, runId) === undefined ||
-    // An interim stop asked the provider to continue, so it is progress, not the answer.
     event.message.endTurn === false ||
     isIntermediateAssistantTranscriptMessage(event.message)
   ) {
@@ -91,7 +90,6 @@ export function createVisibleAssistantResultEventMatcher(
 
 export type { SessionTranscriptEventMatch } from "../config/sessions/session-history-read.types.js";
 
-/** Reads a successful inline widget result from either transcript tool representation. */
 export function readInlineWidgetReceipt(message: unknown): Record<string, unknown> | undefined {
   const record = asOptionalRecord(message);
   if (!record) {
@@ -109,7 +107,11 @@ export function readInlineWidgetReceipt(message: unknown): Record<string, unknow
     : undefined;
 }
 
-/** Navigation only filters candidates; canonical content and active identity remain authoritative. */
+/** These matches must come from the chat's current branch, so they need a current index. */
+export function matchesCurrentBranchOnly(match: SessionTranscriptEventMatch): boolean {
+  return match.kind === "canvas-widget" || match.kind === "acp-request";
+}
+
 export function matchesTranscriptEvent(
   event: unknown,
   match: SessionTranscriptEventMatch,
@@ -135,6 +137,23 @@ export function matchesTranscriptEvent(
     }
     const receipt = readInlineWidgetReceipt(message);
     return Boolean(receipt && asOptionalRecord(receipt.view)?.id === match.docId);
+  }
+  if (match.kind === "acp-request") {
+    const { requestId } = match;
+    const { id } = asOptionalRecord(event) ?? {};
+    const key = message?.idempotencyKey;
+    return requestId === undefined
+      ? typeof key === "string" && key.includes(":acp:")
+      : key === `${requestId}:acp:assistant` ||
+          (message?.role === "user" &&
+            (id === requestId || requestId.startsWith(`${String(id)}:acp:`)));
+  }
+  if (match.kind === "memory-import") {
+    return (
+      message?.role === "user" &&
+      (projection === "navigation" ||
+        Array.isArray(asOptionalRecord(message["__openclaw"])?.knowledgeMemorySources))
+    );
   }
   if (match.kind === "idempotency") {
     return (

@@ -19,9 +19,7 @@ export type AgentTurnFrame = readonly [
 
 export type AgentTurnIo = {
   emitAcceptance: (acceptance: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
-  /** Publishes the exact controller before asynchronous runtime preparation. */
   emitStartOwner?: (runId: string, entry: RpcSourceRef) => void;
-  /** Internal lifecycle observer; public transports do not expose this callback. */
   emitExecutionStarted?: () => void;
   emitModelOutput?: (kind: ModelOutputDeltaKind) => void;
   emitFinal: (final: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
@@ -71,7 +69,6 @@ export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> &
   /** Bounded tokens naming what ended a failed run; never its text. */
   errorIdentity?: AgentRunErrorIdentity;
   terminalReceipt?: AgentRunTerminalReceipt;
-  /** Final payloads of an `ok` run, from its published result; agent.wait returns them. */
   payloads?: unknown[];
   terminalReply?: AgentRunTerminalReplySnapshot;
 };

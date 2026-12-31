@@ -296,7 +296,7 @@ describe("actor transcript context replica", () => {
     const { hot, prepared } = fixture();
     if (reason === "headerless count") {
       prepared.snapshot.events.shift();
-      prepared.residentRows?.shift();
+      prepared.residentRows = prepared.residentRows?.slice(1);
       prepared.snapshot.serializedBytes = 500;
     }
     const selectedLimits = {

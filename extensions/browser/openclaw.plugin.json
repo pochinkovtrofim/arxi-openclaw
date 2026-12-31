@@ -17,6 +17,9 @@
   "contracts": {
     "tools": ["browser", "browser_flow"]
   },
+  "toolMetadata": {
+    "browser": { "readOnlyActions": ["snapshot", "text"] }
+  },
   "commandAliases": [{ "name": "browser" }],
   "skills": ["./skills"],
   "configSchema": {

@@ -20,6 +20,21 @@ import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fi
 import { withPreparedFailoverProviders } from "./test-helpers/provider-failover-generation.js";
 
 describe("formatAssistantErrorText", () => {
+  it("renders the reasoning-disabled diagnostic template, not arbitrary error text", () => {
+    const message = makeAssistantMessageFixture({
+      provider: "local",
+      model: "proof-model",
+      stopReason: "error",
+      errorCode: "reasoning_disabled",
+      errorMessage: "PRIVATE_PROVIDER_TEXT",
+      content: [],
+    });
+    expect(formatUserFacingAssistantErrorText(message)).toBe(
+      "local/proof-model returned only reasoning while configured reasoning: false. " +
+        "Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model.",
+    );
+  });
+
   const BILLING_ERROR_USER_MESSAGE =
     "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.";
   const makeAssistantError = (errorMessage: string): AssistantMessage =>
@@ -46,6 +61,25 @@ describe("formatAssistantErrorText", () => {
     expect(formatUserFacingAssistantErrorText(msg)).toBe(expected);
   };
 
+  it("renders the registered recovery text without changing model_not_found classification", () => {
+    const providerOwner = {
+      id: "ollama",
+      classifyFailoverReason: () => "model_not_found" as const,
+      formatUserFacingError: () => 'Ollama model "qwen3:8b" was not found. Choose another model.',
+    };
+    const msg = makeAssistantMessageFixture({
+      api: "ollama",
+      provider: "ollama",
+      model: "qwen3:8b",
+      errorMessage: `404 ${JSON.stringify({ error: "model 'qwen3:8b' not found" })}`,
+    });
+
+    expect(classifyAssistantFailoverReason(msg, { providerOwner })).toBe("model_not_found");
+    expect(formatUserFacingAssistantErrorText(msg, { providerOwner })).toBe(
+      providerOwner.formatUserFacingError(),
+    );
+  });
+
   it("retains affordability from structured provider details without exposing the body", () => {
     const message = makeAssistantMessageFixture({
       errorMessage: "402 Payment Required",
@@ -70,7 +104,9 @@ describe("formatAssistantErrorText", () => {
         errorCode: "model_request_policy_denied",
       };
       expect(classifyAssistantFailoverReason(message)).toBe("auth");
-      expect(formatUserFacingAssistantErrorText(message)).toContain("sign in");
+      expect(formatUserFacingAssistantErrorText(message)).toBe(
+        "The model provider rejected your API key. Check or replace the key OpenClaw uses.",
+      );
     },
   );
 
@@ -102,7 +138,7 @@ describe("formatAssistantErrorText", () => {
       '403 {"type":"error","error":{"type":"FreeTierError","message":"OpenCode\\u0027s free tier can only be used from within OpenCode"}}',
     );
     expect(formatUserFacingAssistantErrorText(msg, { provider: "opencode" })).toBe(
-      "This model's free tier is limited to the provider's own client. Choose another model or use a paid plan.",
+      "You can use this model’s free tier only in the model provider’s own app.",
     );
   });
 
@@ -113,9 +149,6 @@ describe("formatAssistantErrorText", () => {
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("4381 min");
     expect(result).toContain("go plan");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
   });
 
   it("returns context overflow for Anthropic 'Request size exceeds model context window'", () => {
@@ -181,20 +214,43 @@ describe("formatAssistantErrorText", () => {
       "Session history or replay state is invalid. Use /new to start a fresh session and try again.";
     expectBothCopies(msg, replayCopy);
   });
-  it("handles JSON-wrapped role errors", () => {
-    const msg = makeAssistantError('{"error":{"message":"400 Incorrect role information"}}');
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("Message ordering conflict");
-    expect(result).not.toContain("400");
+  it.each([
+    "400 Incorrect role information",
+    "roles must alternate",
+    '{"error":{"message":"400 Incorrect role information"}}',
+    '{"error":{"message":"roles must alternate"}}',
+  ])("preserves ordering recovery for %s", (raw) => {
+    expectBothCopies(
+      makeAssistantError(raw),
+      "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.",
+    );
   });
-  it("points unclassified failures to diagnostics", () => {
+  it.each([
+    ["400 System role not supported", "System role not supported"],
+    [
+      "400 Only user and assistant roles are supported!",
+      String.raw`Only user and assistant roles are supported\!`,
+    ],
+    ["400 Invalid value for messages[0].role", String.raw`Invalid value for messages\[0\]\.role`],
+    [
+      '400 {"error":{"message":"System role not supported","type":"BadRequestError","code":400}}',
+      "System role not supported",
+    ],
+    [
+      '400\n{"error":{"message":"Unsupported role in provider information"}}',
+      "Unsupported role in provider information",
+    ],
+  ])("preserves non-ordering role rejection details for %s", (raw, detail) => {
+    expectBothCopies(makeAssistantError(raw), `LLM request rejected: ${detail}`);
+  });
+  it("points unclassified failures to diagnostics with the provider's reason", () => {
     expect(
       formatUserFacingAssistantErrorText(makeAssistantError("opaque-private-provider-detail"), {
         provider: "openai",
         model: "test-model",
       }),
     ).toBe(
-      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.",
+      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.\n\nError details: opaque-private-provider-detail",
     );
   });
 
@@ -210,10 +266,12 @@ describe("formatAssistantErrorText", () => {
       content: [{ type: "text", text: raw }],
     });
 
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(GENERIC_ASSISTANT_ERROR_TEXT);
+    expect(formatUserFacingAssistantErrorText(msg)).toBe(
+      `${GENERIC_ASSISTANT_ERROR_TEXT}\n\nError details: ${raw}`,
+    );
   });
 
-  it("never includes a raw provider body in classified failure copy", () => {
+  it("redacts credentials from the provider's reason in classified failure copy", () => {
     const raw = "HTTP 500: Authorization: Bearer sk-secret https://secret.example/path opaque-body";
     const userFacing = formatUserFacingAssistantErrorText(makeAssistantError(raw), {
       provider: "openai",
@@ -224,7 +282,8 @@ describe("formatAssistantErrorText", () => {
       model: "gpt-5.6-luna",
     });
 
-    expect(userFacing).not.toMatch(/sk-secret|secret\.example|opaque-body|Authorization/iu);
+    expect(userFacing).toContain("\n\nError details: ");
+    expect(userFacing).not.toContain("sk-secret");
   });
 
   it("classifies service_unavailable text as provider overload", () => {
@@ -248,9 +307,8 @@ describe("formatAssistantErrorText", () => {
     });
 
     expect(userFacing).toBe(
-      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.\n\nError details: opaque-auth-canary",
     );
-    expect(userFacing).not.toContain("opaque-auth-canary");
   });
   it("classifies provider upstream_error payloads as server errors for fallback", () => {
     const msg = makeAssistantMessageFixture({
@@ -283,7 +341,6 @@ describe("formatAssistantErrorText", () => {
   ])("surfaces token limits from %s", (_carrier, msg) => {
     const userFacing = formatUserFacingAssistantErrorText(msg);
     expect(userFacing).toBe(replyLimitCopy);
-    expect(userFacing).not.toContain("deepseek-v4-flash:0731");
   });
 
   it("surfaces token limits from provider-wrapped HTTP errors", () => {
@@ -309,9 +366,6 @@ describe("formatAssistantErrorText", () => {
     );
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("30 seconds");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
     expect(formatUserFacingAssistantErrorText(msg)).toContain("30 seconds");
   });
 
@@ -342,7 +396,6 @@ describe("formatAssistantErrorText", () => {
     const reportedPayload = makeAssistantError('HTTP 401: "Invalid token"');
     const friendly = formatAssistantErrorText(reportedPayload);
     expect(friendly).toBe(authInvalidTokenCopy);
-    expect(friendly).not.toContain("Invalid token");
   });
 
   it("uses structured error body detail for model-not-found copy", () => {

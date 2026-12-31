@@ -1,13 +1,17 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import { resolveSkillCommandInvocation } from "../discovery/chat-command-invocation.js";
+import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import { buildWorkspaceSkillStatus, prepareWorkspaceSkillStatus } from "../discovery/status.js";
+import { resolveExplicitSkillResource } from "../runtime/resources.js";
 import { installSkill } from "./install.js";
-import { installSkillFromSource } from "./source-install.js";
+import { installSkillFromSource, isSkillSourceInstallSpec } from "./source-install.js";
 
 async function writeSkill(
   dir: string,
@@ -130,6 +134,53 @@ function mutateAfterStat(marker: string, mutate: () => void) {
 }
 
 describe("installSkillFromSource", () => {
+  it.each(["equal", "nested", "alias", "gitdir", "worktree"])(
+    "preserves a local Git checkout during forced replacement (%s)",
+    async (kind) => {
+      const target = path.join(workspaceDir, "skills", "git-skill");
+      await fs.mkdir(target, { recursive: true });
+      const repo =
+        kind === "nested"
+          ? path.join(target, "nested")
+          : kind === "equal" || kind === "alias"
+            ? target
+            : sourceDir;
+      if (kind === "worktree") {
+        await initGitSkillRepo(target);
+        await runGitOk(target, ["worktree", "add", "--detach", repo]);
+      } else {
+        await initGitSkillRepo(repo);
+        if (kind === "gitdir") {
+          await runGitOk(repo, ["init", "--separate-git-dir", path.join(target, "history")]);
+        }
+      }
+      const head = await runGitOk(repo, ["rev-parse", "HEAD"]);
+      await fs.writeFile(path.join(repo, "SKILL.md"), "uncommitted");
+      await fs.writeFile(path.join(repo, "draft"), "untracked");
+      if (kind === "alias") {
+        await fs.symlink(repo, sourceDir, "junction");
+      }
+      const url =
+        kind === "nested"
+          ? `./${path.relative(process.cwd(), repo)}`
+          : pathToFileURL(kind === "alias" ? sourceDir : repo).href;
+      await expect(install({ spec: `git:${url}`, force: true })).rejects.toThrow("local Git");
+      expect(await fs.readFile(path.join(repo, "SKILL.md"), "utf8")).toBe("uncommitted");
+      expect(await fs.readFile(path.join(repo, "draft"), "utf8")).toBe("untracked");
+      expect(await runGitOk(repo, ["rev-parse", "HEAD"])).toBe(head);
+    },
+  );
+
+  it("allows a forced Git update from a separate checkout", async () => {
+    await initGitSkillRepo(sourceDir);
+    await writeSkill(path.join(workspaceDir, "skills", "git-skill"));
+    const spec = `git:${pathToFileURL(sourceDir).href}`;
+    expect(await install({ spec, force: true })).toMatchObject({
+      source: "git",
+      slug: "git-skill",
+    });
+  });
+
   it.each(["", "Display name with spaces"])(
     "uses the source label for display name %j",
     async (name) => {
@@ -219,6 +270,27 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it("preserves a nested skill source link when its referent is outside the target", async () => {
+    await writeSkill(sourceDir);
+    const slug = "linked-skill";
+    const target = path.join(workspaceDir, "skills", slug);
+    await fs.mkdir(target, { recursive: true });
+    const alias = path.join(target, "local");
+    await fs.symlink(sourceDir, alias, "junction");
+    const marker = path.join(target, "marker.txt");
+    await fs.writeFile(marker, "old");
+    const link = await fs.readlink(alias);
+    const bytes = await fs.readFile(path.join(sourceDir, "SKILL.md"));
+    await expect(install({ spec: alias, slug, force: true })).rejects.toThrow(
+      "inside the install directory",
+    );
+    expect(await fs.readFile(marker, "utf8")).toBe("old");
+    expect((await fs.lstat(alias)).isSymbolicLink()).toBe(true);
+    expect(await fs.readlink(alias)).toBe(link);
+    expect(await fs.readFile(path.join(sourceDir, "SKILL.md"))).toEqual(bytes);
+    expect(await fs.realpath(alias)).toBe(await fs.realpath(sourceDir));
+  });
+
   it("copies a skill installed through a directory symlink", async () => {
     await writeSkill(sourceDir);
     const alias = path.join(root, "skill-alias");
@@ -251,6 +323,79 @@ describe("installSkillFromSource", () => {
     await expect(fs.readFile(installed, "utf8")).resolves.toContain("linked-skill");
   });
 
+  function runnableSkill(name: string) {
+    return resolveSkillCommandInvocation({
+      commandBodyNormalized: `/skill ${name}`,
+      skillCommands: buildWorkspaceSkillCommandSpecs(workspaceDir, {
+        managedSkillsDir: path.join(root, "managed-skills"),
+      }),
+    })?.command;
+  }
+
+  it("runs same-named skills separately when one is installed under --as", async () => {
+    await writeSkill(sourceDir, { name: "release-notes", description: "App" });
+    await install();
+    await writeSkill(sourceDir, { name: "release-notes", description: "SDK" });
+    await install({ slug: "sdk-notes" });
+
+    expect(runnableSkill("release-notes")?.description).toBe("App");
+    const sdk = runnableSkill("sdk-notes");
+    expect(sdk).toMatchObject({
+      skillName: "sdk-notes",
+      displayName: "sdk-notes",
+      description: "SDK",
+    });
+    await expect(
+      resolveExplicitSkillResource({ name: "sdk-notes", path: sdk!.skillFile! }),
+    ).resolves.toMatchObject({ name: "sdk-notes" });
+  });
+
+  it("keeps the --as name when a later reinstall omits --as", async () => {
+    await writeSkill(sourceDir, { name: "Release Notes", description: "SDK" });
+    const { slug } = await install({ slug: path.basename(sourceDir) });
+
+    await install({ force: true });
+
+    expect(runnableSkill(slug)).toMatchObject({ skillName: slug, description: "SDK" });
+  });
+
+  it("keeps the --as name when the reinstalled SKILL.md has a new name", async () => {
+    await writeSkill(sourceDir, { name: "weekly-report", description: "Old" });
+    await install();
+    await writeSkill(sourceDir, { name: "team-report", description: "New" });
+
+    await install({ slug: "weekly-report", force: true });
+
+    expect(runnableSkill("weekly-report")).toMatchObject({
+      skillName: "weekly-report",
+      description: "New",
+    });
+  });
+
+  it.each([
+    { sibling: false, name: "release-notes" },
+    { sibling: true, name: "sdk-notes" },
+  ])("reinstalls an older --as skill as $name when sibling=$sibling", async ({ sibling, name }) => {
+    await writeSkill(sourceDir, { name: "release-notes", description: "SDK" });
+    const { targetDir } = await install({ slug: "sdk-notes" });
+    const marker = path.join(targetDir, ".openclaw", "source-origin.json");
+    const { name: _name, ...olderOrigin } = JSON.parse(await fs.readFile(marker, "utf8"));
+    await fs.writeFile(marker, JSON.stringify(olderOrigin));
+    if (sibling) {
+      await writeSkill(path.join(workspaceDir, "skills", "team", "sdk-notes"), {
+        name: "release-notes",
+        description: "App",
+      });
+    } else {
+      expect(runnableSkill("release-notes")?.description).toBe("SDK");
+    }
+
+    await install({ slug: "sdk-notes", force: true });
+
+    expect(runnableSkill(name)?.description).toBe("SDK");
+    expect(runnableSkill("release-notes")?.description).toBe(sibling ? "App" : "SDK");
+  });
+
   it.each(["hardlink", "frontmatter"])(
     "resolves source-installed skill keys with %s metadata",
     async (kind) => {
@@ -265,7 +410,7 @@ describe("installSkillFromSource", () => {
       }
       const skillKey = kind === "frontmatter" ? "declared-key" : "custom-name";
       expect(skillStatus().skills.find((entry) => entry.skillKey === skillKey)).toMatchObject({
-        name: "frontmatter-skill",
+        name: "custom-name",
         skillKey,
       });
     },
@@ -320,9 +465,11 @@ describe("installSkillFromSource", () => {
           : undefined;
       try {
         const status = skillStatus();
-        expect(status.skills.find((entry) => entry.name === "frontmatter-skill")?.skillKey).toBe(
-          kind === "contained-parent" ? "custom-name" : "frontmatter-skill",
-        );
+        const expected = kind === "contained-parent" ? "custom-name" : "frontmatter-skill";
+        expect(status.skills.find((entry) => entry.baseDir === skillDir)).toMatchObject({
+          name: expected,
+          skillKey: expected,
+        });
         if (kind === "swapped-final-symlink") {
           expect(observation?.changed()).toBe(true);
         }
@@ -444,4 +591,19 @@ describe("installSkillFromSource", () => {
       );
     },
   );
+
+  it.each([
+    [".\\demo", true],
+    ["..\\package-probe\\demo", true],
+    ["~\\skills\\demo", true],
+    ["./demo", true],
+    ["../demo", true],
+    ["~/demo", true],
+    [".", true],
+    ["..", true],
+    ["demo", false],
+    ["@scope/demo", false],
+  ])("recognizes Windows and POSIX relative source install specs: %s -> %s", (spec, expected) => {
+    expect(isSkillSourceInstallSpec(spec)).toBe(expected);
+  });
 });

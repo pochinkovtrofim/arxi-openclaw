@@ -26,7 +26,6 @@ import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 
-// These fixtures exercise core classification without cold-loading provider runtimes.
 vi.mock("../plugins/provider-hook-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/provider-hook-runtime.js")>();
   return {
@@ -354,6 +353,14 @@ describe("failover-error", () => {
       rateLimitRetriesExhausted: 2,
       resetAtMs: 1_800_000_000_000,
       rateLimitResetAt: 1_800_000_060_000,
+      replaySafe: false,
+      userMessage: "The service timed out",
+      providerAuthoredUserMessage: true,
+      rateLimitAccounts: {
+        earliest: { account: 1, at: 1_800_000_000_000 },
+        latest: { account: 2, at: 1_800_000_060_000 },
+      },
+      requested: { provider: "anthropic", model: "sonnet-4.6" },
       // Every fact a producer can set: a new field fails this type until the
       // enrichment below copies it (a dropped resetAtMs hid a used-up plan).
     } satisfies Required<Omit<ConstructorParameters<typeof FailoverError>[1], "authMode" | "code">>;

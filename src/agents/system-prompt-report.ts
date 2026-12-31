@@ -1,9 +1,3 @@
-/**
- * System prompt report builder.
- *
- * Session metadata uses this report to account for prompt size, bootstrap file
- * injection, skills, and tool schema footprint without storing raw prompt text.
- */
 import {
   splitSystemPromptCacheBoundary,
   SYSTEM_PROMPT_CACHE_BOUNDARY,
@@ -15,6 +9,8 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import type { BootstrapInjectionStat } from "./bootstrap-budget.types.js";
+import type { PreparedModelProfile } from "./model-profile.types.js";
+import { buildModelProfileReport } from "./system-prompt-profile-report.js";
 import { compactCatalogForSkillRead } from "./system-prompt-skills.js";
 import { TOOLING_SECTION_OPENING } from "./system-prompt-tool-list.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
@@ -22,8 +18,6 @@ type PromptReportTool = { name: string; parameters: unknown; description?: strin
 
 type ToolReportEntry = SessionSystemPromptReport["tools"]["entries"][number];
 
-// Finalization rebuilds tool objects, while Code Mode updates retained descriptions.
-// Cache only the summary digest, with bounded key size and entry count.
 const toolSummaryHashCache = new Map<string, string>();
 const MAX_TOOL_SUMMARY_HASHES = 512;
 const MAX_CACHED_TOOL_SUMMARY_CHARS = 4_096;
@@ -33,9 +27,6 @@ const toolSchemaStatsCache = new WeakMap<
 >();
 
 function parseSkillBlocks(skillsPrompt: string): Array<{ name: string; blockChars: number }> {
-  // Compact catalogs (`skills_read` sessions) render one `- "<JSON name>"[: description]` line per
-  // skill, with decoded descriptions that may quote XML. XML catalogs keep descriptions escaped on
-  // their tag line, so no XML line starts with `- "`: the line shape selects the parser.
   const compactEntries = Array.from(
     skillsPrompt.matchAll(/^- ("(?:[^"\\\n]|\\.)*").*$/gmu),
     ([line, quoted = '""']) => {
@@ -53,7 +44,6 @@ function parseSkillBlocks(skillsPrompt: string): Array<{ name: string; blockChar
       nameStart < 0
         ? "(unknown)"
         : block.slice(nameStart + 6, block.indexOf("<", nameStart + 6)).trim() || "(unknown)";
-    // Flatten a name-sized string before slicing so captures cannot retain the whole catalog.
     return { name: ` ${name}`.slice(1), blockChars: block.length };
   });
 }
@@ -81,8 +71,6 @@ function buildToolSchemaStats(
     propertiesCount:
       properties && typeof properties === "object" ? Object.keys(properties).length : null,
   };
-  // Tool parameter objects are reused across runs; cache their stable size/hash
-  // so report generation stays cheap during frequent prompt rebuilds.
   toolSchemaStatsCache.set(parameters, stats);
   return stats;
 }
@@ -160,8 +148,6 @@ function buildDeferredToolsReport(
   const entries = catalogEntries
     .filter((entry) => !entry.directVisible)
     .map((entry) => {
-      // Remote/client schemas may be lazy hostile objects. Only their owner's
-      // detached JSON publication can supply a size without traversing them.
       const published = getPublishedRuntimeToolInputSchema(entry.parameters);
       const schemaChars =
         published?.json.length ??
@@ -216,7 +202,8 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
   }
   // The renderer places the catalog after this boundary. Workspace examples and
   // provider headings in the stable prefix are not the rendered Skills section.
-  const suffix = splitSystemPromptCacheBoundary(systemPrompt)?.dynamicSuffix ?? systemPrompt;
+  const suffix =
+    "\n" + (splitSystemPromptCacheBoundary(systemPrompt)?.dynamicSuffix ?? systemPrompt);
   // Skip static project context files that stand before Tooling/Skills, while keeping
   // Skills searchable when only mutable context files exist after Skills.
   const files = suffix.indexOf(PROJECT_CONTEXT_START);
@@ -228,7 +215,11 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
   if (filesEnd === -1) {
     return "";
   }
-  const prompt = suffix.slice(filesEnd);
+  const trailingFiles =
+    tooling !== -1 && files > tooling
+      ? files
+      : suffix.indexOf(MUTABLE_PROJECT_CONTEXT_START, filesEnd);
+  const prompt = suffix.slice(filesEnd, trailingFiles === -1 ? undefined : trailingFiles);
   // Callers may pass the stored XML catalog; `skills_read` sessions render a compact form,
   // names only when `skills_search` is usable.
   for (const catalog of new Set([
@@ -240,8 +231,6 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
       const sectionStart = heading.index + heading[0].length;
       const catalogStart = prompt.indexOf(catalog, sectionStart);
       const nextSection = prompt.indexOf("\n#", sectionStart);
-      // Match the whole known catalog, allowing headings inside its descriptions,
-      // only when it starts in the rendered Skills section.
       if (catalogStart >= 0 && (nextSection < 0 || catalogStart < nextSection)) {
         return catalog;
       }
@@ -250,10 +239,32 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
   return "";
 }
 
-/** Builds the stored report for a rendered system prompt and its inputs. */
+export function measureSystemPromptText(
+  systemPrompt: string,
+  skillsPrompt: string,
+): Pick<SessionSystemPromptReport, "systemPrompt" | "skills"> {
+  const systemPromptChars = systemPrompt.length;
+  const projectContextChars = measureRenderedProjectContextChars(systemPrompt);
+  const renderedSkills = resolveRenderedSkillsPrompt(systemPrompt, skillsPrompt);
+  return {
+    systemPrompt: {
+      chars: systemPromptChars,
+      hash: sha256Hex(systemPrompt),
+      projectContextChars,
+      nonProjectContextChars: Math.max(0, systemPromptChars - projectContextChars),
+    },
+    skills: {
+      promptChars: renderedSkills.length,
+      hash: sha256Hex(renderedSkills),
+      entries: parseSkillBlocks(renderedSkills),
+    },
+  };
+}
+
 export function buildSystemPromptReport(params: {
   source: SessionSystemPromptReport["source"];
   generatedAt: number;
+  modelProfile?: PreparedModelProfile;
   sessionId?: string;
   sessionKey?: string;
   provider?: string;
@@ -270,16 +281,16 @@ export function buildSystemPromptReport(params: {
   catalogEntries?: readonly ToolSearchCatalogEntry[];
   currentTurn?: SessionSystemPromptReport["currentTurn"];
 }): SessionSystemPromptReport {
-  const systemPromptChars = params.systemPrompt.length;
-  const projectContextChars = measureRenderedProjectContextChars(params.systemPrompt);
+  const measured = measureSystemPromptText(params.systemPrompt, params.skillsPrompt);
   const toolsEntries = buildToolsEntries(params.tools, params.catalogEntries);
   const toolsSchemaChars = toolsEntries.reduce((sum, t) => sum + (t.schemaChars ?? 0), 0);
-  const skillsPrompt = resolveRenderedSkillsPrompt(params.systemPrompt, params.skillsPrompt);
-  const skillsEntries = parseSkillBlocks(skillsPrompt);
 
   return {
     source: params.source,
     generatedAt: params.generatedAt,
+    ...(params.source === "run" && params.modelProfile
+      ? { modelProfile: buildModelProfileReport(params.modelProfile) }
+      : {}),
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     provider: params.provider,
@@ -289,19 +300,10 @@ export function buildSystemPromptReport(params: {
     bootstrapTotalMaxChars: params.bootstrapTotalMaxChars,
     ...(params.bootstrapTruncation ? { bootstrapTruncation: params.bootstrapTruncation } : {}),
     sandbox: params.sandbox,
-    systemPrompt: {
-      chars: systemPromptChars,
-      hash: sha256Hex(params.systemPrompt),
-      projectContextChars,
-      nonProjectContextChars: Math.max(0, systemPromptChars - projectContextChars),
-    },
+    systemPrompt: measured.systemPrompt,
     ...(params.currentTurn ? { currentTurn: params.currentTurn } : {}),
     injectedWorkspaceFiles: params.injectedWorkspaceFiles,
-    skills: {
-      promptChars: skillsPrompt.length,
-      hash: sha256Hex(skillsPrompt),
-      entries: skillsEntries,
-    },
+    skills: measured.skills,
     tools: {
       listChars: 0,
       schemaChars: toolsSchemaChars,
