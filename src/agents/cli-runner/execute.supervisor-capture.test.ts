@@ -596,6 +596,21 @@ it("renews Agent progress only for attributed semantic subagent records", async 
       activeToolAgeMs: 1_600_000 + CLI_AGENT_TOOL_PROGRESS_INTERVAL_MS,
       activeBackendLivenessDeadlineAtMs: time.now + quietMs,
     });
+    emit(messageRecord("user", [toolResult(parentId, "Async agent launched")]));
+    await waitForDiagnosticEventsDrained();
+    const updatesBefore = agentUpdates.length;
+    time.now += 800_000;
+    emit({
+      ...messageRecord("user", [toolResult("toolu_child", "from the background")]),
+      parent_tool_use_id: parentId,
+    });
+    await waitForDiagnosticEventsDrained();
+    expect(getDiagnosticSessionActivitySnapshot(context.params)).toMatchObject({
+      lastProgressReason: "background_agent:progress",
+      lastProgressAgeMs: 0,
+      activeBackendLivenessDeadlineAtMs: time.now + quietMs,
+    });
+    expect(agentUpdates).toHaveLength(updatesBefore + 1);
     emit({ type: "result", session_id: "session-agent", result: "done" });
     held.release();
     await expect(execution).resolves.toMatchObject({ text: "done" });

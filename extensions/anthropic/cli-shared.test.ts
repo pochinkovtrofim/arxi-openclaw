@@ -48,7 +48,7 @@ const token = (value: string): Credential => ({
 function expectSecret(prepared: ClaudePreparedExecutionWithSecret, envName: string, value: string) {
   expect(prepared.env).toEqual({
     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+    CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
     CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
     [envName]: "3",
   });
@@ -134,7 +134,7 @@ describe("Claude CLI adapter equivalence", () => {
       env: {
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
         CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
-        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         DISABLE_TELEMETRY: "1",
         DISABLE_ERROR_REPORTING: "1",
@@ -518,7 +518,7 @@ describe("normalizeClaudeBackendConfig", () => {
     expect(prepare(backend, { contextTokenBudget: 100_000 })).toEqual({
       env: {
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
         CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000",
       },

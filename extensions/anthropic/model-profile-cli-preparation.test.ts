@@ -31,7 +31,7 @@ it("carries the admitted Claude route into resumed stdio preparation", async () 
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000",
       CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
       CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: "1",
-      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+      CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
       CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
       CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
       CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3",
@@ -103,7 +103,7 @@ it("leaves native login and an omitted compaction budget with Claude Code", asyn
   });
 
   expect(prepared?.env).toStrictEqual({
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+    CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
     CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
   });

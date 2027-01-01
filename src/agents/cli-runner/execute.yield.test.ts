@@ -6,6 +6,7 @@ import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
+import { hasCompletedSourceReplyDeliveryEvidence } from "../embedded-agent-runner/delivery-evidence.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { buildCliRunResult } from "./cli-run-settlement.js";
@@ -356,3 +357,87 @@ it.each([true, false])(
     expect(output.text).toBe(sentReply ? "" : narration);
   },
 );
+
+it.each([
+  { call: "a final send", tool: "message", args: { action: "send", message: "Tomorrow works." } },
+  {
+    call: "a final reaction",
+    tool: "message",
+    args: { action: "react", emoji: "👍", final: true },
+  },
+  { call: "a yield", tool: "sessions_yield", args: {} },
+])("keeps the turn open for a background subagent after $call", async ({ call, tool, args }) => {
+  const order: string[] = [];
+  let awaitsBackgroundWork = true;
+  const { context } = await createExecution();
+  context.mcpDeliveryCapture = true;
+  context.params.messageChannel = "telegram";
+  context.params.terminalReplyExpectation = "required";
+  const answer = "The helper found three hotels.";
+  const execute: CliBackendExecuteV2 = async function* (execution) {
+    execution.registerTurnInterrupt?.({
+      awaitsBackgroundWork: () => awaitsBackgroundWork,
+      interrupt: async (reason) => {
+        order.push(reason);
+      },
+    });
+    yield { type: "system", subtype: "init", session_id: "sdk-session" };
+    yield message("assistant", [
+      { type: "tool_use", id: "call-1", name: `mcp__openclaw__${tool}`, input: args },
+    ]);
+    const request = mcp.markMcpLoopbackRequestStarted(execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY);
+    const started = mcp.markMcpLoopbackToolCallStarted({
+      requestCaptureHandle: request,
+      toolName: tool,
+      args,
+    });
+    if (!started) {
+      throw new Error("Missing production MCP capture");
+    }
+    if (tool === "sessions_yield") {
+      await mcp.resolveMcpLoopbackYieldContext(request)?.onYield("Wait for children");
+    }
+    const result = {
+      content: [{ type: "text", text: "sent" }],
+      details: {
+        ok: true,
+        messageDelivery: {
+          status: "settled",
+          partialDelivery: false,
+          createdThreadIds: [],
+          sourceReplyDelivered: tool === "message",
+        },
+      },
+    };
+    mcp.recordMcpLoopbackToolCallResult({
+      captureHandle: started,
+      toolName: tool,
+      args,
+      outcome: "completed",
+      result,
+    });
+    mcp.markMcpLoopbackToolCallFinished(started);
+    mcp.markMcpLoopbackRequestFinished(request);
+    yield message("user", [{ type: "tool_result", tool_use_id: "call-1", ...result }]);
+    yield { ...SUCCESS_RESULT, result: "", openclaw_interim_result: true };
+    order.push("helper");
+    awaitsBackgroundWork = false;
+    yield message("assistant", [{ type: "text", text: answer }]);
+    yield { ...SUCCESS_RESULT, result: answer };
+  };
+  context.executionTarget = { kind: "plugin", execute };
+  const output = await executePreparedCliRun(context);
+  const result = buildCliRunResult({
+    context,
+    output,
+    preparedReply: prepareCliRunTerminalReply(context, output),
+    effectiveCliSessionId: output.sessionId,
+    usedHistoryPrompt: false,
+    userTurnHandled: true,
+    sessionBindingDisabled: false,
+    preparedContextAgentMeta: {},
+  });
+  expect(order, call).toEqual(["helper"]);
+  expect(result.payloads?.map((payload) => payload.text)).toEqual([answer]);
+  expect(hasCompletedSourceReplyDeliveryEvidence(output)).toBe(false);
+});

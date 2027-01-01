@@ -250,16 +250,16 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     if (!classified) {
       return;
     }
-    const {
-      isMessagingSend,
-      sourceReplyPayload,
-      confirmedTarget,
-      currentSourceReply: deliveredCurrentSourceReply,
-      sourceReplyFinal,
-      progress,
-    } = classified;
+    const { isMessagingSend, sourceReplyPayload, confirmedTarget, progress } = classified;
+    // A subagent in the background still owes the turn its result: a send is not the last word, and
+    // a reaction answers only the message that joined.
+    const moreFollows =
+      classified.sourceReplyFinal !== false && turnInterrupt.awaitsBackgroundWork();
+    const sourceReplyFinal = moreFollows ? false : classified.sourceReplyFinal;
+    const deliveredCurrentSourceReply =
+      classified.currentSourceReply && (isMessagingSend || !moreFollows);
     didSendViaMessagingTool = true;
-    if (classified.sourceReplyDelivered) {
+    if (classified.sourceReplyDelivered && !moreFollows) {
       sourceReplyDelivered = true;
     }
     const toolArgs = params.args;
@@ -281,7 +281,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
     }
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
-      didDeliverSourceReplyViaMessageTool ||= deliveredCurrentSourceReply && !progress;
+      didDeliverSourceReplyViaMessageTool ||=
+        deliveredCurrentSourceReply && !progress && !moreFollows;
       yieldTurnEnd.markDelivered(deliveredCurrentSourceReply);
       const payload = isMessagingSend
         ? sourceReplyPayload

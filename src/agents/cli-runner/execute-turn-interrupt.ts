@@ -17,6 +17,7 @@ export function createCliTurnInterruptRequest() {
     | { reason: CliTurnInterruptReason; sourceReply?: CliTerminalSourceReply }
     | undefined;
   let pending: Promise<void> | undefined;
+  const awaitsBackgroundWork = () => interrupt?.awaitsBackgroundWork?.() === true;
   const flush = () => {
     if (!requested || !interrupt || pending) {
       return;
@@ -33,9 +34,13 @@ export function createCliTurnInterruptRequest() {
       flush();
     },
     request(reason: CliTurnInterruptReason, sourceReply?: CliTerminalSourceReply) {
+      if (awaitsBackgroundWork()) {
+        return;
+      }
       requested ??= { reason, sourceReply };
       flush();
     },
+    awaitsBackgroundWork,
     isSupported: () => supported,
     reason: () => requested?.reason,
     sourceReplyEvidence(
@@ -66,14 +71,16 @@ export function createCliYieldTurnEnd(
   options: { isOptionalSettleWake?: () => boolean } = {},
 ) {
   let yielded = false;
+  let yieldEndsTurn = false;
   let deliveredForInput = false;
   let pendingAfterSourceReply = false;
   return {
     yielded: () => yielded,
     suppressesAssistantOutput: () =>
-      (yielded || turnInterrupt.reason() === "source_reply") && turnInterrupt.isSupported(),
+      (yieldEndsTurn || turnInterrupt.reason() === "source_reply") && turnInterrupt.isSupported(),
     markYielded() {
       yielded = true;
+      yieldEndsTurn = !turnInterrupt.awaitsBackgroundWork();
     },
     markDelivered(delivered: boolean) {
       deliveredForInput ||= delivered;
@@ -92,7 +99,7 @@ export function createCliYieldTurnEnd(
       if (isError || stripOpenClawMcpToolPrefix(toolName) !== "sessions_yield") {
         return;
       }
-      if (yielded) {
+      if (yieldEndsTurn) {
         turnInterrupt.request("yield");
       } else if (pendingAfterSourceReply) {
         turnInterrupt.request("source_reply");

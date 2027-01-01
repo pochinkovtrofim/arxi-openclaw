@@ -429,10 +429,15 @@ async function executeCliProcessOnce(params: {
           : (info) => recordCliRateLimitInfo("anthropic", info),
         onContextTokens: contextPublisher?.observe,
         onAttributedSubagentProgress: (parentToolUseId) => {
-          if (!params.events.isActiveForegroundAgentTool(parentToolUseId)) {
+          const agent = params.events.agentToolState(parentToolUseId);
+          if (!agent) {
             return;
           }
-          backendActivity?.observeAttributedAgentProgress(parentToolUseId);
+          if (agent === "foreground") {
+            backendActivity?.observeAttributedAgentProgress(parentToolUseId);
+          } else {
+            backendActivity?.observeBackgroundAgentProgress();
+          }
           params.events.emitCliAgentToolProgress(parentToolUseId);
         },
       })

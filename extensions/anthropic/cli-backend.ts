@@ -462,9 +462,9 @@ export function buildAnthropicCliBackend(
         }
         const env = {
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-          // `claude -p` stays open after the final reply until every background
-          // subagent ends, so the turn never completes in time. Foreground only.
-          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+          // A subagent moves to the background only when a message arrives for the turn
+          // (cli.runtime.ts); a long tool call stays where its result is read.
+          CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
           ...(isolatedCompletion
             ? {
                 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

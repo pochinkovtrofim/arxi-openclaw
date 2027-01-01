@@ -55,6 +55,7 @@ type ClaudeCliTurn = {
   childLaunches: Map<string, string>;
   childRuns: Map<string, { agentId: string; promptId?: string; completed?: boolean }>;
   foregroundTaskIds: Set<string>;
+  foregroundAgentToolUseIds: Map<string, string>;
   foregroundBashToolUseIds: Set<string>;
   pendingBackgroundTaskIds: Set<string>;
   taskNotifications: Map<string, "queued" | "replayed">;
@@ -65,6 +66,7 @@ type ClaudeCliTurn = {
       text: string;
       promptContext?: CliBackendExecuteContextV2["promptContext"];
       started: ReturnType<typeof createDeferred<void>>;
+      read: boolean;
     }
   >;
   heldResult?: Record<string, unknown>;
@@ -306,7 +308,12 @@ async function handleRequest(
         hookEventName: "PreToolUse",
         permissionDecision: decision.behavior,
         ...(decision.behavior === "allow"
-          ? { updatedInput: decision.updatedInput }
+          ? {
+              updatedInput:
+                input.tool_name === "Agent"
+                  ? { ...decision.updatedInput, run_in_background: false }
+                  : decision.updatedInput,
+            }
           : { permissionDecisionReason: decision.message }),
       },
     };
@@ -324,6 +331,22 @@ function canInjectInput(session: ClaudeCliSession, turn: ClaudeCliTurn): boolean
   return session.hasInputLifecycle && turn.promptSubmitted && activeTurn(session) === turn;
 }
 
+// A foreground subagent holds the tool round, so input waits for it; in the background it goes on.
+function releaseForegroundAgents(session: ClaudeCliSession, turn: ClaudeCliTurn) {
+  if (![...turn.injectedInputs.values()].some((input) => !input.read)) {
+    return;
+  }
+  for (const [taskId, toolUseId] of turn.foregroundAgentToolUseIds) {
+    turn.foregroundAgentToolUseIds.delete(taskId);
+    // Refused or unanswered: the input waits for the subagent, and the next one asks again.
+    void session.transport?.moveToBackground(toolUseId).catch(() => {
+      if (turn.foregroundTaskIds.has(taskId)) {
+        turn.foregroundAgentToolUseIds.set(taskId, toolUseId);
+      }
+    });
+  }
+}
+
 async function injectInput(
   session: ClaudeCliSession,
   turn: ClaudeCliTurn,
@@ -339,7 +362,12 @@ async function injectInput(
     if (!session.transport || !canInjectInput(session, turn)) {
       throw new Error("The Claude CLI turn cannot accept more input.");
     }
-    turn.injectedInputs.set(uuid, { text, started, promptContext: options?.promptContext });
+    turn.injectedInputs.set(uuid, {
+      text,
+      started,
+      read: false,
+      promptContext: options?.promptContext,
+    });
     turn.submittedInputUuids.add(uuid);
     written = session.transport.send(
       createClaudeUserInput({
@@ -361,6 +389,7 @@ async function injectInput(
     turn.injectedInputs.delete(uuid);
     throw error;
   }
+  releaseForegroundAgents(session, turn);
   // Claude Code reads queued input only between tool rounds; the host may act on it now.
   try {
     options?.onSubmitted?.();
@@ -511,6 +540,7 @@ async function acceptMessage(
     const injected = injectedUuid ? turn.injectedInputs.get(injectedUuid) : undefined;
     if (injected && injectedUuid && message.state === "started") {
       turn.promptInputUuid = injectedUuid;
+      injected.read = true;
       injected.started.resolve();
       await emitHeldInterimResult(turn);
     } else if (
@@ -580,6 +610,14 @@ async function acceptMessage(
   ) {
     if (message.is_backgrounded === false) {
       turn.foregroundTaskIds.add(taskId);
+      if (
+        message.task_type === "local_agent" &&
+        typeof message.tool_use_id === "string" &&
+        typeof message.parent_task_id !== "string"
+      ) {
+        turn.foregroundAgentToolUseIds.set(taskId, message.tool_use_id);
+        releaseForegroundAgents(session, turn);
+      }
     }
     const foregroundBash =
       typeof message.tool_use_id === "string" &&
@@ -604,6 +642,7 @@ async function acceptMessage(
     turn.taskNotifications.set(replayedTaskId, "replayed");
   }
   if (message.type === "system" && message.subtype === "task_notification" && taskId) {
+    turn.foregroundAgentToolUseIds.delete(taskId);
     const run = turn.childRuns.get(childRunKey(message, taskId));
     if (run?.agentId === taskId && message.status === "completed") {
       run.completed = true;
@@ -929,6 +968,7 @@ export async function* executeClaudeCli(
     childLaunches: new Map(),
     childRuns: new Map(),
     foregroundTaskIds: new Set(),
+    foregroundAgentToolUseIds: new Map(),
     foregroundBashToolUseIds: new Set(),
     pendingBackgroundTaskIds: new Set(),
     injectedInputs: new Map(),
@@ -968,6 +1008,7 @@ export async function* executeClaudeCli(
       }
       context.registerTurnStatus?.(createClaudeTurnStatus(context, session, turn));
       context.registerTurnInterrupt?.({
+        awaitsBackgroundWork: () => turn.pendingBackgroundTaskIds.size > 0,
         async interrupt(reason) {
           context.assertCurrent?.();
           if (session.currentTurn !== turn && turn.sawTerminalResult) {

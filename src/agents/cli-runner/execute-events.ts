@@ -189,6 +189,7 @@ export function createCliEventHandlers(params: {
       trace?: DiagnosticTraceContext;
     }
   >();
+  const agentToolNames = new Map<string, string>();
   const recordToolSummary = (event: { toolCallId: string; name: string }, failed: boolean) => {
     let current = toolSummaryById.get(event.toolCallId);
     if (current) {
@@ -432,6 +433,9 @@ export function createCliEventHandlers(params: {
       kind: event.kind,
       ...(trace ? { trace } : {}),
     });
+    if (isClaudeForegroundAgentToolName(event.name)) {
+      agentToolNames.set(event.toolCallId, event.name);
+    }
     const diagnosticEvent = {
       type: "tool.execution.started",
       runId: runParams.runId,
@@ -720,16 +724,16 @@ export function createCliEventHandlers(params: {
 
   const agentToolProgressAt = new Map<string, number>();
   const emitCliAgentToolProgress = (toolCallId: string) => {
-    const tool = activeParsedTools.get(toolCallId);
+    const toolName = agentToolNames.get(toolCallId);
     const now = Date.now();
     const last = agentToolProgressAt.get(toolCallId) ?? 0;
-    if (!tool || now - last < CLI_AGENT_TOOL_PROGRESS_INTERVAL_MS) {
+    if (!toolName || now - last < CLI_AGENT_TOOL_PROGRESS_INTERVAL_MS) {
       return;
     }
     agentToolProgressAt.set(toolCallId, now);
     emitLiveEvent("tool", () => ({
       phase: "update",
-      name: stripOpenClawMcpToolPrefix(tool.toolName),
+      name: stripOpenClawMcpToolPrefix(toolName),
       toolCallId,
       hideFromChannelProgress: true,
     }));
@@ -758,9 +762,12 @@ export function createCliEventHandlers(params: {
     },
     activeParsedToolCount: () => activeParsedTools.size,
     emitCliAgentToolProgress,
-    isActiveForegroundAgentTool: (toolCallId: string) => {
-      const tool = activeParsedTools.get(toolCallId);
-      return tool !== undefined && isClaudeForegroundAgentToolName(tool.toolName);
+    agentToolState: (toolCallId: string): "foreground" | "background" | undefined => {
+      if (!agentToolNames.has(toolCallId)) {
+        return undefined;
+      }
+      // A subagent that still reports after its call returned was moved to the background.
+      return activeParsedTools.has(toolCallId) ? "foreground" : "background";
     },
     getToolSummary,
     getNativeCompaction: () => nativeCompaction,

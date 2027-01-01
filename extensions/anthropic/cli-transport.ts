@@ -14,6 +14,7 @@ const CLOSE_GRACE_MS = 500;
 const KILL_GRACE_MS = 1_000;
 // Measured rescans take 0.3-1.4 s and a restart 1.2-1.9 s; a silent build costs at most this.
 const SKILLS_RELOAD_TIMEOUT_MS = 3_000;
+const BACKGROUND_REQUEST_TIMEOUT_MS = 10_000;
 const REPLY_USAGE_GRACE_MS = 2_000;
 
 export type ClaudeCliTransport = {
@@ -27,6 +28,7 @@ export type ClaudeCliTransport = {
    * close, or when it is not answered within `timeoutMs`.
    */
   reloadSkills(timeoutMs?: number): Promise<void>;
+  moveToBackground(toolUseId: string): Promise<void>;
 };
 
 export async function createClaudeCliTransport({
@@ -437,6 +439,12 @@ export async function createClaudeCliTransport({
     send,
     reloadSkills: async (timeoutMs = SKILLS_RELOAD_TIMEOUT_MS) => {
       await controlRequest({ subtype: "reload_skills" }, timeoutMs);
+    },
+    moveToBackground: async (toolUseId: string) => {
+      await controlRequest(
+        { subtype: "background_tasks", tool_use_id: toolUseId },
+        BACKGROUND_REQUEST_TIMEOUT_MS,
+      );
     },
     async initialize() {
       await send({

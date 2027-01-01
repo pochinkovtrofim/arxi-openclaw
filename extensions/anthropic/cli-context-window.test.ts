@@ -50,7 +50,7 @@ describe("Claude CLI context-window selection", () => {
           CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
           CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+          CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
           CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
         },
       });
@@ -67,7 +67,7 @@ describe("Claude CLI context-window selection", () => {
         env: {
           CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000",
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+          CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
           CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
         },
       });
@@ -99,7 +99,7 @@ describe("Claude CLI context-window selection", () => {
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
         CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
         CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
       },
     });
@@ -116,7 +116,7 @@ describe("Claude CLI context-window selection", () => {
       env: {
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000",
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
         CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
       },
     });
@@ -182,7 +182,7 @@ describe("Claude CLI context-window selection", () => {
       env: {
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "300000",
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
         CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
       },
     });
@@ -200,7 +200,7 @@ describe("Claude CLI context-window selection", () => {
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
         CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
         CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
       },
     });
@@ -217,7 +217,7 @@ describe("Claude CLI context-window selection", () => {
       env: {
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
-        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
         CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
       },
     });

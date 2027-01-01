@@ -155,6 +155,20 @@ export function beginDiagnosticBackendActivity(params: {
       touchSessionActivity(activity, "model_call:stream_progress", now);
       return true;
     },
+    observeBackgroundAgentProgress: () => {
+      if (closed || (attempt && !ownsAttempt())) {
+        return;
+      }
+      const reason = "background_agent:progress";
+      const now = Date.now();
+      attempt?.progress("semantic", reason);
+      backendActivity.deadlineAtMs = now + quietAllowanceMs;
+      ownedWait?.updateDeadline(backendActivity.deadlineAtMs);
+      const activity = currentActivity();
+      if (activity) {
+        touchSessionActivity(activity, reason, now);
+      }
+    },
     observeAttributedAgentProgress: (parentToolCallId: string) => {
       if (closed || (attempt && !ownsAttempt())) {
         return false;

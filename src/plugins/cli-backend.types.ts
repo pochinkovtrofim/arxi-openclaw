@@ -213,6 +213,8 @@ export type CliBackendInputImage = {
 
 export type CliBackendTurnInterrupt = {
   interrupt(reason: "yield" | "source_reply"): Promise<void>;
+  /** True while background work of this turn still owes it a result, so nothing may end it early. */
+  awaitsBackgroundWork?: () => boolean;
 };
 
 export type CliBackendPromptContext = {

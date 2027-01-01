@@ -513,6 +513,7 @@ export async function executePluginOwnedProcess(params: {
       }),
       registerTurnInterrupt: AsyncLocalStorage.bind((interrupt: CliBackendTurnInterrupt) => {
         params.mcpCapture?.registerTurnInterrupt?.({
+          awaitsBackgroundWork: () => interrupt.awaitsBackgroundWork?.() === true,
           interrupt: async (reason) => {
             try {
               await interrupt.interrupt(reason);
