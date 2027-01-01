@@ -306,6 +306,72 @@ test("a run that starts again answers the messages that had joined it", async ()
   expect(agentCommandMock).toHaveBeenCalledTimes(1);
 });
 
+test("a run that starts again leaves a message with files and what came after it to the host", async () => {
+  const { originalRun, joinedKey, original, joined } = createTurn();
+  const joinedWithFiles = {
+    ...joined,
+    content: "Closer to this square.",
+    timestamp: joinedAt + 1,
+    idempotencyKey: `${joinedKey}-photo:user`,
+    __openclaw: {
+      ...joined["__openclaw"],
+      media: [{ url: "media://inbound/square.png", contentType: "image/png", kind: "image" }],
+    },
+  };
+  const joinedAfter = {
+    ...joined,
+    content: "Is it far from there?",
+    timestamp: joinedAt + 2,
+    idempotencyKey: `${joinedKey}-after:user`,
+  };
+  await restore([original, joined, joinedWithFiles, joinedAfter], {
+    lifecycleRunId: originalRun,
+    startedAt: 1_500,
+  });
+  const request = nextRequest();
+
+  await sendAgain(originalRun, original.content);
+
+  expect((await request).rejoinedMessages).toEqual([joined.content]);
+  const started = nextRequest();
+  const sent = await sendAgain(`${joinedKey}-after`, joinedAfter.content);
+  expect(sent.payload).toMatchObject({ runId: `${joinedKey}-after`, status: "accepted" });
+  await started;
+});
+
+test.each(["the message with files is cut short", "a text behind it has not run yet"])(
+  "the reply of a run that started again settles nothing it left to the host: %s",
+  async (name) => {
+    const { joinedKey, original, joined, reply } = createTurn();
+    const withFiles = {
+      ...joined,
+      __openclaw: {
+        ...joined["__openclaw"],
+        media: [{ url: "media://inbound/square.png", contentType: "image/png", kind: "image" }],
+      },
+    };
+    const behind = {
+      ...joined,
+      content: "Is it far from there?",
+      timestamp: joinedAt + 1,
+      idempotencyKey: `${joinedKey}-after:user`,
+    };
+    const text = name.startsWith("a text");
+    const itsReply = { ...reply, timestamp: 3_500, __openclaw: { runId: joinedKey } };
+    await restore([original, withFiles, behind, reply, ...(text ? [itsReply] : [])], {
+      lifecycleRunId: text ? "heartbeat" : joinedKey,
+      startedAt: 3_200,
+    });
+    const started = nextRequest();
+    const key = text ? `${joinedKey}-after` : joinedKey;
+
+    const sent = await sendAgain(key, text ? behind.content : withFiles.content);
+
+    expect(sent.payload).toMatchObject({ runId: key, status: "accepted" });
+    await started;
+  },
+);
+
 test.each<[string, (turn: Turn) => object[]]>([
   ["answered its joined messages", ({ original, joined, reply }) => [original, joined, reply]],
   [

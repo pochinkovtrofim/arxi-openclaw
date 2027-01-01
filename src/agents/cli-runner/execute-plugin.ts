@@ -376,6 +376,10 @@ export async function executePluginOwnedProcess(params: {
       get supportsQueueMessageImages() {
         return messageInjection?.acceptsImages === true && !hasGlobalHooks("before_agent_run");
       },
+      // The gate passed the run this input joins, and the host that opened it admits the input.
+      get supportsHostMessageImages() {
+        return messageInjection?.acceptsImages === true;
+      },
       supportsTranscriptCommitWait: true,
       messageInjectionV2: createSteeredCliMessageInjection({
         getInjection: () => messageInjection,

@@ -18,6 +18,7 @@ import {
 import { readSessionSubmittedInput } from "../../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../../config/sessions/session-pending-input-store.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { replyMessageInjectionTargetOwner } from "../../sessions/session-controller.contracts.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
@@ -44,12 +45,16 @@ import type { GatewayClient, GatewayRequestContext } from "../server-methods/sha
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "../session-transcript-readers.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import { formatForLog } from "../ws-log.js";
+import { prepareAgentSteerContent, type AgentSteerContentContext } from "./agent-steer-content.js";
 import type { AgentTurnIo } from "./types.js";
 
 const DEDUPE_PREFIX = "steer:";
 const inFlight = new Map<string, { identity: string; result: Promise<AgentSteerResult> }>();
 
 export class AgentSteerRequestError extends Error {}
+
+type AgentSteerContext = AgentSteerContentContext &
+  Pick<GatewayRequestContext, "dedupe" | "pluginApprovalManager">;
 
 /**
  * A message the run confirmed reading is answered by that run. When the host
@@ -182,6 +187,8 @@ export async function rejoinSteeredMessages(params: {
 
 /**
  * Every message that joined the run, unless a finished reply of the run follows the last one.
+ * The transcript gives back only text, so from the first message with files on they stay with
+ * the host, which sends them again in order.
  * A run that had sent its reply with a tool owes nothing more: those messages run on their own.
  */
 async function readUnansweredSteers(scope: PendingInputScope, runId: string) {
@@ -196,6 +203,7 @@ async function readUnansweredSteers(scope: PendingInputScope, runId: string) {
   const opening = buildRunUserTurnIdempotencyKey(runId);
   let repliedWithTool = false;
   let answered = false;
+  let withFiles = false;
   for (const { event } of tail.events) {
     const message = asOptionalRecord(asOptionalRecord(event)?.message);
     if (!message) {
@@ -209,7 +217,10 @@ async function readUnansweredSteers(scope: PendingInputScope, runId: string) {
       const key = readRunOfUserTurnKey(message.idempotencyKey);
       const text = extractFirstTextBlock(message)?.trim();
       if (key && text) {
-        steers.push({ key, text });
+        withFiles ||= Boolean(readPersistedMediaFacts(message)?.length);
+        if (!withFiles) {
+          steers.push({ key, text });
+        }
         answered = false;
       }
     } else {
@@ -276,6 +287,30 @@ async function findFinishedAnswer({
   if (!answered) {
     return undefined;
   }
+  // A message with files and those behind it stay out of a run that starts again. Once one of
+  // them has run on its own, the reply of that run proves nothing for any of them.
+  const messages = tail.events.flatMap(({ event, seq }) => {
+    const message = asOptionalRecord(asOptionalRecord(event)?.message);
+    return message ? [{ message, seq }] : [];
+  });
+  const upToHere = new Set([idempotencyKey]);
+  for (const { message, seq } of messages) {
+    const key = readRunOfUserTurnKey(message.idempotencyKey);
+    if (key && seq < joinedSeq && matchCliTranscriptRun(message, runId) === "steer") {
+      upToHere.add(key);
+    }
+  }
+  const ranOnItsOwn = [...upToHere].some(
+    (key) =>
+      lastStartedRun(entry) === key ||
+      messages.some(
+        ({ message }) =>
+          message.role === "assistant" && matchCliTranscriptRun(message, key) === "turn",
+      ),
+  );
+  if (ranOnItsOwn) {
+    return undefined;
+  }
   // A run clears the mark of its own delivered reply; an older mark does not name its run.
   return lastReply && (lastReply.sourceRunId ?? runId) === runId
     ? readReplyDelivery(lastReply, runId)
@@ -295,7 +330,7 @@ function notSteerable(reason: string, extra?: { activeRunId?: string }): AgentSt
 export async function steerActiveAgentRun(params: {
   request: AgentSteerParams;
   client: GatewayClient | null;
-  context: Pick<GatewayRequestContext, "dedupe" | "logGateway" | "pluginApprovalManager">;
+  context: AgentSteerContext;
 }): Promise<AgentSteerResult> {
   const { request, client, context } = params;
   // Only the local host that started the run may continue it. Internal runtime
@@ -314,6 +349,7 @@ export async function steerActiveAgentRun(params: {
       request.agentId ?? "",
       request.expectedRunId,
       request.message,
+      ...(request.attachments?.length ? [sha256Hex(JSON.stringify(request.attachments))] : []),
     ]),
   );
   const done = context.dedupe.get(DEDUPE_PREFIX + request.idempotencyKey);
@@ -351,7 +387,7 @@ export async function steerActiveAgentRun(params: {
 async function steer(
   request: AgentSteerParams,
   client: GatewayClient,
-  context: Pick<GatewayRequestContext, "dedupe" | "logGateway" | "pluginApprovalManager">,
+  context: AgentSteerContext,
   identity: string,
 ): Promise<AgentSteerResult> {
   const cfg = getRuntimeConfig();
@@ -368,9 +404,48 @@ async function steer(
   }
   const agentId = loaded.agentId;
   const senderIsOwner = hasGatewayAdminScope(client);
+  const findTarget = () => {
+    const operation = getSessionControllerOperation(
+      sessionKey,
+      captureSessionTarget({
+        storeScope:
+          resolveExplicitSessionStorePathForScope({ agentId, sessionKey }) ??
+          resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+        sessionKey,
+        agentId,
+      }),
+    );
+    const target = captureReplyMessageInjectionTarget(operation);
+    if (!operation || !target?.runId) {
+      return { refusal: notSteerable("no_active_run") };
+    }
+    // The host names the run it is waiting on. A scheduled or background run in
+    // the same session never absorbs the Owner's message.
+    if (target.runId !== request.expectedRunId) {
+      return { refusal: notSteerable("run_mismatch", { activeRunId: target.runId }) };
+    }
+    return { operation, target, steeredRunId: target.runId };
+  };
+  if (request.attachments?.length) {
+    const { refusal } = findTarget();
+    if (refusal) {
+      return refusal;
+    }
+  }
+  const content = await prepareAgentSteerContent({
+    request,
+    cfg,
+    context,
+    sessionKey,
+    agentId,
+    entry: loaded.entry,
+  });
+  if ("refused" in content) {
+    return notSteerable(content.refused, { activeRunId: request.expectedRunId });
+  }
   const recorder = createUserTurnTranscriptRecorder({
     input: {
-      text: request.message,
+      ...content.transcript,
       timestamp: Date.now(),
       idempotencyKey: buildRunUserTurnIdempotencyKey(request.idempotencyKey),
       ...gatewayClientSenderFields(client),
@@ -408,25 +483,12 @@ async function steer(
   });
   // Operation lookup, target capture and the steer call share one synchronous
   // turn, so the run checked below is exactly the run that is steered.
-  const operation = getSessionControllerOperation(
-    sessionKey,
-    captureSessionTarget({
-      storeScope:
-        resolveExplicitSessionStorePathForScope({ agentId, sessionKey }) ??
-        resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-      sessionKey,
-      agentId,
-    }),
-  );
-  const target = captureReplyMessageInjectionTarget(operation);
-  if (!operation || !target?.runId) {
-    return notSteerable("no_active_run");
+  const found = findTarget();
+  if (found.refusal) {
+    await content.discard();
+    return found.refusal;
   }
-  // The host names the run it is waiting on. A scheduled or background run in
-  // the same session never absorbs the Owner's message.
-  if (target.runId !== request.expectedRunId) {
-    return notSteerable("run_mismatch", { activeRunId: target.runId });
-  }
+  const { operation, target, steeredRunId } = found;
   // The follow-up continues the turn under that turn's own authority: the host
   // admitted both messages for the same requester and conversation, and the
   // expected run id above binds the steer to exactly that turn.
@@ -434,9 +496,9 @@ async function steer(
     target[replyMessageInjectionTargetOwner].toolAuthorityFingerprint,
   );
   if (!activeFingerprint) {
-    return notSteerable("injection_unavailable", { activeRunId: target.runId });
+    await content.discard();
+    return notSteerable("injection_unavailable", { activeRunId: steeredRunId });
   }
-  const steeredRunId = target.runId;
   // The run may sit in an approval wait and read the message only after it (Claude
   // Code reads queued input between tool rounds). Once the run holds the message,
   // waits that opted in end as their timeout would, so the Owner is answered now.
@@ -453,10 +515,14 @@ async function steer(
   // An uncertain receipt is indeterminate: the run keeps its answer and the host reports the gap.
   const finalized = await steerSessionControllerOperation({
     operation,
-    text: request.message,
+    text: content.message,
     abortOnUnconfirmedTranscript: false,
     options: {
       isInboundUserMessage: true,
+      hostAdmitted: true,
+      ...(content.images ? { images: content.images } : {}),
+      ...(content.imageOrder ? { imageOrder: content.imageOrder } : {}),
+      ...(content.media?.length ? { media: content.media } : {}),
       steeringMode: "all",
       toolAuthorityFingerprint: activeFingerprint,
       waitForTranscriptCommit: true,
@@ -469,11 +535,12 @@ async function steer(
   });
   if (finalized.status === "rejected") {
     context.logGateway.info(
-      `agent.steer not steerable: reason=${finalized.reason} runId=${target.runId}`,
+      `agent.steer not steerable: reason=${finalized.reason} runId=${steeredRunId}`,
     );
-    return notSteerable(finalized.reason, { activeRunId: target.runId });
+    await content.discard();
+    return notSteerable(finalized.reason, { activeRunId: steeredRunId });
   }
-  const runId = normalizeOptionalString(finalized.targetRunId) ?? target.runId;
+  const runId = normalizeOptionalString(finalized.targetRunId) ?? steeredRunId;
   const unconfirmed = finalized.status === "indeterminate";
   const payload: AgentSteerResult = {
     status: "steered",

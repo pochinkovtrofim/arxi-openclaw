@@ -35,6 +35,7 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "supportsUserReplyPromotion"
     | "supportsQueueMessageAudio"
     | "supportsQueueMessageImages"
+    | "supportsHostMessageImages"
     | "taskSuggestionDeliveryMode"
     | "toolAuthorityFingerprint"
     | "runId"
@@ -76,7 +77,10 @@ export function resolveReplyBackendQueueMessageMismatch(
   if (media.audio && (authority?.directTurn || backend.supportsQueueMessageAudio !== true)) {
     return "audio_input_unsupported";
   }
-  if (media.image && backend.supportsQueueMessageImages !== true) {
+  const takesImages =
+    backend.supportsQueueMessageImages === true ||
+    (options?.hostAdmitted === true && backend.supportsHostMessageImages === true);
+  if (media.image && !takesImages) {
     return "image_input_unsupported";
   }
   if (

@@ -48,6 +48,8 @@ vi.mock("../agents/embedded-agent-runner/run/attempt.js", async (importOriginal)
 
 const browserOrigin = "https://agent-steer.example.test";
 const gatewayToken = "synthetic-agent-steer-gateway-token";
+const squarePng =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 let harness: Awaited<ReturnType<typeof startServerWithClient>>;
 let kernel: Awaited<ReturnType<(typeof import("./server-kernel.js"))["createGatewayKernel"]>>;
 
@@ -104,7 +106,7 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
     api: "openai-responses",
     baseUrl: "https://steering.example.test",
     reasoning: false,
-    input: ["text"],
+    input: ["text", "image"],
     contextWindow: 16_000,
     maxTokens: 2_048,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -329,14 +331,45 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
         runId,
       });
     });
+    const withFiles = {
+      sessionKey,
+      message: "Closer to this square.",
+      attachments: [
+        { type: "image", mimeType: "image/png", fileName: "square.png", content: squarePng },
+        {
+          type: "document",
+          mimeType: "text/plain",
+          fileName: "dates.txt",
+          content: Buffer.from("Friday to Sunday").toString("base64"),
+        },
+      ],
+      expectedRunId: runId,
+      idempotencyKey: "follow-up-with-files",
+    };
+    const filesReply = rpcReq(harness.ws, "agent.steer", withFiles);
+    await vi.waitFor(() => expect(steerCalls).toHaveLength(2));
+    const joinedFiles = JSON.stringify(steerCalls[1]);
+    expect(joinedFiles).toContain("Closer to this square.");
+    expect(joinedFiles).toContain("[media attached: media://inbound/dates");
+    expect(joinedFiles).toContain(squarePng);
     releaseModel.resolve();
+    expect((await filesReply).payload).toEqual({ status: "steered", runId });
+    expect((await rpcReq(harness.ws, "agent.steer", withFiles)).payload).toEqual({
+      status: "steered",
+      runId,
+    });
+    const otherFiles = await rpcReq(harness.ws, "agent.steer", {
+      ...withFiles,
+      attachments: withFiles.attachments.slice(0, 1),
+    });
+    expect(otherFiles.ok).toBe(false);
     const steered = await steeredReply;
     expect(steered.ok, JSON.stringify(steered.error)).toBe(true);
     expect(steered.payload).toEqual({ status: "steered", runId });
     const retried = await rpcReq(harness.ws, "agent.steer", request);
     expect(retried.payload).toEqual({ status: "steered", runId });
-    expect(steerCalls).toHaveLength(1);
-    expect(ownerInputSpy).toHaveBeenCalledOnce();
+    expect(steerCalls).toHaveLength(2);
+    expect(ownerInputSpy).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(steerCalls[0])).toContain("Under 120 euros, please.");
     const reused = await rpcReq(harness.ws, "agent.steer", { ...request, message: "Other text" });
     expect(reused.ok).toBe(false);

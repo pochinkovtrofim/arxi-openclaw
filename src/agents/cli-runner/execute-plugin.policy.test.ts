@@ -750,9 +750,16 @@ describe("plugin-owned CLI same-turn input", () => {
       inputGate: true,
       outcome: { status: "rejected", reason: "image_input_unsupported" },
     },
+    { acceptsImages: true, inputGate: true, hostAdmitted: true, outcome: { status: "accepted" } },
+    {
+      acceptsImages: undefined,
+      inputGate: false,
+      hostAdmitted: true,
+      outcome: { status: "rejected", reason: "image_input_unsupported" },
+    },
   ])(
-    "admits a steered image with sink support $acceptsImages and a before_agent_run gate $inputGate",
-    async ({ acceptsImages, inputGate, outcome }) => {
+    "admits a steered image with sink support $acceptsImages, a before_agent_run gate $inputGate, from the run's host $hostAdmitted",
+    async ({ acceptsImages, inputGate, hostAdmitted, outcome }) => {
       const { context } = await createExecution();
       if (inputGate) {
         initializeGlobalHookRunner(
@@ -805,6 +812,7 @@ describe("plugin-owned CLI same-turn input", () => {
         expect(received).toEqual([]);
         const steered = await beginReplyMessageInjectionTarget(target, "look at this", {
           images: [image],
+          ...(hostAdmitted ? { hostAdmitted: true as const } : {}),
         });
         await expect(steered.outcome).resolves.toEqual(outcome);
         expect(received).toEqual(

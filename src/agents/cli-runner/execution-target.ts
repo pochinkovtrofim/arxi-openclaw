@@ -25,6 +25,7 @@ export function attachCliReplyBackend(
     | "supportsTranscriptCommitWait"
     | "turnStatus"
     | "supportsQueueMessageImages"
+    | "supportsHostMessageImages"
   >,
 ) {
   if (!params.replyOperation) {
@@ -45,6 +46,9 @@ export function attachCliReplyBackend(
     },
     get supportsQueueMessageImages() {
       return capabilities?.supportsQueueMessageImages;
+    },
+    get supportsHostMessageImages() {
+      return capabilities?.supportsHostMessageImages;
     },
   };
   params.replyOperation.attachBackend(handle);

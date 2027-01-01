@@ -328,6 +328,7 @@ export const AgentWaitParamsSchema = closedObject({
  */
 export const AgentSteerParamsSchema = closedObject({
   message: NonEmptyString,
+  attachments: Type.Optional(Type.Array(Type.Unknown())),
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   expectedRunId: NonEmptyString,

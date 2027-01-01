@@ -46,6 +46,8 @@ export type ReplyBackendQueueMessageOptions = {
   steeringTiming?: "after-tool";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
+  /** The host that opened the run admitted this input for it, pictures included. */
+  hostAdmitted?: true;
   allowPendingUserInputAnswer?: false;
   terminalReplyExpectation?: ReplyExpectation;
   toolAuthorityFingerprint?: string;
@@ -278,6 +280,8 @@ export type ReplyBackendHandle = {
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   readonly supportsQueueMessageImages?: boolean;
+  /** Takes pictures in input that the run's own host admitted. */
+  readonly supportsHostMessageImages?: boolean;
   readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
