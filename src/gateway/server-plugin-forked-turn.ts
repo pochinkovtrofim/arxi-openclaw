@@ -119,6 +119,10 @@ export async function runPluginForkedTurn<T>(
           cfg,
           agentId,
           owner: `plugin:${pluginId}`,
+          // A plugin tool grant keeps the fork in the embedded runner. Native
+          // CLI forks must keep their original history and account checks.
+          sideForkHistory:
+            params.history === "review" && runtimePluginToolGrant ? "review" : undefined,
           session: {
             key: target.canonicalKey,
             storePath: target.storePath,

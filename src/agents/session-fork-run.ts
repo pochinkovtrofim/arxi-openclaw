@@ -131,7 +131,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   concurrentOwner?: true;
   source: TranscriptEntryAnchor;
   currentContext?: boolean;
-  sideForkHistory?: "full" | "recent";
+  sideForkHistory?: "full" | "recent" | "review";
   prompt: string;
   readOnly?: boolean;
   /** Session history and search tools read only the source session. */
@@ -595,7 +595,7 @@ export async function runSessionFork<T>(
       try {
         const result = await runSessionForkInner(params, abortSignal).catch((error: unknown) => {
           if (
-            params.sideForkHistory === "recent" &&
+            (params.sideForkHistory === "recent" || params.sideForkHistory === "review") &&
             error instanceof SessionForkContextLimitError &&
             error.recentContextWindow !== undefined
           ) {
@@ -700,7 +700,7 @@ async function runSessionForkInner(
       recentContextWindow === undefined
         ? await open().catch((error: unknown) => {
             if (
-              params.sideForkHistory === "recent" &&
+              (params.sideForkHistory === "recent" || params.sideForkHistory === "review") &&
               error instanceof SessionForkContextLimitError
             ) {
               return undefined;
@@ -717,10 +717,16 @@ async function runSessionForkInner(
       const recentBudget = expectDefined(budget, "side fork history budget");
       sessionManager = await open(
         {
-          maxBytes: Math.min(
-            guardLimits.maxBytes,
-            (recentContextWindow ?? recentBudget.contextWindowTokens) * CHARS_PER_TOKEN_ESTIMATE,
-          ),
+          // A review can keep earlier corrections by shortening bulky evidence
+          // before cutting whole turns. The normal transcript read limit still applies.
+          maxBytes:
+            params.sideForkHistory === "review"
+              ? guardLimits.maxBytes
+              : Math.min(
+                  guardLimits.maxBytes,
+                  (recentContextWindow ?? recentBudget.contextWindowTokens) *
+                    CHARS_PER_TOKEN_ESTIMATE,
+                ),
           maxEvents: recentBudget.maxEvents - 1,
           toolResultOverflow: "omit",
         },
@@ -1044,7 +1050,7 @@ async function runSessionForkInner(
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
         ...(recentHistory
-          ? { recentHistory: true as const }
+          ? ({ recentHistory: params.sideForkHistory === "review" ? "review" : true } as const)
           : {
               cliHistorySource: {
                 sessionId: sourceEntry.sessionId,
@@ -1118,7 +1124,7 @@ export async function forkSessionLatestTurn<T>(
     session: { key: string; storePath: string; sessionId: string; entry: SessionEntry };
     entryId?: string;
     prompt: string;
-    sideForkHistory?: "full" | "recent";
+    sideForkHistory?: SessionForkRunParams["sideForkHistory"];
     readOnly?: boolean;
     sourceReadsOnly?: true;
     tools: readonly string[];

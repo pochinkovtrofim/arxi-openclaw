@@ -202,7 +202,7 @@ export type SessionForkRequest = {
   pin?: SessionForkPin;
   ownOutputLimit: boolean;
   onContextLimit?: (recentContextWindow?: number) => void;
-  recentHistory?: true;
+  recentHistory?: true | "review";
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;

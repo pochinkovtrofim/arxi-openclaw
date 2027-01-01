@@ -5,6 +5,7 @@ import path from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, loadTranscriptEventsSync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -76,7 +77,7 @@ beforeAll(shareCoreWithWorkshopPluginForTest);
 
 describe("Gateway automatic Workshop learning", () => {
   it(
-    "sends one review request and stops on a provider TPM rate limit",
+    "reviews a long conversation directly and stops on a provider TPM rate limit",
     { timeout: 60_000 },
     async () => {
       const state = await createOpenClawTestState({
@@ -85,6 +86,11 @@ describe("Gateway automatic Workshop learning", () => {
       });
       let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
       const requests: string[] = [];
+      const modelId = "gpt-workshop-rate-limit-test";
+      const earlierRule = "Confirm which public generation actually serves the map.";
+      const report = " old report".repeat(16_000);
+      const obsolete = "OLD_UNRELATED_SESSION_EVIDENCE";
+      const correction = "A green health check by itself is insufficient.";
       const recentEvidence =
         "RECENT_VERIFIED_PROCEDURE: confirm the public generation matches the release.";
       const startup = createStartupGate();
@@ -112,20 +118,33 @@ describe("Gateway automatic Workshop learning", () => {
           async (baseUrl, providerErrors) => {
             const candidate = await createExperienceReviewCandidate(
               "http-tpm-limit",
-              [{ role: "user", content: recentEvidence, timestamp: 1 }],
+              [
+                { role: "user", content: earlierRule + report + obsolete + report, timestamp: 1 },
+                makeAgentAssistantMessage({
+                  model: modelId,
+                  content: [{ type: "text", text: "Old report checked." }],
+                  timestamp: 2,
+                }),
+                { role: "user", content: correction, timestamp: 3 },
+                makeAgentAssistantMessage({
+                  model: modelId,
+                  content: [{ type: "text", text: recentEvidence }],
+                  timestamp: 4,
+                }),
+              ],
               {
                 workspaceDir: state.workspaceDir,
-                modelId: "gpt-workshop-rate-limit-test",
+                modelId,
                 baseUrl,
                 apiKey: "synthetic-workshop-provider-key",
               },
             );
-            candidate.config.agents!.defaults!.models![
-              "openai/gpt-workshop-rate-limit-test"
-            ]!.params = {
+            candidate.config.agents!.defaults!.models![`openai/${modelId}`]!.params = {
               transport: "sse",
               openaiWsWarmup: false,
             };
+            // The provider accepts a larger request than the model's working context.
+            candidate.config.models!.providers!.openai!.models[0]!.contextTokens = 64_000;
             const token = "isolated-workshop-rate-limit-token";
             candidate.config.gateway = { auth: { mode: "token", token } };
             candidate.config.plugins = {
@@ -150,6 +169,9 @@ describe("Gateway automatic Workshop learning", () => {
 
             expect(providerErrors).toEqual([]);
             expect(requests).toHaveLength(1);
+            expect(requests[0]).toContain(earlierRule);
+            expect(requests[0]?.includes(obsolete)).toBe(false);
+            expect(requests[0]).toContain(correction);
             expect(requests[0]).toContain(recentEvidence);
           },
         );
@@ -170,7 +192,7 @@ describe("Gateway automatic Workshop learning", () => {
     async () => {
       const state = await createOpenClawTestState({
         prefix: "openclaw-gateway-workshop-learning-",
-        env: GATEWAY_ENV,
+        env: { ...GATEWAY_ENV, OPENCLAW_TEST_SKILL_REVIEW_QUIET_MS: "1000" },
       });
       let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
       const reviewRequests: ProviderRequest[] = [];
@@ -278,7 +300,11 @@ Retain the distinct rollback procedure after verifying the previous public gener
                 enabled: true,
                 allow: ["skill-workshop"],
                 slots: { memory: "none" },
-                entries: { "skill-workshop": { config: { autonomous: { mode: "auto" } } } },
+                entries: {
+                  "skill-workshop": {
+                    config: { autonomous: { mode: "auto", channelNotices: true } },
+                  },
+                },
               },
               meta: { migrations: { skillWorkshopPlugin: true } },
               tools: { profile: "coding" },

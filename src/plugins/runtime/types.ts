@@ -73,6 +73,8 @@ export type SubagentForkedTurnParams<T> = {
   sessionKey: string;
   readOnly?: boolean;
   through?: { sessionId: string; entryId: string };
+  /** Allow excerpts instead of a new summary when reviewing with plugin-owned tools. */
+  history?: "review";
   prompt: string;
   tools: readonly string[];
   provider?: string;

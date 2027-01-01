@@ -204,7 +204,13 @@ export async function prepareEmbeddedAttemptHistory(
       isSettledTurnFinalization && attempt.settledTurnFinalizationMessages
         ? boundSettledFinalizationMessages(attempt)
         : copiedHistory
-          ? projectCopiedForkMessages(activeSession.messages, copiedHistory)
+          ? projectCopiedForkMessages(
+              activeSession.messages,
+              copiedHistory,
+              attempt.sessionForkRequest?.recentHistory === "review"
+                ? settingsManager.getCompactionKeepRecentTokens()
+                : undefined,
+            )
           : activeSession.messages;
     const replayBound = bindToolResultPromptProjectionKeys(
       replaySource,

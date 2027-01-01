@@ -67,6 +67,7 @@ export async function runSkillExperienceReview(
       sessionKey: source.sessionKey,
       readOnly: candidate.readOnly,
       through: { sessionId: source.sessionId, entryId: source.entryId },
+      history: "review",
       prompt: buildSkillExperienceReviewPrompt({
         ...candidate,
         propose: resolveSkillWorkshopConfig(config).autonomous.mode === "propose",
