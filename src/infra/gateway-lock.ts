@@ -54,7 +54,10 @@ import type { GatewayOwnerSupervisor } from "./gateway-owner-lease.types.js";
 import { createGatewayPostgresCustody } from "./gateway-postgres-custody.js";
 import { classifyOpenClawArgv } from "./gateway-process-argv.js";
 import { captureStalledGatewayStartup } from "./gateway-startup-owner.js";
-import { createGatewayStateProjection } from "./gateway-state-owner-lifecycle.js";
+import {
+  createGatewayStateProjection,
+  owners as stateOwners,
+} from "./gateway-state-owner-lifecycle.js";
 import {
   acquireGatewayStateOwner,
   type GatewayStateProjection,
@@ -287,6 +290,38 @@ export async function readActiveGatewayLockIdentity(
   return configIdentity ?? (await readVerifiedGatewayLockIdentity(stateLockPath, opts, deadlineMs));
 }
 
+// A restored VM changes hostname and advances the wall clock while the Gateway is
+// stopped. Its runtime projection can expire before its first heartbeat. The new
+// state disk may replay the very same PID, boot and start time, so only the file
+// still held by this process can prove its identity during the restart.
+async function holdsRestoredGatewayProjection(payload: LockPayload, lockPath: string) {
+  if (
+    payload.role !== "gateway" ||
+    !payload.ownerId ||
+    payload.pid !== process.pid ||
+    payload.startTime === undefined ||
+    payload.processNamespace?.platform !== "linux" ||
+    classifyGatewayLockProcessNamespace(payload) !== "same" ||
+    readGatewayLockProcessStartTime(process.pid, "linux", CMDLINE_EXEC_TIMEOUT_MS) !==
+      payload.startTime
+  ) {
+    return false;
+  }
+  for (const owner of stateOwners.values()) {
+    if (owner.payload.ownerId !== payload.ownerId || owner.payload.port !== payload.port) {
+      continue;
+    }
+    const projection = owner.getProjection?.();
+    if (!owner.accepting || projection?.lockPath !== lockPath || !owner.heartbeat) {
+      return false;
+    }
+    // Verify the runtime file against the heartbeat worker's descriptor and acquisition token.
+    const current = await owner.heartbeat.verify([lockPath]);
+    return current && owner.accepting && owner.getProjection?.() === projection;
+  }
+  return false;
+}
+
 async function readVerifiedGatewayLockIdentity(
   lockPath: string,
   opts: GatewayStateOwnerObservationOptions,
@@ -340,7 +375,10 @@ async function readVerifiedGatewayLockIdentity(
   ) {
     throw new GatewayLockError("Gateway lock owner identity could not be verified");
   }
-  if (ownerStatus !== "alive" || (!opts.includeEmbedded && !payload.port)) {
+  const restored =
+    ownerStatus === "dead" && (await holdsRestoredGatewayProjection(payload, lockPath));
+  assertActive();
+  if ((ownerStatus !== "alive" && !restored) || (!opts.includeEmbedded && !payload.port)) {
     return undefined;
   }
   return {

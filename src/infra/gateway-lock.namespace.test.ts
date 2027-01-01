@@ -187,6 +187,47 @@ describe("gateway lock namespaces", () => {
     }
   });
 
+  it("recognizes only the held projection before a restored Gateway's first heartbeat", async () => {
+    const env = await makeEnv();
+    mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(4242);
+    const lockDir = resolveTestLockDir(env);
+    const lock = await acquireForTest(env, { port: 4200 });
+    if (!lock) {
+      throw new Error("Expected a Gateway lock");
+    }
+    try {
+      // The clone mounts another state disk but retains the suspended process's runtime lock.
+      const mounted = await makeEnv();
+      const inspect = () => readActiveGatewayLockIdentity({ env: mounted, lockDir });
+      const expected = await inspect();
+      expect(expected).toMatchObject({ pid: process.pid, port: 4200, ownerId: expect.any(String) });
+      vi.spyOn(os, "hostname").mockReturnValue("owner-clone");
+      const expired = new Date(Date.now() - GATEWAY_OWNER_HEARTBEAT_STALE_MS - 1000);
+      await fs.utimes(lock.stateLockPath, expired, expired);
+      await expect(inspect()).resolves.toEqual(expected);
+
+      vi.stubEnv("OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF", "1");
+      await expect(inspect()).resolves.toBeUndefined();
+      vi.unstubAllEnvs();
+
+      // Even an identical record replayed from the same snapshot is not the held file.
+      const saved = lock.stateLockPath + ".saved";
+      await fs.rename(lock.stateLockPath, saved);
+      try {
+        await fs.copyFile(saved, lock.stateLockPath);
+        await fs.utimes(lock.stateLockPath, expired, expired);
+        await expect(inspect()).resolves.toBeUndefined();
+      } finally {
+        await fs.rename(saved, lock.stateLockPath);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await lock.release();
+    }
+  });
+
   it.each(["discovered", "unavailable", "inherited"] as const)(
     "observes the Darwin machine once and carries its %s fact",
     (kind) => {
