@@ -161,6 +161,7 @@ export function createSteeredCliMessageInjection(params: {
           result = {
             transcriptCommit: "unconfirmed",
             errorMessage: "steered CLI user turn transcript commitment could not be confirmed",
+            inputRead: true,
           };
         }
       }
@@ -188,7 +189,7 @@ export function createSteeredCliMessageInjection(params: {
       }
       const errorMessage = `steered CLI user turn was not settled: ${formatErrorMessage(failure)}`;
       cliBackendLog.warn(errorMessage);
-      return { transcriptCommit: "unconfirmed", errorMessage };
+      return { transcriptCommit: "unconfirmed", errorMessage, inputRead: true };
     }
     return result;
   };

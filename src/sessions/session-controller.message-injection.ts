@@ -697,6 +697,7 @@ async function beginPreparedReplyMessageInjectionTarget(
       queueOptions?.onNativeInputCommitted?.(identity);
     },
   };
+  let transcriptCommitted = false;
   const failed = (error: unknown): ReplyMessageInjectionOutcome => {
     let outcome: ReplyMessageInjectionOutcome = resolveReplyMessageInjectionFailure(error, {
       assertCurrent: assertFailureSourceCurrent,
@@ -714,6 +715,9 @@ async function beginPreparedReplyMessageInjectionTarget(
       }
     }
     settleAcceptance(outcome.status === "indeterminate");
+    if (outcome.status === "indeterminate" && transcriptCommitted) {
+      return { ...outcome, inputRead: true };
+    }
     return outcome;
   };
   let outcome: Promise<ReplyMessageInjectionOutcome>;
@@ -728,8 +732,13 @@ async function beginPreparedReplyMessageInjectionTarget(
         recordParticipant();
         settleAcceptance(true);
         if (result?.transcriptCommit === "unconfirmed") {
-          return { status: "indeterminate", errorMessage: result.errorMessage };
+          return {
+            status: "indeterminate",
+            errorMessage: result.errorMessage,
+            ...(result.inputRead ? { inputRead: true as const } : {}),
+          };
         }
+        transcriptCommitted = queueOptions?.waitForTranscriptCommit === true;
         if (targetRunId) {
           await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(
             targetRunId,

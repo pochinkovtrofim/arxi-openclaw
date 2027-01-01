@@ -65,7 +65,7 @@ afterEach(() => {
 type QueueMessage = (
   options: { onQueueAccepted?: (accepted: boolean) => void },
   text: string,
-) => Promise<void>;
+) => ReturnType<Injection["queueMessage"]>;
 type Preparation = NonNullable<ReplyMessageInjectionOptions["toolAuthorityPreparation"]>;
 type Injection = NonNullable<ReplyBackendHandle["messageInjectionV2"]>;
 const acceptQueue: QueueMessage = async ({ onQueueAccepted }) => onQueueAccepted?.(true);
@@ -1041,6 +1041,29 @@ describe("steerSessionControllerOperation", () => {
     }
     expect(injected).toEqual(["guidance"]);
     expectNoInput(input);
+  });
+
+  it("tells an input the run has read from one nobody can vouch for", async () => {
+    for (const inputRead of [true, undefined]) {
+      const { operation } = startTurn({
+        direct: true,
+        queueMessage: async () => ({
+          transcriptCommit: "unconfirmed",
+          errorMessage: "transcript store unavailable",
+          ...(inputRead ? { inputRead } : {}),
+        }),
+      });
+
+      const result = await directSteer(
+        operation,
+        transcriptOptions("guidance", `read-${inputRead}`),
+        "guidance",
+      );
+
+      expect(result).toMatchObject({ status: "indeterminate" });
+      expect("inputRead" in result && result.inputRead).toBe(inputRead ?? false);
+      operation.complete();
+    }
   });
 
   it("fences an async injection when the same backend is attached again before its effect", async () => {

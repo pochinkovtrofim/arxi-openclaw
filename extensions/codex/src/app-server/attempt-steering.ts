@@ -95,6 +95,7 @@ export class CodexSteeringAcceptedUnconfirmedError extends Error {
 export type CodexSteeringQueueOptions = Pick<
   AgentHarnessQueueMessageOptions,
   | "debounceMs"
+  | "hostAdmitted"
   | "images"
   | "imageOrder"
   | "media"
@@ -122,6 +123,14 @@ function countTextCodePoints(text: string): number {
     offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
   }
   return chars;
+}
+
+/**
+ * The host that opened the run waits for a message as long as the run lasts: a model step may
+ * outlast any request, and a message given up on here would be read by the run and run again.
+ */
+function needsTimelyConfirmation(item: CodexSteeringQueueOptions): boolean {
+  return item.waitForTranscriptCommit !== false && item.hostAdmitted !== true;
 }
 
 export function createCodexSteeringQueue(params: {
@@ -415,10 +424,7 @@ export function createCodexSteeringQueue(params: {
         }
       }
       const batchId = clientUserMessageId;
-      if (
-        dispatchedBatches.has(batchId) &&
-        liveItems.some((item) => item.waitForTranscriptCommit !== false)
-      ) {
+      if (dispatchedBatches.has(batchId) && liveItems.some(needsTimelyConfirmation)) {
         const timer = setTimeout(() => {
           confirmationTimers.delete(batchId);
           const error = new CodexSteeringAcceptedUnconfirmedError(
@@ -426,7 +432,7 @@ export function createCodexSteeringQueue(params: {
             { cause: new Error("Codex steering transcript consumption confirmation timed out") },
           );
           for (const item of dispatchedBatches.get(batchId) ?? []) {
-            if (item.waitForTranscriptCommit !== false) {
+            if (needsTimelyConfirmation(item)) {
               item.reject(error);
             }
           }

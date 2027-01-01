@@ -231,6 +231,46 @@ it("checks authored quotes from every message consumed during one native turn", 
   }
 });
 
+it.each([true, undefined])(
+  "keeps waiting through a long model step only for the run's own host (%s)",
+  async (hostAdmitted) => {
+    const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+    const params = createSteeringParams();
+    params.timeoutMs = MAX_TIMER_TIMEOUT_MS;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const run = runCodexAppServerAttempt(params);
+    try {
+      await run.waitForTurnAccepted();
+      const settled = vi.fn();
+      const delivery = registeredRun(params.sessionId)!.queueMessage("Under 120 euros, please", {
+        debounceMs: 0,
+        waitForTranscriptCommit: true,
+        onQueueSettled: settled,
+        ...(hostAdmitted ? { hostAdmitted } : {}),
+      });
+      await harness.waitForMethod("turn/steer");
+      await vi.advanceTimersByTimeAsync(90_000);
+
+      if (hostAdmitted) {
+        expect(settled).not.toHaveBeenCalled();
+        await harness.notify(
+          consumedUser(
+            steerClientId(harness.requests.find(({ method }) => method === "turn/steer")),
+          ),
+        );
+        await expect(delivery).resolves.toBeUndefined();
+      } else {
+        await expect(delivery).resolves.toMatchObject({ transcriptCommit: "unconfirmed" });
+      }
+    } finally {
+      vi.useRealTimers();
+      await complete(harness);
+      await run;
+      harness.close();
+    }
+  },
+);
+
 it.each(["consumed", "unconfirmed"] as const)(
   "settles submitted steering before terminal tool interruption (%s)",
   async (outcome) => {

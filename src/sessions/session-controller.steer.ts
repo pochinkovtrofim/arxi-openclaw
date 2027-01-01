@@ -50,7 +50,7 @@ type SessionControllerSteerParams = {
 
 export type SessionControllerSteerResult =
   | { status: "accepted"; targetRunId?: string; result?: ReplyBackendQueueMessageResult }
-  | { status: "indeterminate"; targetRunId?: string; errorMessage: string }
+  | { status: "indeterminate"; targetRunId?: string; errorMessage: string; inputRead?: true }
   | {
       status: "rejected";
       reason:
@@ -531,6 +531,7 @@ export async function submitSessionControllerSteer(
       status: "indeterminate",
       targetRunId,
       errorMessage: finalization.outcome.errorMessage,
+      ...(finalization.outcome.inputRead ? { inputRead: true as const } : {}),
     };
   }
   return { status: "accepted", targetRunId, result: undefined };

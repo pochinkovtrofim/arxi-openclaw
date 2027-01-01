@@ -46,6 +46,17 @@ vi.mock("../agents/embedded-agent-runner/run/attempt.js", async (importOriginal)
   runEmbeddedAttempt: runAttempt,
 }));
 
+const steerOnce = vi.hoisted(() => vi.fn());
+vi.mock("../sessions/session-controller.steer.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../sessions/session-controller.steer.js")>();
+  return {
+    ...actual,
+    steerSessionControllerOperation: (
+      params: Parameters<typeof actual.steerSessionControllerOperation>[0],
+    ) => steerOnce(params) ?? actual.steerSessionControllerOperation(params),
+  };
+});
+
 const browserOrigin = "https://agent-steer.example.test";
 const gatewayToken = "synthetic-agent-steer-gateway-token";
 const squarePng =
@@ -331,6 +342,27 @@ it("adds the host's follow-up to the run it waits on, exactly once", async ({ si
         runId,
       });
     });
+    // The transcript lost a follow-up. Only when nobody knows that the run read it, it runs again.
+    for (const inputRead of [true, undefined]) {
+      const key = `follow-up-lost-${inputRead}`;
+      steerOnce.mockResolvedValueOnce({
+        status: "indeterminate",
+        targetRunId: runId,
+        errorMessage: "transcript store unavailable",
+        inputRead,
+      });
+      const text = { sessionKey, message: "Near the river.", idempotencyKey: key };
+      const lost = await rpcReq(harness.ws, "agent.steer", { ...text, expectedRunId: runId });
+      expect(lost.payload).toEqual({
+        status: "steered",
+        runId,
+        ...(inputRead ? {} : { transcriptCommit: "unconfirmed" }),
+      });
+      if (inputRead) {
+        const again = await rpcReq(harness.ws, "agent", { ...text, deliver: false });
+        expect(again.payload).toMatchObject({ runId, status: "ok", steered: true });
+      }
+    }
     const withFiles = {
       sessionKey,
       message: "Closer to this square.",

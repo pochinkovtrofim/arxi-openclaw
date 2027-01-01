@@ -637,6 +637,7 @@ describe("plugin-owned CLI same-turn input", () => {
       );
       await expect(queue("failing", optionsFor(failing, "failing"))).resolves.toMatchObject({
         transcriptCommit: "unconfirmed",
+        inputRead: true,
         errorMessage: expect.stringContaining("transcript store unavailable"),
       });
       for (const callback of ["onQueueAccepted", "onQueueSettled"] as const) {
@@ -681,7 +682,7 @@ describe("plugin-owned CLI same-turn input", () => {
     try {
       await expect(
         queue("unconfirmed", { userTurnTranscriptRecorder: recorder }),
-      ).resolves.toMatchObject({ transcriptCommit: "unconfirmed" });
+      ).resolves.toMatchObject({ transcriptCommit: "unconfirmed", inputRead: true });
       expect(signal?.aborted).toBe(false);
     } finally {
       finish.resolve();

@@ -198,6 +198,8 @@ export type ReplyTurnParticipants = {
 export type ReplyBackendQueueMessageResult = {
   transcriptCommit: "unconfirmed";
   errorMessage: string;
+  /** The run has read the input; only its place in the transcript is missing. */
+  inputRead?: true;
 };
 
 export type ReplyBackendMessageInjection = {

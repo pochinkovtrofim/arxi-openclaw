@@ -541,7 +541,9 @@ async function steer(
     return notSteerable(finalized.reason, { activeRunId: steeredRunId });
   }
   const runId = normalizeOptionalString(finalized.targetRunId) ?? steeredRunId;
-  const unconfirmed = finalized.status === "indeterminate";
+  // The run answers what it has read even when the transcript lost it: run again, the message
+  // could send or order the same thing twice.
+  const unconfirmed = finalized.status === "indeterminate" && !finalized.inputRead;
   const payload: AgentSteerResult = {
     status: "steered",
     runId,
