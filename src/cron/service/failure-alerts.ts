@@ -648,9 +648,8 @@ function buildFailureAlertPayload(params: {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
   // A chat route may carry the product's own wording in the owner's language.
-  const productEvent: UserMessageEvent | undefined = params.hadPotentialSideEffects
-    ? undefined
-    : params.route.mode === "webhook"
+  const productEvent: UserMessageEvent | undefined =
+    params.route.mode === "webhook"
       ? undefined
       : {
           code: "automation_failed",
@@ -658,6 +657,7 @@ function buildFailureAlertPayload(params: {
           count: params.consecutiveErrors,
           ...(params.status === "skipped" ? { skipped: true as const } : {}),
           ...(params.repairRequested ? { repairRequested: true as const } : {}),
+          ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
           ...(errorReason ? { reason: errorReason } : {}),
         };
   const productText = productEvent ? resolveUserMessage(productEvent) : undefined;
@@ -1181,7 +1181,7 @@ function maybeEmitFailureAlert(
     });
     return;
   }
-  if (params.hadPotentialSideEffects) {
+  if (params.hadPotentialSideEffects && !alert.productCopy) {
     alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {

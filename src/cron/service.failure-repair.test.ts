@@ -867,6 +867,39 @@ describe("CronService failure repair", () => {
     }
   });
 
+  it("words side-effect failure alerts with the product's own copy without retrying or repairing", async () => {
+    setUserMessageRenderer((event) =>
+      event.code === "automation_failed"
+        ? `«${event.jobName}» ×${event.count}${event.hadPotentialSideEffects ? " (мог внести изменения)" : ""}`
+        : undefined,
+    );
+    try {
+      await withFailureAlertCron(
+        {
+          runResult: {
+            status: "error",
+            error: "tool failed",
+            hadPotentialSideEffects: true,
+          },
+        },
+        async (f) => {
+          const job = await f.addJob("personal feed", owned);
+          await f.cron.run(job.id, "force");
+          await vi.waitFor(() => expect(f.sendCronFailureAlert).toHaveBeenCalledTimes(1));
+          expect(f.runCronFailureRepair).not.toHaveBeenCalled();
+          expect(f.sendCronFailureAlert.mock.calls.map(([call]) => call.payload.text)).toEqual([
+            "«personal feed» ×1 (мог внести изменения)",
+          ]);
+          expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(
+            expect.objectContaining({ productCopy: true }),
+          );
+        },
+      );
+    } finally {
+      setUserMessageRenderer(undefined);
+    }
+  });
+
   it("words sign-in failure notices with the product's own copy on the host", async () => {
     const { deferredNotifications } = applyOutcome(
       { name: "cyprus-job-scan", state: { consecutiveErrors: 0 } },

@@ -18,6 +18,7 @@ export type UserMessageEvent =
       count: number;
       skipped?: true;
       repairRequested?: true;
+      hadPotentialSideEffects?: true;
       reason?: FailoverReason;
     }
   | { code: "automation_delivery_failed"; jobName: string };
