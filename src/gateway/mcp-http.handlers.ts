@@ -24,7 +24,9 @@ import {
 } from "../agents/tool-execution-error.js";
 import { sanitizeContentBlocksImages } from "../agents/tool-images.js";
 import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
+import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
+import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
   MCP_LOOPBACK_SERVER_NAME,
@@ -367,7 +369,8 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
         : error;
     }
-    const { result, interrupted } = execution;
+    const { interrupted } = execution;
+    let result = execution.result;
     if (interrupted) {
       reportToolCallResult(
         { outcome: "cancelled", result },
@@ -375,6 +378,55 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         USER_TOOL_INTERRUPTION_MESSAGE,
       );
       return { value: await params.present(result, false) };
+    }
+    let releaseDeniedReason: string | undefined;
+    const hooks = getGlobalHookRunner();
+    if (hooks?.hasHooks("tool_result_transform")) {
+      if (params.signal?.aborted) {
+        releaseDeniedReason = "Tool call aborted";
+      } else if (params.authorizeToolCall && !params.authorizeToolCall()) {
+        releaseDeniedReason = "Tool call authorization expired";
+      } else {
+        const normalizedToolName = normalizeToolPolicyName(toolName || "tool");
+        try {
+          const transformed = await hooks.runToolResultTransform(
+            {
+              toolName: normalizedToolName,
+              params: executedToolArgs,
+              result,
+              runId: params.hookContext?.runId,
+              toolCallId,
+            },
+            {
+              toolName: normalizedToolName,
+              agentId: params.hookContext?.agentId,
+              sessionKey: params.hookContext?.sessionKey,
+              sessionId: params.hookContext?.sessionId,
+              runId: params.hookContext?.runId,
+              toolCallId,
+              channelId: params.hookContext?.channelId,
+              requester: params.hookContext?.requester,
+              abortSignal: params.signal,
+            },
+          );
+          if (params.signal?.aborted) {
+            releaseDeniedReason = "Tool call aborted";
+          } else if (params.authorizeToolCall && !params.authorizeToolCall()) {
+            releaseDeniedReason = "Tool call authorization expired";
+          } else if (transformed?.result && Array.isArray(transformed.result.content)) {
+            const target = transformed.result as typeof result;
+            if (target !== result) {
+              result = copyInternalToolResultState(result, target) as typeof result;
+            }
+          }
+        } catch {
+          if (params.signal?.aborted) {
+            releaseDeniedReason = "Tool call aborted";
+          } else if (params.authorizeToolCall && !params.authorizeToolCall()) {
+            releaseDeniedReason = "Tool call authorization expired";
+          }
+        }
+      }
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
@@ -386,6 +438,9 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       refusal?.reason ??
         (failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined),
     );
+    if (releaseDeniedReason) {
+      return { message: releaseDeniedReason };
+    }
     return { value: await params.present(result, failureKind !== undefined) };
   } catch (error) {
     const message = formatToolExecutionErrorMessage(error, "tool execution failed");
