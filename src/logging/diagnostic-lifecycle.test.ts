@@ -11,8 +11,11 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as workerCpu from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
+import { tryBeginGatewayRootWorkAdmission } from "../process/gateway-work-admission.js";
 import * as spawnDiagnostics from "../process/spawn-diagnostics.js";
 import {
   createGatewaySchedulerClock,
@@ -68,6 +71,37 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
+  "slows pressure checks only with idle headroom and wakes on work or 65% usage",
+  async () => {
+    const { clock, scheduler } = heartbeatFixture(false, 0);
+    const limitBytes = Math.floor(totalmem() / 200) * 100;
+    const readMemory = vi.fn(() => ({ limitBytes, availableBytes: limitBytes }));
+    vi.spyOn(hostMemory, "createProcessMemorySampler").mockReturnValue(readMemory);
+    startGatewayDiagnosticHeartbeat(scheduler, {}, { sampleLiveness: () => null });
+    await clock.advanceBy(1_000);
+    expect(clock.armedAtMs).toBe(11_000);
+    const work = tryBeginGatewayRootWorkAdmission("test");
+    try {
+      notifyGatewayWorkMetricsChanged();
+      expect(clock.armedAtMs).toBe(2_000);
+      await clock.advanceBy(1_000);
+      expect(clock.armedAtMs).toBe(3_000);
+    } finally {
+      work?.release();
+    }
+    await clock.advanceBy(1_000);
+    expect(clock.armedAtMs).toBe(13_000);
+    readMemory.mockReturnValue({ limitBytes, availableBytes: limitBytes * 0.35 });
+    await clock.advanceBy(10_000);
+    expect(clock.armedAtMs).toBe(14_000);
+    expect(readMemory).toHaveBeenCalledTimes(4);
+    stopGatewayDiagnosticHeartbeat();
+    notifyGatewayWorkMetricsChanged();
+    expect(clock.armedAtMs).toBeNull();
+  },
+);
 
 it("coalesces diagnostic heartbeats after sleep", async () => {
   const startedAt = Date.now();

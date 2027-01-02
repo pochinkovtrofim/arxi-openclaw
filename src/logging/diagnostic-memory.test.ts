@@ -10,7 +10,7 @@ import {
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
-import { readProcessMemory } from "../infra/host-memory.js";
+import { createProcessMemorySampler } from "../infra/host-memory.js";
 import * as workerMemory from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -457,9 +457,9 @@ describe("diagnostic memory", () => {
       [`${leaf}/memory.stat`, "anon 5\nfile 945\ninactive_file 945\n"],
     ]);
     const actualRead = fsSync.readFileSync;
-    vi.spyOn(fsSync, "readFileSync").mockImplementation(
-      (file, options) => files.get(String(file)) ?? actualRead(file, options),
-    );
+    const reads = vi
+      .spyOn(fsSync, "readFileSync")
+      .mockImplementation((file, options) => files.get(String(file)) ?? actualRead(file, options));
     const options = {
       emitSample: false,
       isBunRuntime: false,
@@ -471,6 +471,10 @@ describe("diagnostic memory", () => {
     const pressure = channel("openclaw.memory.critical");
     pressure.subscribe(retire);
     try {
+      const readProcessMemory = createProcessMemorySampler();
+      const membershipReads = () =>
+        reads.mock.calls.filter(([file]) => file === "/proc/self/cgroup").length;
+      const before = membershipReads();
       emitDiagnosticMemorySample(options, true, readProcessMemory);
       expect(events).toEqual([]);
       expect(retire).not.toHaveBeenCalled();
@@ -486,6 +490,13 @@ describe("diagnostic memory", () => {
         }),
       ]);
       expect(retire.mock.calls.map(([critical]) => critical)).toEqual([true]);
+      files.set(`${leaf}/memory.max`, "800");
+      files.set(`${leaf}/memory.current`, "750");
+      expect(readProcessMemory()).toEqual({ limitBytes: 800, availableBytes: 100 });
+      expect(membershipReads()).toBe(before + 1);
+      vi.advanceTimersByTime(60_000);
+      expect(readProcessMemory().limitBytes).toBe(800);
+      expect(membershipReads()).toBe(before + 2);
     } finally {
       pressure.unsubscribe(retire);
       if (bun) {

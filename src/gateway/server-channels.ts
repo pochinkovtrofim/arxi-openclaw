@@ -58,6 +58,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import {
   assertSecretOwnerAvailable,
   clearActiveCredentialDegradedOwner,
+  getDegradedSecretOwnersRevision,
   setActiveCredentialDegradedOwner,
 } from "../secrets/runtime-degraded-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -135,6 +136,7 @@ type ChannelManagerOptions = {
 };
 
 export type ChannelManager = ChannelAccountLifecycle & {
+  getReadinessRevision?: () => number;
   getRuntimeSnapshot: (options?: ChannelRuntimeSnapshotOptions) => ChannelRuntimeSnapshot;
   pauseChannelStarts: (channelIds: Iterable<ChannelId>) => ReturnType<typeof pauseChannelStarts>;
   startChannels: () => Promise<void>;
@@ -170,6 +172,26 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   };
   const getChannelPlugin = (channelId: ChannelId) =>
     getLoadedChannelPluginEntryById(channelId, getPluginRegistry())?.plugin;
+  let readinessRevision = 0;
+  let readinessConfig: OpenClawConfig | undefined;
+  let readinessRegistry: PluginRegistry | undefined;
+  let readinessSecrets = getDegradedSecretOwnersRevision();
+  const getReadinessRevision = () => {
+    const config = getRuntimeConfig();
+    const registry = getPluginRegistry();
+    const secrets = getDegradedSecretOwnersRevision();
+    if (
+      config !== readinessConfig ||
+      registry !== readinessRegistry ||
+      secrets !== readinessSecrets
+    ) {
+      readinessConfig = config;
+      readinessRegistry = registry;
+      readinessSecrets = secrets;
+      readinessRevision++;
+    }
+    return readinessRevision;
+  };
   const channelStores = new Map<ChannelId, ChannelRuntimeStore>();
   const restarts = new Map<string, RetrySupervisor>();
   const manuallyStopped = new Set<string>();
@@ -261,6 +283,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               : undefined));
     const next = { ...current, ...patch, ...(lifecycle ? { lifecycle } : {}), accountId };
     store.runtimes.set(accountId, next);
+    readinessRevision++;
     return next;
   };
 
@@ -337,6 +360,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         continue;
       }
       store.runtimes.delete(id);
+      readinessRevision++;
       clearActiveCredentialDegradedOwner("account", restartKey(channelId, normalizeAccountId(id)));
       const key = restartKey(channelId, id);
       restarts.delete(key);
@@ -458,6 +482,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             restarts.delete(rKey);
             store.lifetimes.get(id)?.capabilityLease.revoke();
             store.lifetimes.delete(id);
+            readinessRevision++;
             store.tasks.delete(id);
             setRestartState(false);
           }
@@ -477,6 +502,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         const startCancelled = () =>
           abort.signal.aborted || manuallyStopped.has(rKey) || opts.isClosing?.();
         store.lifetimes.set(id, lifetime);
+        readinessRevision++;
         let handedOffTask = false;
         const log = ensureChannelLog(channelId);
         let scopedChannelRuntime: ReturnType<
@@ -864,6 +890,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             }
             if (store.lifetimes.get(id) === lifetime && !store.stops.has(id)) {
               store.lifetimes.delete(id);
+              readinessRevision++;
             }
             abort.abort();
           }
@@ -896,6 +923,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             await cleanupTaskScopedApprovalRuntime("channel startup cleanup failed");
             if (store.lifetimes.get(id) === lifetime && !store.stops.has(id)) {
               store.lifetimes.delete(id);
+              readinessRevision++;
             }
           }
           if (store.starting.get(id) === startGate.promise) {
@@ -1117,6 +1145,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           }
           if (store.lifetimes.get(id) === lifetime) {
             store.lifetimes.delete(id);
+            readinessRevision++;
             if (!retainCleanupOwner) {
               store.starting.delete(id);
             }
@@ -1149,6 +1178,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           store.stops.delete(id);
           if (!store.tasks.has(id) && !store.starting.has(id)) {
             store.lifetimes.delete(id);
+            readinessRevision++;
           }
         }
         return outcome;
@@ -1194,6 +1224,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     clearSuppression: () => {
       const message = autostartSuppression?.message;
       autostartSuppression = null;
+      readinessRevision++;
       if (message === undefined) {
         return;
       }
@@ -1371,12 +1402,19 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   };
 
   const manager: ReturnType<typeof createChannelManager> = {
+    getReadinessRevision,
     getRuntimeSnapshot,
-    pauseChannelStarts: (channelIds) =>
-      pauseChannelStarts(channelIds, getStore, (channelId) => {
+    pauseChannelStarts: (channelIds) => {
+      const finish = pauseChannelStarts(channelIds, getStore, (channelId) => {
         const plugin = getChannelPlugin(channelId);
         return plugin ? captureChannelSnapshot(plugin) : undefined;
-      }),
+      });
+      readinessRevision++;
+      return (outcome, selected) => {
+        finish(outcome, selected);
+        readinessRevision++;
+      };
+    },
     startChannels: () => startChannelsWithOptions(),
     startChannel: startChannelInternal,
     stopChannel,
@@ -1394,11 +1432,13 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     pruneInactiveChannelAccountState,
     setAutostartSuppression: (suppression) => {
       autostartSuppression = suppression;
+      readinessRevision++;
     },
     getAutostartSuppression: () => autostartSuppression,
     recoverAutostartSuppression,
     setAmbientAutostartSuppressedChannelIds: (channelIds) => {
       ambientAutostartSuppressedChannelIds = new Set(channelIds);
+      readinessRevision++;
     },
     isAmbientAutostartSuppressed: (channelId) =>
       ambientAutostartSuppressedChannelIds.has(channelId),

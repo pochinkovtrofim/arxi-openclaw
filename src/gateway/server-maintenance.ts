@@ -167,7 +167,6 @@ export function startGatewayMaintenanceTimers(params: {
         archived: number;
       }
     | undefined;
-  let nextSubagentArchiveSweepAt = 0;
   setBroadcastHealthUpdate((snap: HealthSummary) => {
     params.broadcast("health", snap, {
       stateVersion: {
@@ -368,105 +367,110 @@ export function startGatewayMaintenanceTimers(params: {
       params.logHealth.error(`host thaw recovery failed: ${formatError(error)}`),
     ),
   );
-  scheduler.schedule({
-    id: "maintenance:subagent-archive",
-    delayMs: 1_000,
-    everyMs: 1_000,
-    run: async () => {
-      if (
-        scheduler.signal.aborted ||
-        isGatewayWorkAdmissionClosed() ||
-        pendingFrozenMs !== undefined ||
-        pendingChannelRestart !== undefined ||
-        scheduler.now() - lastTickAtMs >= TICK_INTERVAL_MS + HOST_THAW_MIN_FROZEN_MS ||
-        scheduler.now() < nextSubagentArchiveSweepAt
-      ) {
-        return;
-      }
-      await runWithGatewayDetachedWorkAdmission(
-        async () => {
-          const cfg = params.getRuntimeConfig();
-          if (subagentArchiveSweep?.cfg !== cfg) {
-            subagentArchiveSweep = {
-              cfg,
-              stores: await resolveAllAgentSessionStoreTargetsAsync(cfg),
-              storeIndex: 0,
-              archived: 0,
-            };
-          }
-          const sweep = subagentArchiveSweep;
-          const store = sweep.stores[sweep.storeIndex];
-          if (!store) {
-            if (sweep.archived > 0) {
-              params.logHealth.info(
-                "Session maintenance archived " + sweep.archived + " subagent descendant(s)",
-              );
-            }
-            subagentArchiveSweep = undefined;
-            nextSubagentArchiveSweepAt = scheduler.now() + 5 * 60_000;
-            return;
-          }
-          try {
-            if (typeof sweep.pageRetry === "function") {
-              const blocked = sweep.pageRetry();
-              if (blocked) {
-                throw new WorkerTaskError(blocked.message, "overloaded");
-              }
-            }
-            const page = await reconcileSubagentArchivePage({
-              cfg,
-              store,
-              afterSessionKey: sweep.cursor,
-              signal: scheduler.signal,
-            });
-            sweep.archived += page.archived;
-            sweep.cursor = page.nextSessionKey;
-          } catch (error) {
-            if (scheduler.signal.aborted) {
-              return;
-            }
-            // Both cases share one retry on the next admitted tick, with fresh protection checks.
-            if (
-              !sweep.pageRetry &&
-              error instanceof SqliteSessionMutationConflictError &&
-              (error.operationLabel === "personal session pins changed" ||
-                error.operationLabel === "unfinished GitHub publications changed")
-            ) {
-              sweep.pageRetry = "preservation";
-              return;
-            }
-            if (
-              !sweep.pageRetry &&
-              error instanceof WorkerTaskError &&
-              error.code === "overloaded" &&
-              error.capacityAvailable &&
-              error.recheckCapacity
-            ) {
-              sweep.pageRetry = error.recheckCapacity;
-              return;
-            }
-            sweep.cursor = undefined;
-            params.logHealth.error(
-              "Subagent archive maintenance deferred a store: " + formatError(error),
+  // Only an active sweep needs a one-second continuation. Replacing the job
+  // on completion also keeps the retry cadence when thaw or admission blocks a page.
+  const scheduleSubagentArchive = (nextSubagentArchiveSweepAt: number) => {
+    scheduler.schedule({
+      id: "maintenance:subagent-archive",
+      atMs: nextSubagentArchiveSweepAt,
+      everyMs: 1_000,
+      run: runSubagentArchivePage,
+    });
+  };
+  async function runSubagentArchivePage() {
+    if (
+      scheduler.signal.aborted ||
+      isGatewayWorkAdmissionClosed() ||
+      pendingFrozenMs !== undefined ||
+      pendingChannelRestart !== undefined ||
+      scheduler.now() - lastTickAtMs >= TICK_INTERVAL_MS + HOST_THAW_MIN_FROZEN_MS
+    ) {
+      return;
+    }
+    await runWithGatewayDetachedWorkAdmission(
+      async () => {
+        const cfg = params.getRuntimeConfig();
+        if (subagentArchiveSweep?.cfg !== cfg) {
+          subagentArchiveSweep = {
+            cfg,
+            stores: await resolveAllAgentSessionStoreTargetsAsync(cfg),
+            storeIndex: 0,
+            archived: 0,
+          };
+        }
+        const sweep = subagentArchiveSweep;
+        const store = sweep.stores[sweep.storeIndex];
+        if (!store) {
+          if (sweep.archived > 0) {
+            params.logHealth.info(
+              "Session maintenance archived " + sweep.archived + " subagent descendant(s)",
             );
           }
-          sweep.pageRetry = undefined;
-          if (sweep.cursor === undefined) {
-            sweep.storeIndex += 1;
+          subagentArchiveSweep = undefined;
+          scheduleSubagentArchive(scheduler.now() + 5 * 60_000);
+          return;
+        }
+        try {
+          if (typeof sweep.pageRetry === "function") {
+            const blocked = sweep.pageRetry();
+            if (blocked) {
+              throw new WorkerTaskError(blocked.message, "overloaded");
+            }
           }
-        },
-        "runtime:subagent-archive",
-        scheduler.signal,
-      ).catch((error: unknown) => {
-        if (!scheduler.signal.aborted) {
-          nextSubagentArchiveSweepAt = scheduler.now() + 60_000;
+          const page = await reconcileSubagentArchivePage({
+            cfg,
+            store,
+            afterSessionKey: sweep.cursor,
+            signal: scheduler.signal,
+          });
+          sweep.archived += page.archived;
+          sweep.cursor = page.nextSessionKey;
+        } catch (error) {
+          if (scheduler.signal.aborted) {
+            return;
+          }
+          // Both cases share one retry on the next admitted tick, with fresh protection checks.
+          if (
+            !sweep.pageRetry &&
+            error instanceof SqliteSessionMutationConflictError &&
+            (error.operationLabel === "personal session pins changed" ||
+              error.operationLabel === "unfinished GitHub publications changed")
+          ) {
+            sweep.pageRetry = "preservation";
+            return;
+          }
+          if (
+            !sweep.pageRetry &&
+            error instanceof WorkerTaskError &&
+            error.code === "overloaded" &&
+            error.capacityAvailable &&
+            error.recheckCapacity
+          ) {
+            sweep.pageRetry = error.recheckCapacity;
+            return;
+          }
+          sweep.cursor = undefined;
           params.logHealth.error(
-            "Subagent archive maintenance could not start: " + formatError(error),
+            "Subagent archive maintenance deferred a store: " + formatError(error),
           );
         }
-      });
-    },
-  });
+        sweep.pageRetry = undefined;
+        if (sweep.cursor === undefined) {
+          sweep.storeIndex += 1;
+        }
+      },
+      "runtime:subagent-archive",
+      scheduler.signal,
+    ).catch((error: unknown) => {
+      if (!scheduler.signal.aborted) {
+        scheduleSubagentArchive(scheduler.now() + 60_000);
+        params.logHealth.error(
+          "Subagent archive maintenance could not start: " + formatError(error),
+        );
+      }
+    });
+  }
+  scheduleSubagentArchive(scheduler.now() + 1_000);
   schedulePeriodic("tick", TICK_INTERVAL_MS, () => {
     const payload = { ts: scheduler.now() };
     params.broadcast("tick", payload);

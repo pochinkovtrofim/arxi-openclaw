@@ -10,7 +10,10 @@ import {
   type DiagnosticPhaseSnapshot,
 } from "../infra/diagnostic-events.js";
 import type { GatewayScheduler, GatewayScheduledJob } from "../infra/gateway-scheduler.js";
+import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission-state.js";
 import { emitChildProcessSpawnSample } from "../process/spawn-diagnostics.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import {
   captureDiagnosticSessionOperation,
@@ -94,6 +97,7 @@ const STALLED_EMBEDDED_RUN_ABORT_WARN_MULTIPLIER = 3;
 const RECENT_DIAGNOSTIC_ACTIVITY_MS = 120_000;
 const DIAGNOSTIC_HEARTBEAT_INTERVAL_MS = 30_000;
 const MEMORY_PRESSURE_INTERVAL_MS = 1_000;
+const IDLE_MEMORY_PRESSURE_INTERVAL_MS = 10_000;
 const loadStuckSessionRecoveryRuntime = createLazyRuntimeModule(
   () => import("./diagnostic-stuck-session-recovery.runtime.js"),
 );
@@ -807,15 +811,36 @@ export function startGatewayDiagnosticHeartbeat(
     run: tick,
   });
   heartbeatJob = job;
-  memoryPressureJob = scheduler.schedule({
-    id: "diagnostic-memory-pressure",
-    atMs: scheduler.now() + MEMORY_PRESSURE_INTERVAL_MS,
-    everyMs: MEMORY_PRESSURE_INTERVAL_MS,
-    run: () => {
-      if (!scheduler.signal.aborted && heartbeatJob === job) {
-        checkPressure();
-      }
-    },
+  let pressureIntervalMs = MEMORY_PRESSURE_INTERVAL_MS;
+  const schedulePressure = (intervalMs: number) => {
+    pressureIntervalMs = intervalMs;
+    memoryPressureJob = scheduler.schedule({
+      id: "diagnostic-memory-pressure",
+      delayMs: intervalMs,
+      everyMs: intervalMs,
+      run: () => {
+        if (scheduler.signal.aborted || heartbeatJob !== job) {
+          return;
+        }
+        const comfortable = checkPressure();
+        const now = scheduler.now();
+        const idle =
+          comfortable &&
+          now >= livenessGraceUntil &&
+          !hasRecentDiagnosticActivity(now) &&
+          getActiveGatewayRootWorkCount() === 0;
+        const next = idle ? IDLE_MEMORY_PRESSURE_INTERVAL_MS : MEMORY_PRESSURE_INTERVAL_MS;
+        if (next !== pressureIntervalMs && heartbeatJob === job) {
+          schedulePressure(next);
+        }
+      },
+    });
+  };
+  schedulePressure(MEMORY_PRESSURE_INTERVAL_MS);
+  const unsubscribeWork = onGatewayWorkMetricsChanged(() => {
+    if (pressureIntervalMs === IDLE_MEMORY_PRESSURE_INTERVAL_MS && heartbeatJob === job) {
+      runInDetachedAsyncContext(() => schedulePressure(MEMORY_PRESSURE_INTERVAL_MS));
+    }
   });
   const stopOwnedHeartbeat = () => {
     if (heartbeatJob === job) {
@@ -823,7 +848,10 @@ export function startGatewayDiagnosticHeartbeat(
     }
   };
   scheduler.signal.addEventListener("abort", stopOwnedHeartbeat, { once: true });
-  detachHeartbeatOwner = () => scheduler.signal.removeEventListener("abort", stopOwnedHeartbeat);
+  detachHeartbeatOwner = () => {
+    unsubscribeWork();
+    scheduler.signal.removeEventListener("abort", stopOwnedHeartbeat);
+  };
   if (scheduler.signal.aborted) {
     stopOwnedHeartbeat();
   }

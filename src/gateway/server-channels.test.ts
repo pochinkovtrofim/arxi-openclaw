@@ -61,6 +61,7 @@ import {
 } from "./server-channels.test-support.js";
 import { AUTH_NONE, createTestGatewayServer } from "./server-http.test-harness.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
+import { createReadinessChecker } from "./server/readiness.js";
 
 const hoisted = vi.hoisted(() => {
   const sleepWithAbort = vi.fn((ms: number, abortSignal?: AbortSignal) => {
@@ -2060,6 +2061,24 @@ describe("server-channels auto restart", () => {
   );
 
   registerChannelAutostartRecoveryTests({ createManager, installTestRegistry, stayRunning });
+
+  it("invalidates readiness on account status and autostart changes between probes", async () => {
+    const cfg = {};
+    const startAccount = vi.fn(stayRunning);
+    const manager = setupChannel({ startAccount }, { getRuntimeConfig: () => cfg });
+    const check = createReadinessChecker({ channelManager: manager, startedAt: Date.now() });
+    expect(check().failing).toEqual(["discord"]);
+    manager.setAmbientAutostartSuppressedChannelIds(new Set(["discord"]));
+    expect(check().suppressed).toEqual(["discord"]);
+    manager.setAmbientAutostartSuppressedChannelIds(new Set());
+    await manager.startChannels();
+    await flushMicrotasks();
+    const ctx = firstStartAccountContext(startAccount);
+    ctx.setStatus({ accountId: ctx.accountId, running: true, connected: true });
+    expect(check().ready).toBe(true);
+    ctx.setStatus({ accountId: ctx.accountId, lifecycle: "blocked" });
+    expect(check().failing).toEqual(["discord"]);
+  });
 
   it("suppresses ambient channel autostart while allowing manual starts", async () => {
     const startAccount = vi.fn(async (_ctx: ChannelGatewayContext<TestAccount>) => {});

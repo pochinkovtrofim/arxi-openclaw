@@ -76,7 +76,10 @@ function isValidCpuUsage(usage: NodeJS.CpuUsage | undefined): usage is NodeJS.Cp
   return cpuUsageDelta(usage, CPU_USAGE_ORIGIN) !== undefined;
 }
 
-async function readHostCpuTimes(buffer: Buffer): Promise<HostCpuTimes | undefined> {
+async function readHostCpuTimes(
+  buffer: Buffer,
+  onlineCount?: number,
+): Promise<HostCpuTimes | undefined> {
   try {
     if (process.platform === "linux") {
       const fd = await open("/proc/stat", "r");
@@ -103,6 +106,9 @@ async function readHostCpuTimes(buffer: Buffer): Promise<HostCpuTimes | undefine
       };
       if (HOST_CPU_TIME_KEYS.some((key) => !Number.isFinite(times[key]) || times[key] < 0)) {
         return undefined;
+      }
+      if (onlineCount !== undefined) {
+        return { count: onlineCount, cpus: [{ times }] };
       }
       let count = 0;
       for (const range of (await readFile("/sys/devices/system/cpu/online", "utf8"))
@@ -205,6 +211,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
   let lastMainThreadCpuUsage = readMainThreadCpuUsage();
   const hostCpuBuffer = Buffer.alloc(HOST_CPU_STAT_BUFFER_BYTES);
   let lastHostCpuWindow: { at: number; times: HostCpuTimes } | undefined;
+  let onlineCpuCount: number | undefined;
   let hostCpuSamplePending = false;
   let cancelHostCpuSample: (() => void) | undefined;
   let lastEventLoopUtilization: EventLoopUtilization = readEventLoopUtilization();
@@ -230,9 +237,13 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       active = false;
     };
     hostCpuSamplePending = true;
-    void readHostCpuTimes(hostCpuBuffer).then((times) => {
+    void readHostCpuTimes(hostCpuBuffer, onlineCpuCount).then((times) => {
       hostCpuSamplePending = false;
-      if (!active || nowMs() - at > CPU_SAMPLE_BUDGET_MS || !times) {
+      if (!active || !times) {
+        return;
+      }
+      onlineCpuCount = times.count;
+      if (nowMs() - at > CPU_SAMPLE_BUDGET_MS) {
         return;
       }
       lastHostCpuWindow = { at, times };
@@ -510,6 +521,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
 
   const reset = () => {
     stalls.reset();
+    onlineCpuCount = undefined;
     histogram?.reset();
     lastWallAt = nowMs();
     lastCpuUsage = readCpuUsage();

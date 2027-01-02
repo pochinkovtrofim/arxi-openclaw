@@ -12,13 +12,14 @@ import {
 import { freezeOwnedDiagnosticSnapshot } from "../infra/diagnostic-value-snapshot.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
 import { getOldGenerationAfterGcBytes } from "../infra/gc-observer.js";
-import { readProcessMemory, type ProcessMemory } from "../infra/host-memory.js";
+import { createProcessMemorySampler, type ProcessMemory } from "../infra/host-memory.js";
 import { sampleMainThreadSqliteCachedStatements } from "../infra/kysely-sync-cache-state.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { getWorkerMessageMetrics } from "../infra/worker-message-metrics.js";
 import { sampleWorkerPoolAdmission } from "../infra/worker-task-pool-registry.js";
 import { createSubsystemLogger } from "./subsystem.js";
 
+const IDLE_PRESSURE_RATIO = 0.65;
 const WARNING_RATIO = 0.8;
 const CRITICAL_RATIO = 0.9;
 const DEFAULT_PRESSURE_REPEAT_MS = 5 * 60 * 1000;
@@ -66,6 +67,7 @@ async function readProcessFootprint(): Promise<ProcessFootprint> {
 }
 
 export function createDiagnosticMemorySampler(isCurrent: () => boolean) {
+  const readProcessMemory = createProcessMemorySampler();
   let pending = false;
   const sampleMemory = (
     emitSample: boolean,
@@ -110,7 +112,22 @@ export function createDiagnosticMemorySampler(isCurrent: () => boolean) {
   };
   return {
     sampleMemory,
-    checkPressure: () => emitDiagnosticMemorySample(undefined, false, readProcessMemory),
+    checkPressure: () => {
+      const { memory, rssLimitBytes, processMemory, constrained } = measureDiagnosticMemory(
+        undefined,
+        false,
+        readProcessMemory,
+      );
+      return (
+        isPositiveMemoryLimit(rssLimitBytes) &&
+        memory.rssBytes < rssLimitBytes * IDLE_PRESSURE_RATIO &&
+        (!memory.heapSizeLimitBytes ||
+          memory.heapUsedBytes < memory.heapSizeLimitBytes * IDLE_PRESSURE_RATIO) &&
+        (!constrained ||
+          (processMemory !== undefined &&
+            processMemory.usedBytes < processMemory.limitBytes * IDLE_PRESSURE_RATIO))
+      );
+    },
   };
 }
 
@@ -339,6 +356,14 @@ export function emitDiagnosticMemorySample(
   collectDiagnostics = true,
   readMemory?: () => ProcessMemory,
 ): DiagnosticMemoryUsage {
+  return measureDiagnosticMemory(options, collectDiagnostics, readMemory).memory;
+}
+
+function measureDiagnosticMemory(
+  options: Parameters<typeof emitDiagnosticMemorySample>[0],
+  collectDiagnostics: boolean,
+  readMemory?: () => ProcessMemory,
+) {
   const now = options?.now ?? Date.now();
   const memory = normalizeMemoryUsage(
     options?.memoryUsage ?? process.memoryUsage(),
@@ -357,15 +382,16 @@ export function emitDiagnosticMemorySample(
       (defaultProcessMemoryLimitBytes ??= process.constrainedMemory()));
   const physicalMemoryBytes = options?.physicalMemoryBytes ?? DEFAULT_PHYSICAL_MEMORY_BYTES;
   const memoryLimits = [processLimitBytes, physicalMemoryBytes].filter(isPositiveMemoryLimit);
-  const availableMemoryBytes =
+  const constrained =
     linuxNode &&
     isPositiveMemoryLimit(processLimitBytes) &&
     isPositiveMemoryLimit(physicalMemoryBytes) &&
-    processLimitBytes < physicalMemoryBytes
-      ? measured
-        ? measured.availableBytes
-        : process.availableMemory()
-      : undefined;
+    processLimitBytes < physicalMemoryBytes;
+  const availableMemoryBytes = constrained
+    ? measured
+      ? measured.availableBytes
+      : process.availableMemory()
+    : undefined;
   const processMemory =
     availableMemoryBytes !== undefined &&
     Number.isFinite(availableMemoryBytes) &&
@@ -411,7 +437,7 @@ export function emitDiagnosticMemorySample(
     });
     logMemoryPressure(pressure);
   }
-  return memory;
+  return { memory, rssLimitBytes, processMemory, constrained };
 }
 
 /** @internal Test-support reset; see diagnostic.test-support.ts. */

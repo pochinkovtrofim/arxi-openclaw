@@ -236,6 +236,7 @@ test.each([
     emit({ ...healthRpc, phase: "response", outcome: "ok", durationMs: 10 });
     emit({ type: "gateway.ws.event", event: "chat", count: 1, bytes: 128 });
     emit({ type: "gateway.ws.connections", operators: 1 });
+    emit({ type: "log.record", level: "INFO", message: "subscription test" });
     emit({ type: "sessions.list.retention", views: 3, refs: 17, estimatedBytes: 3_504 });
     emit({
       type: "worker.request",
@@ -264,7 +265,8 @@ test.each([
       ["gateway.ws.event", metricsEnabled ? 1 : 0],
       ["gateway.ws.connections", metricsEnabled ? 1 : 0],
       ["sessions.list.retention", metricsEnabled ? 1 : 0],
-      ["worker.request", traces ? 1 : 0],
+      ["worker.request", traces && metricsEnabled ? 1 : 0],
+      ["log.record", metricsEnabled ? 1 : 0],
     ] as const) {
       expect(delivered.filter((event) => event === type)).toHaveLength(count);
     }
@@ -813,7 +815,7 @@ const dispatched = (durationMs: number) =>
   ({ phase: "dispatch", outcome: "returned", durationMs, response: "sent" }) as const;
 
 test("nests request phases and SQLite worker requests under the live Gateway RPC dispatch span", async () => {
-  await startOtelService({ traces: true });
+  await startOtelService({ traces: true, metrics: true });
   await waitForDiagnosticEventsDrained();
   const request = createDiagnosticTraceContext();
   const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;
@@ -1007,7 +1009,7 @@ test("ends a live RPC dispatch span when the exporter stops", async () => {
 });
 
 test("parents run SQLite work under the message span once the RPC dispatch has completed", async () => {
-  await startOtelService({ traces: true });
+  await startOtelService({ traces: true, metrics: true });
   await waitForDiagnosticEventsDrained();
   const request = createDiagnosticTraceContext();
   const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;
@@ -1041,7 +1043,7 @@ test("parents run SQLite work under the message span once the RPC dispatch has c
 });
 
 test("exports SQLite wait, commit and checkpoint timing with the lock holder", async () => {
-  await startOtelService({ traces: true });
+  await startOtelService({ traces: true, metrics: true });
   await waitForDiagnosticEventsDrained();
   const request = createDiagnosticTraceContext();
   const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;

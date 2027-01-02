@@ -33,7 +33,29 @@ type CpuUsage = ReturnType<typeof process.cpuUsage>;
 type EventLoopUtilization = ReturnType<typeof performance.eventLoopUtilization>;
 const monitors: ReturnType<typeof createGatewayEventLoopHealthMonitor>[] = [];
 const subscriptions: (() => void)[] = [];
-const nativeDelay = vi.hoisted(() => ({ max: 20_000_000 }));
+const nativeDelay = vi.hoisted(() => ({
+  max: 20_000_000,
+  enable: vi.fn(() => true),
+  disable: vi.fn(() => true),
+}));
+const cpuFiles = vi.hoisted(() => ({ active: false, online: vi.fn(async () => "0-2,4") }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    readFile: (...args: Parameters<typeof fs.readFile>) =>
+      cpuFiles.active && args[0] === "/sys/devices/system/cpu/online"
+        ? cpuFiles.online()
+        : fs.readFile(...args),
+    open: (...args: Parameters<typeof fs.open>) =>
+      cpuFiles.active && args[0] === "/proc/stat"
+        ? Promise.resolve({
+            read: async (buffer: Buffer) => ({ bytesRead: buffer.write("cpu 10 0 5 85 0 0 0\n") }),
+            close: async () => {},
+          })
+        : fs.open(...args),
+  };
+});
 vi.mock("node:perf_hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:perf_hooks")>()),
   monitorEventLoopDelay: () => ({
@@ -44,13 +66,14 @@ vi.mock("node:perf_hooks", async (importOriginal) => ({
     reset: () => {
       nativeDelay.max = 20_000_000;
     },
-    enable: () => true,
-    disable: () => true,
+    enable: nativeDelay.enable,
+    disable: nativeDelay.disable,
   }),
 }));
 
 beforeEach(resetDiagnosticEventsForTest);
 afterEach(() => {
+  cpuFiles.active = false;
   for (const monitor of monitors.splice(0)) {
     monitor.stop();
   }
@@ -139,10 +162,32 @@ function createMonitorHarness(params?: {
 }
 
 describe("createGatewayEventLoopHealthMonitor", () => {
+  it.skipIf(process.platform !== "linux")("reads online CPUs once per monitor reset", async () => {
+    cpuFiles.active = true;
+    const { online } = cpuFiles;
+    online.mockClear();
+    const harness = createMonitorHarness();
+    await harness.samples(151);
+    harness.expectHealth({ cpuBreakdown: { hostCpuCount: 4 } });
+    expect(online).toHaveBeenCalledOnce();
+    online.mockResolvedValueOnce("0-1");
+    harness.monitor.reset();
+    await harness.samples(101);
+    harness.expectHealth({ cpuBreakdown: { hostCpuCount: 2 } });
+    expect(online).toHaveBeenCalledTimes(2);
+  });
+
   it("aligns idle sampling within ten seconds and resumes full sampling with work", async () => {
+    const stalls = mainThreadStall.createMainThreadStallMonitor();
+    const sampling = vi.spyOn(stalls, "setEventLoopSampling");
+    vi.spyOn(mainThreadStall, "createMainThreadStallMonitor").mockReturnValue(stalls);
+    nativeDelay.disable.mockClear();
+    nativeDelay.enable.mockClear();
     let idle = true;
     const harness = createMonitorHarness({ isIdle: () => idle });
     await harness.samples(50);
+    expect(nativeDelay.disable).toHaveBeenCalledOnce();
+    expect(sampling).toHaveBeenLastCalledWith(false);
     const first = harness.monitor.snapshot();
     const reads = harness.cpuUsage.mock.calls.length;
     await harness.samples(449);
@@ -154,6 +199,8 @@ describe("createGatewayEventLoopHealthMonitor", () => {
     idle = false;
     await harness.samples(500);
     await harness.samples(50, { intervalMs: 1_000, delayMaxMs: 20 });
+    expect(nativeDelay.enable).toHaveBeenCalledTimes(2);
+    expect(sampling).toHaveBeenLastCalledWith(true);
   });
 
   it("detects a late idle wake with separate wall and elapsed clocks", async () => {

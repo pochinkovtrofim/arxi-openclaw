@@ -40,6 +40,7 @@ function setup(
 ) {
   const snapshot = snapshotWith(account);
   const manager = {
+    getReadinessRevision: vi.fn(() => 0),
     getRuntimeSnapshot: vi.fn(() => snapshot),
     getAutostartSuppression: vi.fn<ChannelManager["getAutostartSuppression"]>(() => null),
     isAmbientAutostartSuppressed: vi.fn<ChannelManager["isAmbientAutostartSuppressed"]>(
@@ -294,18 +295,28 @@ describe("createReadinessChecker", () => {
     expect(readiness()).toEqual(readySnapshot(THIRTY_ONE_MIN_MS));
   });
 
-  it("caches readiness snapshots briefly to keep repeated probes cheap", () => {
-    const { manager, readiness } = setup({
-      lastTransportActivityAt: Date.now() - 1_000,
-    });
-    expect(readiness()).toEqual(readySnapshot());
-    vi.advanceTimersByTime(500);
-    expect(readiness()).toEqual(readySnapshot(300_500));
-    expect(manager.getRuntimeSnapshot).toHaveBeenCalledTimes(1);
-
-    vi.advanceTimersByTime(600);
-    expect(readiness()).toEqual(readySnapshot(301_100));
+  it("reuses stable channels across 1 Hz probes, expires, and reacts immediately to a revision", () => {
+    const { manager, readiness } = setup({ lifecycle: "ready" });
+    for (let second = 0; second < 30; second++) {
+      expect(readiness()).toEqual(readySnapshot(FIVE_MIN_MS + second * 1_000));
+      vi.advanceTimersByTime(1_000);
+    }
+    expect(manager.getRuntimeSnapshot).toHaveBeenCalledOnce();
+    expect(readiness().ready).toBe(true);
     expect(manager.getRuntimeSnapshot).toHaveBeenCalledTimes(2);
+    manager.getRuntimeSnapshot.mockReturnValue(snapshotWith({ lifecycle: "blocked" }));
+    manager.getReadinessRevision.mockReturnValue(1);
+    expect(readiness().failing).toEqual(["discord"]);
+    manager.getRuntimeSnapshot.mockReturnValue(snapshotWith({ lifecycle: "ready" }));
+    manager.getReadinessRevision.mockReturnValue(2);
+    expect(readiness().ready).toBe(true);
+  });
+
+  it("expires reconnect grace even without a new status publication", () => {
+    const { readiness } = setup({ connected: false, lastDisconnect: { at: Date.now() - 119_500 } });
+    expect(readiness().degraded).toEqual(["discord"]);
+    vi.advanceTimersByTime(500);
+    expect(readiness().failing).toEqual(["discord"]);
   });
 
   it("refreshes stopped channels when the clock moves behind cached readiness", () => {
@@ -332,9 +343,13 @@ describe("createReadinessChecker", () => {
       utilization: 0.991,
       cpuCoreRatio: 0.973,
     };
-    const { readiness } = setup(undefined, {
-      getEventLoopHealth: () => structuredClone(eventLoop),
+    let stalled = false;
+    const { readiness, manager } = setup(undefined, {
+      getEventLoopHealth: () => (stalled ? structuredClone(eventLoop) : undefined),
     });
+    expect(readiness()).toEqual(readySnapshot());
+    stalled = true;
     expect(readiness()).toEqual(readySnapshot(FIVE_MIN_MS, { eventLoop }));
+    expect(manager.getRuntimeSnapshot).toHaveBeenCalledOnce();
   });
 });

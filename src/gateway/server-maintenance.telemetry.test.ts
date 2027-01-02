@@ -1,4 +1,5 @@
 import "./server-worker-free.test-support.js";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   markGatewayRestartDraining,
@@ -12,11 +13,20 @@ import { prepareGatewayWorktreeMaintenance } from "./server-worktree-maintenance
 import { createGatewayMaintenanceStateForTest } from "./test-helpers.maintenance-state.js";
 
 const {
+  archivePage,
+  archiveStores,
   checkTelemetryUpdateMock,
   generateSecureIntMock,
   devicePairCleanupMock,
   forbiddenDefaultAdapter,
 } = vi.hoisted(() => ({
+  archivePage:
+    vi.fn<
+      typeof import("../config/sessions/session-subagent-archive.js").reconcileSubagentArchivePage
+    >(),
+  archiveStores: vi.fn<
+    typeof import("../config/sessions/targets-runtime.js").resolveAllAgentSessionStoreTargetsAsync
+  >(async () => []),
   checkTelemetryUpdateMock: vi.fn<typeof import("../infra/telemetry.js").checkTelemetryUpdate>(),
   generateSecureIntMock: vi.fn<typeof import("../infra/secure-random.js").generateSecureInt>(),
   devicePairCleanupMock:
@@ -60,7 +70,11 @@ vi.mock("../agents/worktrees/service.js", () => ({
 // mock-isolation: The archive lifecycle suite covers real session stores.
 vi.mock("../config/sessions/targets-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/targets-runtime.js")>()),
-  resolveAllAgentSessionStoreTargetsAsync: async () => [],
+  resolveAllAgentSessionStoreTargetsAsync: archiveStores,
+}));
+
+vi.mock("../config/sessions/session-subagent-archive.js", () => ({
+  reconcileSubagentArchivePage: archivePage,
 }));
 
 // mock-isolation: Telemetry timers own no tool-usage work; retention has its database-boundary proof.
@@ -172,10 +186,54 @@ describe("gateway telemetry maintenance", () => {
     resetGatewayWorkAdmission();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    archiveStores.mockReset();
+    archivePage.mockReset();
     checkTelemetryUpdateMock.mockReset();
     generateSecureIntMock.mockReset();
     devicePairCleanupMock.mockReset();
     expect(defaultAdapterCalls).toHaveLength(0);
+  });
+
+  it("retries overload and continues pages each second, then sleeps until the next sweep", async () => {
+    const state = createMaintenanceDeps();
+    const scope = state.scheduler.scope();
+    vi.spyOn(state.scheduler, "scope").mockReturnValueOnce(scope);
+    const scheduled = vi.spyOn(scope, "schedule");
+    archiveStores.mockResolvedValueOnce([{ agentId: "main", storePath: "test" }]);
+    const page = { archived: 0, unresolved: 0, samples: [] };
+    const recheckCapacity = vi.fn(() => undefined);
+    archivePage
+      .mockRejectedValueOnce(
+        new WorkerTaskError("busy", "overloaded", {
+          capacityAvailable: Promise.resolve(),
+          recheckCapacity,
+        }),
+      )
+      .mockResolvedValueOnce({ ...page, nextSessionKey: "cursor" })
+      .mockResolvedValueOnce(page);
+    const timers = await startMaintenance({ ...state, isNixMode: true });
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(archivePage).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(recheckCapacity).toHaveBeenCalledOnce();
+      expect(archivePage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(archivePage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ afterSessionKey: "cursor" }),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      const jobs = scheduled.mock.calls.filter(
+        ([job]) => job.id === "maintenance:subagent-archive",
+      );
+      expect(jobs.at(-1)?.[0]).toMatchObject({ atMs: Date.now() + 300_000 });
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(archiveStores).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(archiveStores).toHaveBeenCalledTimes(2);
+    } finally {
+      await stopMaintenanceTimers(timers);
+    }
   });
 
   it.each([

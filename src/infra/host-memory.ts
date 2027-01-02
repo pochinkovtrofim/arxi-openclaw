@@ -116,6 +116,25 @@ export function readProcessMemory(): ProcessMemory {
   return readProcessMemoryIn(readProcessCgroupV2View());
 }
 
+// Sampling may reuse the controller paths. Admission checks still resolve
+// membership on every call, including immediately after a process migration.
+export function createProcessMemorySampler(): () => ProcessMemory {
+  let view: ReturnType<typeof readCgroupV2View>;
+  let refreshAt = 0;
+  return () => {
+    const now = performance.now();
+    if (now >= refreshAt) {
+      view = readProcessCgroupV2View();
+      refreshAt = now + 60_000;
+    }
+    const memory = readProcessMemoryIn(view);
+    if (memory.availableBytes === undefined) {
+      refreshAt = 0;
+    }
+    return memory;
+  };
+}
+
 export function readProcessMemoryLimitBytes(): number {
   const view = readProcessCgroupV2View();
   if (!view?.verified) {

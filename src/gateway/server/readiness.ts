@@ -31,7 +31,7 @@ type GatewayStartupStateDeps = {
   getGatewayDraining?: () => boolean;
 };
 
-const DEFAULT_READINESS_CACHE_TTL_MS = 1_000;
+const CHANNEL_READINESS_CACHE_TTL_MS = 30_000;
 
 export function createStartupChecker(
   deps: GatewayStartupStateDeps & { gatewayBootId?: string },
@@ -85,7 +85,10 @@ export function createReadinessChecker(
   deps: GatewayStartupStateDeps & {
     channelManager: Pick<
       ChannelManager,
-      "getRuntimeSnapshot" | "getAutostartSuppression" | "isAmbientAutostartSuppressed"
+      | "getReadinessRevision"
+      | "getRuntimeSnapshot"
+      | "getAutostartSuppression"
+      | "isAmbientAutostartSuppressed"
     >;
     getEventLoopHealth?: () => GatewayEventLoopHealth | undefined;
     getStateDatabaseFailure?: () => Error | undefined;
@@ -98,6 +101,7 @@ export function createReadinessChecker(
   const { channelManager, startedAt } = deps;
   const getStartup = createStartupChecker(deps);
   let cachedAt = 0;
+  let cachedRevision: number | undefined;
   let cachedState: Omit<ReadinessResult, "uptimeMs"> | null = null;
 
   const readReadiness = (
@@ -146,21 +150,21 @@ export function createReadinessChecker(
       cachedState = null;
       return { ready: false, coreReady: false, failing: ["chat-startup"], uptimeMs };
     }
-    if (coreOnly) {
+    if (coreOnly || deps.shouldSkipChannelReadiness?.()) {
       return { ready: true, coreReady: true, failing: [], uptimeMs };
     }
+    const revision = channelManager.getReadinessRevision?.();
     if (
       cachedState &&
+      cachedRevision === revision &&
       !isFutureDateTimestampMs(cachedAt, { nowMs: now }) &&
-      now - cachedAt < DEFAULT_READINESS_CACHE_TTL_MS
+      now - cachedAt < (revision === undefined ? 1_000 : CHANNEL_READINESS_CACHE_TTL_MS)
     ) {
       return { ...cachedState, uptimeMs };
     }
-    if (deps.shouldSkipChannelReadiness?.()) {
-      return { ready: true, coreReady: true, failing: [], uptimeMs };
-    }
 
     const snapshot = channelManager.getRuntimeSnapshot();
+    let timeSensitive = false;
     const globallyAutostartSuppressed = channelManager.getAutostartSuppression() !== null;
     const failing: string[] = [];
     const degraded: string[] = [];
@@ -183,6 +187,11 @@ export function createReadinessChecker(
           channelId,
         };
         const health = evaluateChannelHealth(accountSnapshot, policy);
+        // These verdicts can become failures just by crossing a clock deadline.
+        timeSensitive ||=
+          health.reason === "startup-connect-grace" ||
+          health.reason === "reconnect-grace" ||
+          health.reason === "busy";
         if (health.reason === "reconnect-grace" && !degraded.includes(channelId)) {
           degraded.push(channelId);
         }
@@ -200,14 +209,16 @@ export function createReadinessChecker(
     }
 
     cachedAt = now;
-    cachedState = {
+    cachedRevision = revision;
+    const state = {
       ready: failing.length === 0,
       coreReady: true,
       failing,
       ...(degraded.length > 0 ? { degraded } : {}),
       ...(suppressed.length > 0 ? { suppressed } : {}),
     };
-    return { ...cachedState, uptimeMs };
+    cachedState = timeSensitive ? null : state;
+    return { ...state, uptimeMs };
   };
   const read = (
     childRuntime?: ChildRuntimeViability,
@@ -215,11 +226,18 @@ export function createReadinessChecker(
     startup = getStartup(),
   ) => {
     const refusals = deps.getAgentDatabaseAdmissionRefusals?.();
-    const agentDatabases = refusals?.filter(({ code }) => code !== "agent-deletion");
-    const agentDeletions = refusals?.filter(({ code }) => code === "agent-deletion");
+    const agentDatabases = refusals?.length
+      ? refusals.filter(({ code }) => code !== "agent-deletion")
+      : undefined;
+    const agentDeletions = refusals?.length
+      ? refusals.filter(({ code }) => code === "agent-deletion")
+      : undefined;
     const result = readReadiness(agentDatabases, childRuntime, startup, options?.coreOnly);
     const getEventLoopHealth = deps.getEventLoopHealth;
     const eventLoop = getEventLoopHealth?.();
+    if (!agentDatabases?.length && !agentDeletions?.length && !eventLoop) {
+      return result;
+    }
     return {
       ...result,
       ...(agentDatabases?.length ? { agentDatabases } : {}),

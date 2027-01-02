@@ -149,6 +149,12 @@ export function isTrustedSecretSurfaceUnavailableError(
   );
 }
 
+let degradedOwnersRevision = 0;
+
+export function getDegradedSecretOwnersRevision(): number {
+  return degradedOwnersRevision;
+}
+
 let activeDegradedOwners: DegradedSecretOwner[] = [];
 const resolutionErrorOwners = new WeakMap<object, SecretResolutionErrorOwner[]>();
 const activeCredentialDegradedOwners = new Map<string, DegradedSecretOwner>();
@@ -159,10 +165,12 @@ function ownerKey(ownerKind: DegradedSecretOwner["ownerKind"], ownerId: string):
 
 export function setActiveDegradedSecretOwners(owners: readonly DegradedSecretOwner[]): void {
   activeDegradedOwners = [...owners];
+  degradedOwnersRevision++;
 }
 
 export function setActiveCredentialDegradedOwner(owner: DegradedSecretOwner): void {
   activeCredentialDegradedOwners.set(ownerKey(owner.ownerKind, owner.ownerId), owner);
+  degradedOwnersRevision++;
 }
 
 export function listActiveCredentialDegradedOwners(): DegradedSecretOwner[] {
@@ -171,13 +179,16 @@ export function listActiveCredentialDegradedOwners(): DegradedSecretOwner[] {
 
 export function clearActiveCredentialDegradedOwners(): void {
   activeCredentialDegradedOwners.clear();
+  degradedOwnersRevision++;
 }
 
 export function clearActiveCredentialDegradedOwner(
   ownerKind: DegradedSecretOwner["ownerKind"],
   ownerId: string,
 ): void {
-  activeCredentialDegradedOwners.delete(ownerKey(ownerKind, ownerId));
+  if (activeCredentialDegradedOwners.delete(ownerKey(ownerKind, ownerId))) {
+    degradedOwnersRevision++;
+  }
 }
 
 export function listActiveDegradedSecretOwners(): DegradedSecretOwner[] {
