@@ -1,47 +1,82 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TSchema } from "typebox";
-import { SCHEMA_MAP_KEYS, SCHEMA_NESTED_KEYS } from "./schema-walk.js";
+import { SCHEMA_MAP_KEY_LIST, SCHEMA_NESTED_KEY_LIST } from "./schema-walk.js";
 import { truncateToolSchemaDepth, wasToolSchemaTruncated } from "./tool-schema-depth.js";
 import { normalizeToolSchema } from "./tool-schema-normalization.js";
+
+function hasOwnEnumerableKey(record: Record<string, unknown>): boolean {
+  for (const key in record) {
+    if (Object.hasOwn(record, key)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function normalizeOpenAIStrictCompatSchema(schema: unknown, toolName?: string): TSchema {
   return normalizeToolSchema(schema, "compat", toolName) as TSchema;
 }
 
 export function findCompatClosedObjectPaths(schema: unknown, path: string): string[] {
-  return collectCompatClosedObjectPaths(truncateToolSchemaDepth(schema), path);
+  const violations: string[] = [];
+  collectCompatClosedObjectPaths(truncateToolSchemaDepth(schema), [path], false, violations);
+  return violations;
 }
 
-function collectCompatClosedObjectPaths(schema: unknown, path: string, nested = false): string[] {
+function collectCompatClosedObjectPaths(
+  schema: unknown,
+  segments: Array<string | number>,
+  nested: boolean,
+  violations: string[],
+): void {
   if (Array.isArray(schema)) {
-    return schema.flatMap((entry, index) =>
-      collectCompatClosedObjectPaths(entry, `${path}[${index}]`, true),
-    );
+    for (let index = 0; index < schema.length; index += 1) {
+      const entry = schema[index];
+      if (entry && typeof entry === "object") {
+        segments.push("[", index, "]");
+        collectCompatClosedObjectPaths(entry, segments, true, violations);
+        segments.length -= 3;
+      }
+    }
+    return;
   }
   if (!isRecord(schema)) {
-    return [];
+    return;
   }
-  const violations =
+  if (
     nested &&
     schema.type === "object" &&
     !("additionalProperties" in schema) &&
-    (!isRecord(schema.patternProperties) || Object.keys(schema.patternProperties).length === 0) &&
+    (!isRecord(schema.patternProperties) || !hasOwnEnumerableKey(schema.patternProperties)) &&
     (!("properties" in schema) ||
-      (isRecord(schema.properties) && Object.keys(schema.properties).length === 0))
-      ? [path]
-      : [];
-  for (const key of SCHEMA_MAP_KEYS) {
+      (isRecord(schema.properties) && !hasOwnEnumerableKey(schema.properties)))
+  ) {
+    violations.push(segments.join(""));
+  }
+  for (const key of SCHEMA_MAP_KEY_LIST) {
     const map = schema[key];
     if (isRecord(map)) {
-      for (const [name, child] of Object.entries(map)) {
-        violations.push(...collectCompatClosedObjectPaths(child, `${path}.${key}.${name}`, true));
+      for (const name in map) {
+        if (!Object.hasOwn(map, name)) {
+          continue;
+        }
+        const child = map[name];
+        if (child && typeof child === "object") {
+          segments.push(".", key, ".", name);
+          collectCompatClosedObjectPaths(child, segments, true, violations);
+          segments.length -= 4;
+        }
       }
     }
   }
-  for (const key of SCHEMA_NESTED_KEYS) {
-    violations.push(...collectCompatClosedObjectPaths(schema[key], `${path}.${key}`, true));
+  for (const key of SCHEMA_NESTED_KEY_LIST) {
+    const child = schema[key];
+    if (child && typeof child === "object") {
+      segments.push(".", key);
+      collectCompatClosedObjectPaths(child, segments, true, violations);
+      segments.length -= 2;
+    }
   }
-  return violations;
 }
 
 function hasRegexLookaround(pattern: string): boolean {
@@ -67,43 +102,59 @@ export function findOpenAIStrictSchemaViolations(
   options?: { requireObjectRoot?: boolean },
 ): string[] {
   const bounded = truncateToolSchemaDepth(schema);
-  return wasToolSchemaTruncated(bounded)
-    ? [`${path}.depth`]
-    : collectStrictSchemaViolations(bounded, path, options);
+  if (wasToolSchemaTruncated(bounded)) {
+    return [`${path}.depth`];
+  }
+  const violations: string[] = [];
+  collectStrictSchemaViolations(bounded, [path], options?.requireObjectRoot === true, violations);
+  return violations;
 }
 
 function collectStrictSchemaViolations(
   schema: unknown,
-  path: string,
-  options?: { requireObjectRoot?: boolean },
-): string[] {
+  segments: Array<string | number>,
+  requireObjectRoot: boolean,
+  violations: string[],
+): void {
   if (Array.isArray(schema)) {
-    if (options?.requireObjectRoot) {
-      return [`${path}.type`];
+    if (requireObjectRoot) {
+      violations.push(`${segments.join("")}.type`);
+      return;
     }
-    return schema.flatMap((item, index) =>
-      collectStrictSchemaViolations(item, `${path}[${index}]`),
-    );
+    for (let index = 0; index < schema.length; index += 1) {
+      segments.push("[", index, "]");
+      collectStrictSchemaViolations(schema[index], segments, false, violations);
+      segments.length -= 3;
+    }
+    return;
   }
   if (!schema || typeof schema !== "object") {
-    return options?.requireObjectRoot ? [`${path}.type`] : [];
+    if (requireObjectRoot) {
+      violations.push(`${segments.join("")}.type`);
+    }
+    return;
   }
 
   const record = schema as Record<string, unknown>;
-  const violations: string[] = [];
-  for (const key of ["anyOf", "oneOf", "allOf"] as const) {
-    if (key in record) {
-      violations.push(`${path}.${key}`);
-    }
+  let cachedPath: string | undefined;
+  const currentPath = () => (cachedPath ??= segments.join(""));
+  if ("anyOf" in record) {
+    violations.push(`${currentPath()}.anyOf`);
+  }
+  if ("oneOf" in record) {
+    violations.push(`${currentPath()}.oneOf`);
+  }
+  if ("allOf" in record) {
+    violations.push(`${currentPath()}.allOf`);
   }
   if (Array.isArray(record.type) && !record.type.every((type) => typeof type === "string")) {
-    violations.push(`${path}.type`);
+    violations.push(`${currentPath()}.type`);
   }
   if (!("type" in record) && !("$ref" in record) && !("enum" in record) && !("const" in record)) {
-    violations.push(`${path}.type`);
+    violations.push(`${currentPath()}.type`);
   }
   if (typeof record.pattern === "string" && hasRegexLookaround(record.pattern)) {
-    violations.push(`${path}.pattern`);
+    violations.push(`${currentPath()}.pattern`);
   }
 
   const properties = isRecord(record.properties) ? record.properties : undefined;
@@ -114,38 +165,50 @@ function collectStrictSchemaViolations(
     (record.type === undefined && properties !== undefined)
   ) {
     if (record.additionalProperties !== false) {
-      violations.push(`${path}.additionalProperties`);
+      violations.push(`${currentPath()}.additionalProperties`);
     }
-    const required = Array.isArray(record.required)
-      ? record.required.filter((entry): entry is string => typeof entry === "string")
-      : undefined;
-    if (!required) {
-      violations.push(`${path}.required`);
-    } else if (properties) {
-      const requiredSet = new Set(required);
-      for (const key of Object.keys(properties)) {
-        if (!requiredSet.has(key)) {
-          violations.push(`${path}.required.${key}`);
+    let requiredSet: Set<string> | undefined;
+    if (Array.isArray(record.required)) {
+      if (properties) {
+        requiredSet = new Set<string>();
+        for (const entry of record.required) {
+          if (typeof entry === "string") {
+            requiredSet.add(entry);
+          }
+        }
+      }
+    } else {
+      violations.push(`${currentPath()}.required`);
+    }
+    if (requiredSet && properties) {
+      for (const key in properties) {
+        if (Object.hasOwn(properties, key) && !requiredSet.has(key)) {
+          violations.push(`${currentPath()}.required.${key}`);
         }
       }
     }
   }
 
-  for (const key of SCHEMA_MAP_KEYS) {
+  for (const key of SCHEMA_MAP_KEY_LIST) {
     const schemaMap = record[key];
     if (!isRecord(schemaMap)) {
       continue;
     }
-    for (const [entryKey, value] of Object.entries(schemaMap)) {
-      violations.push(...collectStrictSchemaViolations(value, `${path}.${key}.${entryKey}`));
+    for (const entryKey in schemaMap) {
+      if (!Object.hasOwn(schemaMap, entryKey)) {
+        continue;
+      }
+      segments.push(".", key, ".", entryKey);
+      collectStrictSchemaViolations(schemaMap[entryKey], segments, false, violations);
+      segments.length -= 4;
     }
   }
-  for (const key of SCHEMA_NESTED_KEYS) {
+  for (const key of SCHEMA_NESTED_KEY_LIST) {
     const value = record[key];
     if (value && typeof value === "object") {
-      violations.push(...collectStrictSchemaViolations(value, `${path}.${key}`));
+      segments.push(".", key);
+      collectStrictSchemaViolations(value, segments, false, violations);
+      segments.length -= 2;
     }
   }
-
-  return violations;
 }

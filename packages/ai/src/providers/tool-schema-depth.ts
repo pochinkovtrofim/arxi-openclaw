@@ -72,17 +72,22 @@ export function reportToolSchemaTruncation(schema: unknown, toolName?: string): 
   );
 }
 
+const KIND_SCHEMA = 0;
+const KIND_MAP = 1;
+const KIND_ARRAY = 2;
+const KIND_DEPENDENCIES = 3;
+
 export function truncateToolSchemaDepth(schema: unknown, toolName?: string): unknown {
+  if (!schema || typeof schema !== "object") {
+    return schema;
+  }
   const ancestors = new Set<object>();
   let truncated = false;
-  function visit(node: unknown, position: ToolSchemaPosition | undefined): unknown {
-    if (!position) {
-      return node;
-    }
-    if (position.kind === "schema" && wasToolSchemaTruncated(node)) {
+  function visit(node: unknown, kind: number, depth: number): unknown {
+    if (kind === KIND_SCHEMA && wasToolSchemaTruncated(node)) {
       truncated = true;
     }
-    if (position.kind === "schema" && position.depth > MAX_TOOL_SCHEMA_DEPTH) {
+    if (kind === KIND_SCHEMA && depth > MAX_TOOL_SCHEMA_DEPTH) {
       truncated = true;
       return {};
     }
@@ -95,26 +100,68 @@ export function truncateToolSchemaDepth(schema: unknown, toolName?: string): unk
     ancestors.add(node);
     try {
       if (Array.isArray(node)) {
-        let changed = false;
-        const entries = node.map((entry, index) => {
-          const next = visit(entry, toolSchemaChildPosition(position, node, String(index), entry));
-          changed ||= next !== entry;
-          return next;
-        });
-        return changed ? entries : node;
+        let copy: unknown[] | undefined;
+        for (let index = 0; index < node.length; index += 1) {
+          const entry = node[index];
+          let next = entry;
+          if (
+            (typeof entry === "boolean" || (entry !== null && typeof entry === "object")) &&
+            !(kind === KIND_DEPENDENCIES && Array.isArray(entry))
+          ) {
+            next = visit(entry, KIND_SCHEMA, depth + 1);
+          }
+          if (next !== entry) {
+            if (!copy) {
+              copy = node.slice();
+            }
+            copy[index] = next;
+          }
+        }
+        return copy ?? node;
       }
-      let changed = false;
-      const entries = Object.entries(node).map(([key, value]) => {
-        const next = visit(value, toolSchemaChildPosition(position, node, key, value));
-        changed ||= next !== value;
-        return [key, next];
-      });
-      return changed ? Object.fromEntries(entries) : node;
+      const record = node as Record<string, unknown>;
+      let copy: Record<string, unknown> | undefined;
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) {
+          continue;
+        }
+        const value = record[key];
+        let next = value;
+        if (typeof value === "boolean" || (value !== null && typeof value === "object")) {
+          if (kind === KIND_DEPENDENCIES && Array.isArray(value)) {
+            // Dependency arrays list property names, not nested schemas.
+          } else if (kind !== KIND_SCHEMA) {
+            next = visit(value, KIND_SCHEMA, depth + 1);
+          } else if (SCHEMA_MAP_KEYS.has(key) && isRecord(value)) {
+            next = visit(value, key === "dependencies" ? KIND_DEPENDENCIES : KIND_MAP, depth);
+          } else if (SCHEMA_ARRAY_KEYS.has(key) && Array.isArray(value)) {
+            next = visit(value, KIND_ARRAY, depth);
+          } else if (SCHEMA_OBJECT_KEYS.has(key)) {
+            next = visit(value, KIND_SCHEMA, depth + 1);
+          }
+        }
+        if (next !== value) {
+          if (!copy) {
+            copy = { ...record };
+          }
+          if (key === "__proto__") {
+            Object.defineProperty(copy, key, {
+              value: next,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          } else {
+            copy[key] = next;
+          }
+        }
+      }
+      return copy ?? node;
     } finally {
       ancestors.delete(node);
     }
   }
-  const normalized = visit(schema, { kind: "schema", depth: 0 });
+  const normalized = visit(schema, KIND_SCHEMA, 0);
   if (truncated) {
     reportToolSchemaTruncation(schema, toolName);
   }

@@ -226,8 +226,48 @@ function readDiagnosticField(
   return descriptors
     ? descriptors[key]?.value
     : Object.hasOwn(value, key)
-      ? Reflect.get(value, key)
+      ? (value as Record<string, unknown>)[key]
       : undefined;
+}
+
+type DiagnosticKeyMeta = {
+  normalized: string;
+  isCredential: boolean;
+  isPrivateField: boolean;
+  isMediaField: boolean;
+  isMediaPayloadSuffix: boolean;
+  isMediaUrlSuffix: boolean;
+  isMediaArrayIndex: boolean;
+};
+
+const DIAGNOSTIC_KEY_META_MAX_ENTRIES = 4_096;
+const diagnosticKeyMetaCache = new Map<string, DiagnosticKeyMeta>();
+
+function getDiagnosticKeyMeta(key: string): DiagnosticKeyMeta {
+  let meta = diagnosticKeyMetaCache.get(key);
+  if (meta === undefined) {
+    const normalized = normalizeDiagnosticFieldName(key);
+    const isCredential =
+      Boolean(normalized) &&
+      !NON_CREDENTIAL_FIELD_NAMES.has(normalized) &&
+      (normalized === "authorization" ||
+        normalized === "proxyauthorization" ||
+        CREDENTIAL_FIELD_SUFFIX_RE.test(normalized));
+    meta = {
+      normalized,
+      isCredential,
+      isPrivateField: normalized === "b64json",
+      isMediaField: MEDIA_FIELD_NAME_RE.test(normalized) || MEDIA_WRAPPER_NAME_RE.test(key),
+      isMediaPayloadSuffix: MEDIA_PAYLOAD_SUFFIX_RE.test(normalized),
+      isMediaUrlSuffix: MEDIA_URL_SUFFIX_RE.test(normalized),
+      isMediaArrayIndex: MEDIA_ARRAY_INDEX_RE.test(key),
+    };
+    if (diagnosticKeyMetaCache.size >= DIAGNOSTIC_KEY_META_MAX_ENTRIES) {
+      diagnosticKeyMetaCache.clear();
+    }
+    diagnosticKeyMetaCache.set(key, meta);
+  }
+  return meta;
 }
 
 function isDiagnosticMediaPayload(value: object, descriptors?: PropertyDescriptorMap): boolean {
@@ -265,32 +305,36 @@ export type DiagnosticProjectionPolicy = {
   ) => Record<string, unknown>;
 };
 
-function extractDiagnosticMediaField(
-  key: string,
-  normalized: string,
+function extractDiagnosticMediaFieldFromMeta(
+  meta: DiagnosticKeyMeta,
   value: unknown,
   parentMedia: boolean,
 ): DiagnosticMediaField | undefined {
-  const privateField = normalized === "b64json";
-  const mediaField = MEDIA_FIELD_NAME_RE.test(normalized) || MEDIA_WRAPPER_NAME_RE.test(key);
-  const contextualPayload = parentMedia && MEDIA_PAYLOAD_SUFFIX_RE.test(normalized);
-  if (!privateField && !mediaField && !contextualPayload) {
-    return parentMedia &&
-      value !== null &&
-      (typeof value === "object" || MEDIA_ARRAY_INDEX_RE.test(key))
+  const contextualPayload = parentMedia && meta.isMediaPayloadSuffix;
+  if (!meta.isPrivateField && !meta.isMediaField && !contextualPayload) {
+    return parentMedia && value !== null && (typeof value === "object" || meta.isMediaArrayIndex)
       ? { kind: "context" }
       : undefined;
   }
-  if (MEDIA_URL_SUFFIX_RE.test(normalized)) {
+  if (meta.isMediaUrlSuffix) {
     return { kind: "redacted" };
   }
   const encoded = diagnosticBytes(value, true) ?? (typeof value === "string" ? value : undefined);
   if (encoded === undefined) {
-    return { kind: privateField || Array.isArray(value) ? "redacted" : "context" };
+    return { kind: meta.isPrivateField || Array.isArray(value) ? "redacted" : "context" };
   }
   const bytes =
     typeof encoded === "string" ? estimateBase64DecodedBytes(encoded) : encoded.byteLength;
   return { kind: "redacted", bytes, source: encoded };
+}
+
+function extractDiagnosticMediaField(
+  key: string,
+  _normalized: string,
+  value: unknown,
+  parentMedia: boolean,
+): DiagnosticMediaField | undefined {
+  return extractDiagnosticMediaFieldFromMeta(getDiagnosticKeyMeta(key), value, parentMedia);
 }
 
 export function projectDiagnosticValue(
@@ -325,7 +369,9 @@ function projectValue(
     if (typeof value === "string") {
       const projected =
         policy.redactCredentials === false
-          ? value.replace(MEDIA_DATA_URL_RE, "<redacted>")
+          ? value.length >= 20 && value.includes(":") && value.includes(";")
+            ? value.replace(MEDIA_DATA_URL_RE, "<redacted>")
+            : value
           : policy.unbounded
             ? projectDiagnosticText(value, false)
             : redactDiagnosticText(value);
@@ -384,10 +430,6 @@ function projectValue(
     }
     state.changed ||= keys.length > maxKeys;
     seen.add(value);
-    const out = (Array.isArray(value) ? (trusted && !policy.omitField ? value : []) : {}) as Record<
-      string,
-      unknown
-    >;
     let redactValueField = false;
     if (policy.redactCredentials !== false) {
       const name = readDiagnosticField(value, descriptors, "name");
@@ -399,9 +441,33 @@ function projectValue(
           isCredentialFieldName(normalizeDiagnosticFieldName(rawName)) &&
           !isSymbolicTokenizerValue(rawName, readDiagnosticField(value, descriptors, "value")));
     }
+    const recordValue = value as Record<string, unknown>;
     const redactMedia =
       mediaPayload || keys.length > maxKeys || isDiagnosticMediaPayload(value, descriptors);
-    for (const key of descriptors ? Object.keys(descriptors) : keys) {
+    const isArray = Array.isArray(value);
+    let inPlace = false;
+    if (isArray) {
+      inPlace =
+        trusted && !policy.omitField && Object.isExtensible(value) && !Object.isFrozen(value);
+    } else if (
+      trusted &&
+      !policy.omitField &&
+      policy.redactCredentials === false &&
+      !redactMedia &&
+      Object.isExtensible(value) &&
+      !Object.isFrozen(value)
+    ) {
+      inPlace = true;
+      for (const key of keys) {
+        if (typeof key !== "string" || key === "length") {
+          inPlace = false;
+          break;
+        }
+      }
+    }
+    const out = (inPlace ? value : isArray ? [] : {}) as Record<string, unknown>;
+    const iterKeys = descriptors ? Object.keys(descriptors) : keys;
+    for (const key of iterKeys) {
       if (typeof key !== "string" || key === "length") {
         continue;
       }
@@ -418,14 +484,17 @@ function projectValue(
         }
         child = descriptor.value;
       } else {
-        child = Reflect.get(value, key);
+        child = recordValue[key];
       }
-      const normalized = policy.omitField?.(key) ? undefined : normalizeDiagnosticFieldName(key);
+      if (policy.omitField?.(key)) {
+        state.changed = true;
+        continue;
+      }
+      const meta = getDiagnosticKeyMeta(key);
       if (
-        normalized === undefined ||
-        (policy.redactCredentials !== false &&
-          isCredentialFieldName(normalized) &&
-          !isSymbolicTokenizerValue(normalized, child))
+        policy.redactCredentials !== false &&
+        meta.isCredential &&
+        !isSymbolicTokenizerValue(meta.normalized, child)
       ) {
         state.changed = true;
         continue;
@@ -435,15 +504,28 @@ function projectValue(
         state.changed = true;
         continue;
       }
-      const media = extractDiagnosticMediaField(key, normalized, child, redactMedia);
+      const media = extractDiagnosticMediaFieldFromMeta(meta, child, redactMedia);
       if (media?.kind === "redacted") {
         const redacted =
           media.bytes === undefined ? "<redacted>" : { redacted: "<redacted>", bytes: media.bytes };
+        if (inPlace) {
+          delete out[key];
+        }
         Object.assign(out, policy.projectMedia?.(key, media) ?? { [key]: redacted });
         state.changed = true;
         continue;
       }
-      out[key] = projectValue(producerOwned, child, policy, seen, media?.kind === "context", state);
+      const next = projectValue(
+        producerOwned,
+        child,
+        policy,
+        seen,
+        media?.kind === "context",
+        state,
+      );
+      if (!inPlace || next !== child) {
+        out[key] = next;
+      }
     }
     return out;
   } catch {

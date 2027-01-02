@@ -24,6 +24,8 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.preflightStall"), () =
   databaseWork: [] as DatabaseWork[],
   listening: false,
   stateDevice: undefined as string | null | undefined,
+  diskStatsDevice: undefined as string | undefined,
+  diskStatsPattern: undefined as RegExp | undefined,
 }));
 
 function keep<T>(list: T[], item: T): void {
@@ -44,6 +46,24 @@ function resolveStateDevice(): string | null {
   }
 }
 
+function resolveDiskStatsPattern(stateDevice: string): RegExp | undefined {
+  if (state.diskStatsDevice === stateDevice && state.diskStatsPattern) {
+    return state.diskStatsPattern;
+  }
+  const space = stateDevice.indexOf(" ");
+  if (space <= 0) {
+    return undefined;
+  }
+  const major = stateDevice.slice(0, space);
+  const minor = stateDevice.slice(space + 1);
+  const pattern = new RegExp(
+    `(?:^|\\n)[ \\t]*${major}[ \\t]+${minor}[ \\t]+\\S+(?:[ \\t]+\\d+){9}[ \\t]+(\\d+)`,
+  );
+  state.diskStatsDevice = stateDevice;
+  state.diskStatsPattern = pattern;
+  return pattern;
+}
+
 /** Milliseconds the volume holding Ro's state has spent on I/O since boot. */
 function readDiskMs(): number | undefined {
   if (process.platform !== "linux") {
@@ -55,13 +75,15 @@ function readDiskMs(): number | undefined {
   if (state.stateDevice === null) {
     return undefined;
   }
+  const pattern = resolveDiskStatsPattern(state.stateDevice);
+  if (!pattern) {
+    return undefined;
+  }
   try {
-    for (const line of readFileSync("/proc/diskstats", "utf8").split("\n")) {
-      const fields = line.trim().split(/\s+/);
-      if (`${fields[0]} ${fields[1]}` === state.stateDevice) {
-        const busyMs = Number(fields[12]);
-        return Number.isFinite(busyMs) ? busyMs : undefined;
-      }
+    const match = pattern.exec(readFileSync("/proc/diskstats", "utf8"));
+    if (match) {
+      const busyMs = Number(match[1]);
+      return Number.isFinite(busyMs) ? busyMs : undefined;
     }
   } catch {
     // Without the kernel's counters the other causes are still named.

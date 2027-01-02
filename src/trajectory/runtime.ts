@@ -187,6 +187,164 @@ function serializeBoundedTrajectoryEvent(
     limitBytes: TRAJECTORY_RUNTIME_EVENT_MAX_BYTES,
     reason: "trajectory-event-size-limit",
   };
+
+  if (stringify === JSON.stringify) {
+    const prefix = `${JSON.stringify({ ...event, data: undefined }).slice(0, -1)},"data":{`;
+    const prefixBytes = Buffer.byteLength(prefix, "utf8") + 2;
+    type EncodedField = { keyJson: string; json: string | undefined; bytes: number };
+    const encodedOriginal = new Map<string, EncodedField>();
+    const encodePair = (key: string, value: unknown): EncodedField => {
+      const keyJson = JSON.stringify(key);
+      const json = JSON.stringify(value);
+      return {
+        keyJson,
+        json,
+        bytes:
+          json === undefined
+            ? 0
+            : Buffer.byteLength(keyJson, "utf8") + 1 + Buffer.byteLength(json, "utf8"),
+      };
+    };
+    const getOriginalField = (key: string): EncodedField => {
+      let field = encodedOriginal.get(key);
+      if (!field) {
+        field = encodePair(key, originalData[key]);
+        encodedOriginal.set(key, field);
+      }
+      return field;
+    };
+    const encodeDataObject = (data: Record<string, unknown>): string | undefined => {
+      const chosen: EncodedField[] = [];
+      let size = prefixBytes;
+      for (const key of Object.keys(data)) {
+        const value = data[key];
+        const field =
+          Object.hasOwn(originalData, key) && originalData[key] === value
+            ? getOriginalField(key)
+            : encodePair(key, value);
+        if (field.json !== undefined) {
+          size += field.bytes + (chosen.length ? 1 : 0);
+          if (size > TRAJECTORY_RUNTIME_EVENT_MAX_BYTES) {
+            return undefined;
+          }
+          chosen.push(field);
+        }
+      }
+      const parts: string[] = [];
+      for (let index = 0; index < chosen.length; index += 1) {
+        if (index > 0) {
+          parts.push(",");
+        }
+        const field = chosen[index]!;
+        parts.push(field.keyJson, ":", field.json!);
+      }
+      return `${prefix}${parts.join("")}}}`;
+    };
+
+    const reducedData = { ...originalData };
+    const reducedDroppedFields: string[] = [];
+    for (const key of TRAJECTORY_RUNTIME_OVERSIZE_DROP_FIRST_DATA_KEYS) {
+      if (!Object.hasOwn(reducedData, key)) {
+        continue;
+      }
+      delete reducedData[key];
+      reducedDroppedFields.push(key);
+      const reduced = encodeDataObject({
+        ...reducedData,
+        ...baseData,
+        droppedFields: reducedDroppedFields,
+      });
+      if (reduced) {
+        return [{ event, line: reduced }];
+      }
+    }
+
+    const baseFields = Object.entries(baseData).map(([key, value]) => encodePair(key, value));
+    let baseSize = prefixBytes;
+    let baseCount = 0;
+    for (const field of baseFields) {
+      if (field.json !== undefined) {
+        baseSize += field.bytes + (baseCount++ ? 1 : 0);
+      }
+    }
+    if (baseSize > TRAJECTORY_RUNTIME_EVENT_MAX_BYTES) {
+      return undefined;
+    }
+
+    const measureDroppedField = (includeDroppedFields: boolean): EncodedField | undefined => {
+      if (!includeDroppedFields) {
+        return undefined;
+      }
+      const droppedFields = originalDataKeys.filter((key) => !preservedDataKeys.has(key));
+      return droppedFields.length > 0 ? encodePair("droppedFields", droppedFields) : undefined;
+    };
+
+    let preservedBytes = 0;
+    let preservedCount = 0;
+    const fitsWith = (extraBytes: number, extraCount: number, droppedField?: EncodedField) => {
+      let total = baseSize + preservedBytes + extraBytes;
+      const count = baseCount + preservedCount + extraCount;
+      if (droppedField?.json !== undefined) {
+        total += droppedField.bytes + (count > 0 ? 1 : 0);
+      }
+      return total <= TRAJECTORY_RUNTIME_EVENT_MAX_BYTES;
+    };
+
+    let includeDropped = true;
+    if (!fitsWith(0, 0, measureDroppedField(true))) {
+      includeDropped = false;
+      if (!fitsWith(0, 0, undefined)) {
+        return undefined;
+      }
+    }
+
+    for (const key of OVERSIZE_PRESERVED_DATA_KEYS) {
+      if (!Object.hasOwn(originalData, key)) {
+        continue;
+      }
+      const field = getOriginalField(key);
+      const addBytes =
+        field.json === undefined ? 0 : field.bytes + (baseCount + preservedCount > 0 ? 1 : 0);
+      const addCount = field.json === undefined ? 0 : 1;
+      preservedDataKeys.add(key);
+      const dropped = measureDroppedField(true);
+      if (fitsWith(addBytes, addCount, dropped)) {
+        preservedBytes += addBytes;
+        preservedCount += addCount;
+        includeDropped = true;
+        continue;
+      }
+      if (fitsWith(addBytes, addCount, undefined)) {
+        preservedBytes += addBytes;
+        preservedCount += addCount;
+        includeDropped = false;
+        continue;
+      }
+      preservedDataKeys.delete(key);
+    }
+
+    const finalFields: EncodedField[] = [...baseFields];
+    for (const key of OVERSIZE_PRESERVED_DATA_KEYS) {
+      if (preservedDataKeys.has(key)) {
+        finalFields.push(getOriginalField(key));
+      }
+    }
+    const finalDropped = measureDroppedField(includeDropped);
+    if (finalDropped) {
+      finalFields.push(finalDropped);
+    }
+    const parts: string[] = [];
+    for (const field of finalFields) {
+      if (field.json !== undefined) {
+        if (parts.length > 0) {
+          parts.push(",");
+        }
+        parts.push(field.keyJson, ":", field.json);
+      }
+    }
+    return [{ event, line: `${prefix}${parts.join("")}}}` }];
+  }
+
   const reducedData = { ...originalData };
   const reducedDroppedFields: string[] = [];
   for (const key of TRAJECTORY_RUNTIME_OVERSIZE_DROP_FIRST_DATA_KEYS) {
@@ -325,6 +483,9 @@ function limitTrajectoryPayloadValue(
     const key = keys[index]!;
     if (key === "providerReplay") {
       continue;
+    }
+    if (serialization?.stringChars !== undefined) {
+      serialization.stringChars += key.length + 4;
     }
     limited[key] = limitTrajectoryPayloadValue(record[key], depth + 1, seen, serialization);
     if (serialization?.jsonCacheable && key === "__proto__") {

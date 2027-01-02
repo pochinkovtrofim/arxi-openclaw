@@ -4,6 +4,7 @@ import {
   freezeJsonSnapshot,
   freezeTrustedTranscriptJsonTree,
   isDeeplyFrozenPlainData,
+  isKnownDeeplyFrozenPlainData,
 } from "../../shared/immutable-data.js";
 import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import type { SessionTranscriptReadSnapshot } from "./session-history-read.types.js";
@@ -75,6 +76,19 @@ class NativeCloneRequired extends Error {
   }
 }
 
+function setClonedProperty(target: object, key: string, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    (target as Record<string, unknown>)[key] = value;
+  }
+}
+
 export function cloneTranscriptView<T>(
   snapshot: T,
   {
@@ -87,6 +101,61 @@ export function cloneTranscriptView<T>(
 ): T {
   const copies = new Map<object, object>();
   let plain = true;
+  const copyOwnSymbols = (source: object, target: object): void => {
+    const symbols = Object.getOwnPropertySymbols(source);
+    if (symbols.length === 0) {
+      return;
+    }
+    plain = false;
+    for (const key of symbols) {
+      const descriptor = Object.getOwnPropertyDescriptor(source, key);
+      if (descriptor && "value" in descriptor) {
+        Object.defineProperty(target, key, {
+          ...descriptor,
+          value: cloneTrustedPlain(descriptor.value),
+        });
+      }
+    }
+  };
+  const cloneTrustedPlain = (value: unknown): unknown => {
+    if (typeof value === "function" || typeof value === "symbol") {
+      throw new NativeCloneRequired();
+    }
+    if (value === null || typeof value !== "object") {
+      return value;
+    }
+    const existing = copies.get(value);
+    if (existing) {
+      return existing;
+    }
+    const prototype = Object.getPrototypeOf(value);
+    if (Array.isArray(value) && prototype === Array.prototype) {
+      const length = value.length;
+      const result: unknown[] = [];
+      result.length = length;
+      copies.set(value, result);
+      for (let index = 0; index < length; index += 1) {
+        if (Object.hasOwn(value, index)) {
+          result[index] = cloneTrustedPlain(value[index]);
+        }
+      }
+      copyOwnSymbols(value, result);
+      return result;
+    }
+    if (prototype === Object.prototype || prototype === null) {
+      const record = value as Record<string, unknown>;
+      const result: Record<string, unknown> = {};
+      copies.set(value, result);
+      for (const key in record) {
+        if (Object.hasOwn(record, key)) {
+          setClonedProperty(result, key, cloneTrustedPlain(record[key]));
+        }
+      }
+      copyOwnSymbols(value, result);
+      return result;
+    }
+    return copy(value);
+  };
   const copy = (value: unknown): unknown => {
     if (typeof value === "function" || typeof value === "symbol") {
       throw new NativeCloneRequired();
@@ -97,14 +166,22 @@ export function cloneTranscriptView<T>(
     if (isProxy(value)) {
       throw new NativeCloneRequired();
     }
-    if (
-      shareImmutablePayloads &&
-      (isOwnedTranscriptPayload(value) || isDeeplyFrozenPlainData(value))
-    ) {
+    const knownTrusted = isOwnedTranscriptPayload(value) || isKnownDeeplyFrozenPlainData(value);
+    if (shareImmutablePayloads && (knownTrusted || isDeeplyFrozenPlainData(value))) {
       return value;
     }
     if (copies.has(value)) {
       return copies.get(value);
+    }
+    if (knownTrusted) {
+      const prototype = Object.getPrototypeOf(value);
+      if (
+        (Array.isArray(value) && prototype === Array.prototype) ||
+        prototype === Object.prototype ||
+        prototype === null
+      ) {
+        return cloneTrustedPlain(value);
+      }
     }
     const prototype = Object.getPrototypeOf(value);
     if (value instanceof Map && prototype === Map.prototype) {
@@ -134,11 +211,7 @@ export function cloneTranscriptView<T>(
       if (!("value" in descriptor)) {
         throw new NativeCloneRequired();
       }
-      descriptor.value = copy(descriptor.value);
-      descriptor.enumerable = true;
-      descriptor.configurable = true;
-      descriptor.writable = true;
-      Object.defineProperty(result, key, descriptor);
+      setClonedProperty(result, key, copy(descriptor.value));
     }
     for (const key of Object.getOwnPropertySymbols(value)) {
       plain = false;

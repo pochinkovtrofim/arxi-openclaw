@@ -73,6 +73,28 @@ function inferUnionBranchType(schema: Record<string, unknown>): string | undefin
 type SchemaProfile = "compat" | "openapi" | "moonshot";
 const publishedNormalizations = createToolSchemaNormalizationCache<unknown>();
 
+function hasOwnEnumerableKey(record: Record<string, unknown>): boolean {
+  for (const key in record) {
+    if (Object.hasOwn(record, key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function setOwnProperty(record: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(record, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    record[key] = value;
+  }
+}
+
 function normalizeToolSchemaRecursive(
   schema: unknown,
   profile: SchemaProfile | `${SchemaProfile}-map`,
@@ -91,13 +113,18 @@ function normalizeToolSchemaRecursive(
     if (mapProfile) {
       return schema;
     }
-    let changed = false;
-    const normalized = schema.map((entry) => {
+    let copy: unknown[] | undefined;
+    for (let index = 0; index < schema.length; index += 1) {
+      const entry = schema[index];
       const next = normalizeToolSchemaRecursive(entry, profile, 1, inferBranchType);
-      changed ||= next !== entry;
-      return next;
-    });
-    return changed ? normalized : schema;
+      if (next !== entry) {
+        if (!copy) {
+          copy = schema.slice();
+        }
+        copy[index] = next;
+      }
+    }
+    return copy ?? schema;
   }
   if (!isRecord(schema)) {
     return schema;
@@ -107,8 +134,15 @@ function normalizeToolSchemaRecursive(
   let changed = false;
   let hadNullType = false;
   const nullable = profile === "openapi" && record.nullable === true;
-  const entries: Array<[string, unknown]> = [];
-  for (const [key, value] of Object.entries(record)) {
+  let copy: Record<string, unknown> | undefined;
+  let remainingKeys = 0;
+  const ensureCopy = () => (copy ??= { ...record });
+
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) {
+      continue;
+    }
+    const value = record[key];
     if (
       profile === "compat" &&
       value === null &&
@@ -116,15 +150,17 @@ function normalizeToolSchemaRecursive(
     ) {
       hadNullType ||= key === "type";
       changed = true;
+      delete ensureCopy()[key];
       continue;
     }
     if (profile === "openapi") {
       if (key === "nullable" || OPENAPI_SCHEMA_ANNOTATION_KEYS.has(key)) {
         changed = true;
+        delete ensureCopy()[key];
         continue;
       }
+      remainingKeys += 1;
       if (SCHEMA_LITERAL_KEYS.has(key) || key === "components") {
-        entries.push([key, value]);
         continue;
       }
       let next = value;
@@ -133,15 +169,28 @@ function normalizeToolSchemaRecursive(
       } else if (OPENAPI_OBJECT_KEYS.has(key) && isRecord(value)) {
         next = normalizeToolSchemaRecursive(value, profile, 1);
       } else if (OPENAPI_ARRAY_KEYS.has(key) && Array.isArray(value)) {
-        const nextEntries = value.map((entry) => normalizeToolSchemaRecursive(entry, profile, 1));
-        changed ||= nextEntries.some((entry, index) => entry !== value[index]);
-        entries.push([key, nextEntries]);
-        continue;
+        let arrCopy: unknown[] | undefined;
+        for (let index = 0; index < value.length; index += 1) {
+          const entry = value[index];
+          const nextEntry = normalizeToolSchemaRecursive(entry, profile, 1);
+          if (nextEntry !== entry) {
+            if (!arrCopy) {
+              arrCopy = value.slice();
+            }
+            arrCopy[index] = nextEntry;
+          }
+        }
+        if (arrCopy) {
+          next = arrCopy;
+        }
       }
-      changed ||= next !== value;
-      entries.push([key, next]);
+      if (next !== value) {
+        changed = true;
+        setOwnProperty(ensureCopy(), key, next);
+      }
       continue;
     }
+    remainingKeys += 1;
     let next = value;
     if (mapProfile) {
       next = normalizeToolSchemaRecursive(value, mapProfile, 1);
@@ -159,28 +208,32 @@ function normalizeToolSchemaRecursive(
         profile === "moonshot" && (key === "anyOf" || key === "oneOf"),
       );
     }
-    changed ||= next !== value;
-    entries.push([key, next]);
+    if (next !== value) {
+      changed = true;
+      setOwnProperty(ensureCopy(), key, next);
+    }
   }
-  const normalized = Object.fromEntries<unknown>(entries);
 
   if (mapProfile) {
-    return changed ? normalized : schema;
+    return changed && copy ? copy : schema;
   }
 
+  const target = copy ?? record;
+
   if (profile === "moonshot") {
-    if (inferBranchType && !("type" in normalized)) {
-      const type = inferUnionBranchType(normalized);
+    if (inferBranchType && !("type" in target)) {
+      const type = inferUnionBranchType(target);
       if (type) {
-        normalized.type = type;
+        ensureCopy().type = type;
         changed = true;
       }
     }
-    return changed ? normalized : schema;
+    return changed && copy ? copy : schema;
   }
 
   if (profile === "openapi") {
     if (nullable) {
+      const normalized = ensureCopy();
       if ([normalized.allOf, normalized.anyOf, normalized.oneOf].some(Array.isArray)) {
         if (
           (Array.isArray(normalized.anyOf) && normalized.anyOf.some(isNullSchemaLike)) ||
@@ -201,53 +254,56 @@ function normalizeToolSchemaRecursive(
       if (Array.isArray(normalized.enum) && !normalized.enum.includes(null)) {
         normalized.enum = [...normalized.enum, null];
       }
+      return normalized;
     }
-    return changed || nullable ? normalized : schema;
+    return changed && copy ? copy : schema;
   }
 
   if (profile === "compat") {
-    if (Object.keys(normalized).length === 0) {
+    if (remainingKeys === 0) {
       if (depth !== 0) {
         return schema;
       }
       return { type: "object", properties: {}, required: [], additionalProperties: false };
     }
 
+    const current = copy ?? record;
     const hasObjectShapeHints =
-      (normalized.properties &&
-        typeof normalized.properties === "object" &&
-        !Array.isArray(normalized.properties)) ||
-      Array.isArray(normalized.required);
-    const hasArrayShapeHints = "items" in normalized;
-    if (!("type" in normalized) && hasObjectShapeHints !== hasArrayShapeHints) {
-      normalized.type = hasObjectShapeHints ? "object" : "array";
+      (current.properties &&
+        typeof current.properties === "object" &&
+        !Array.isArray(current.properties)) ||
+      Array.isArray(current.required);
+    const hasArrayShapeHints = "items" in current;
+    if (!("type" in current) && hasObjectShapeHints !== hasArrayShapeHints) {
+      ensureCopy().type = hasObjectShapeHints ? "object" : "array";
       changed = true;
-    } else if (hadNullType && !("type" in normalized)) {
-      normalized.type = null;
+    } else if (hadNullType && !("type" in current)) {
+      ensureCopy().type = null;
     }
-    if (normalized.type === "object" && !("properties" in normalized)) {
-      normalized.properties = {};
+    if ((copy ?? record).type === "object" && !("properties" in (copy ?? record))) {
+      ensureCopy().properties = {};
       changed = true;
     }
   }
 
+  const finalTarget = copy ?? record;
   const hasEmptyProperties =
-    isRecord(normalized.properties) && Object.keys(normalized.properties).length === 0;
+    isRecord(finalTarget.properties) && !hasOwnEnumerableKey(finalTarget.properties);
 
-  if (normalized.type === "object" && !Array.isArray(normalized.required) && hasEmptyProperties) {
-    normalized.required = [];
+  if (finalTarget.type === "object" && !Array.isArray(finalTarget.required) && hasEmptyProperties) {
+    ensureCopy().required = [];
     changed = true;
   }
   if (
-    normalized.type === "object" &&
+    (copy ?? record).type === "object" &&
     hasEmptyProperties &&
-    !("additionalProperties" in normalized)
+    !("additionalProperties" in (copy ?? record))
   ) {
-    normalized.additionalProperties = false;
+    ensureCopy().additionalProperties = false;
     changed = true;
   }
 
-  return changed ? normalized : schema;
+  return changed && copy ? copy : schema;
 }
 
 export function normalizeToolSchema(

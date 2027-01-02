@@ -31,6 +31,7 @@ import {
 import type { SessionEntry as SessionMetadata } from "../../config/sessions/types.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
+import { isKnownDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 import {
   buildSessionTree,
   isIndexedSessionEntry,
@@ -78,6 +79,25 @@ import {
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
 } from "./session-manager-view-types.js";
+
+const historyGuardEntryBytesCache = new WeakMap<object, number>();
+
+function measureHistoryGuardEntryBytes(entry: unknown): number {
+  if (
+    entry &&
+    typeof entry === "object" &&
+    (isOwnedTranscriptPayload(entry) || isKnownDeeplyFrozenPlainData(entry))
+  ) {
+    const cached = historyGuardEntryBytesCache.get(entry);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const measured = Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
+    historyGuardEntryBytesCache.set(entry, measured);
+    return measured;
+  }
+  return Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
+}
 
 function matchesCacheTtlContext(
   data: { provider?: unknown; modelId?: unknown } | undefined,
@@ -740,7 +760,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
       events = 0;
     }
     for (let index = start; index < branch.length; index++) {
-      bytes += Buffer.byteLength(JSON.stringify(this.byId.get(branch[index]!.id)), "utf8") + 1;
+      bytes += measureHistoryGuardEntryBytes(this.byId.get(branch[index]!.id));
       events++;
     }
     this.historyGuardSnapshot = {
