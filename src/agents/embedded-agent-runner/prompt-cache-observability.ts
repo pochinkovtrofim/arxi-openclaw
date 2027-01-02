@@ -4,8 +4,7 @@ import {
   splitSystemPromptCacheBoundary,
 } from "@openclaw/ai/internal/shared";
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
-import { stableStringify } from "@openclaw/normalization-core";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { sha256Hex, sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import type { ContextEnginePromptCacheObservationChange as PromptCacheChange } from "../../context-engine/types.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import type { Message } from "../../llm/types.js";
@@ -201,7 +200,7 @@ export function collectPromptCacheTools(
           getPublishedRuntimeToolInputSchema(parameters)?.canonicalFingerprint ??
           toolSchemaFingerprints.get(parameters);
         if (!schemaDigest) {
-          schemaDigest = sha256Hex(stableStringify(parameters));
+          schemaDigest = sha256StableValue(parameters).digest;
           toolSchemaFingerprints.set(parameters, schemaDigest);
         }
       }
@@ -298,7 +297,7 @@ export function beginPromptCacheObservation(
           ),
         }
       : {}),
-    toolDigest: sha256Hex(stableStringify(tools)),
+    toolDigest: sha256StableValue(tools).digest,
     toolCount: tools.length,
     tools,
   };

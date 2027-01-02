@@ -26,6 +26,8 @@ export const SCHEMA_OBJECT_KEYS = new Set([
 
 export const SCHEMA_ARRAY_KEYS = new Set(["allOf", "anyOf", "items", "oneOf", "prefixItems"]);
 export const SCHEMA_NESTED_KEYS = new Set([...SCHEMA_OBJECT_KEYS, ...SCHEMA_ARRAY_KEYS].toSorted());
+export const SCHEMA_MAP_KEY_LIST: readonly string[] = [...SCHEMA_MAP_KEYS];
+export const SCHEMA_NESTED_KEY_LIST: readonly string[] = [...SCHEMA_NESTED_KEYS];
 
 export function walkSchemaValue(
   schema: unknown,

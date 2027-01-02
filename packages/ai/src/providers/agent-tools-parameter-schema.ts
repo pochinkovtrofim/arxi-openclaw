@@ -166,22 +166,41 @@ function mergePropertySchemas(
 
 type ArrayItemsMode = "add" | "omit" | "normalize";
 
+function hasOwnEnumerableKey(record: Record<string, unknown>): boolean {
+  for (const key in record) {
+    if (Object.hasOwn(record, key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unknown {
   if (Array.isArray(schema)) {
     if (mode === "add") {
       return schema;
     }
-    const entries = schema.map((entry) => normalizeArraySchemaItems(entry, "omit"));
-    return entries.some((entry, index) => entry !== schema[index]) ? entries : schema;
+    let copy: unknown[] | undefined;
+    for (let index = 0; index < schema.length; index += 1) {
+      const entry = schema[index];
+      const next = normalizeArraySchemaItems(entry, "omit");
+      if (next !== entry) {
+        if (!copy) {
+          copy = schema.slice();
+        }
+        copy[index] = next;
+      }
+    }
+    return copy ?? schema;
   }
   if (!isSchemaRecord(schema)) {
     return schema;
   }
 
   const missingItems = mode !== "omit" && schema.type === "array" && schema.items === undefined;
-  let changed = missingItems;
-  const normalized: Record<string, unknown> = { ...schema };
+  let normalized: Record<string, unknown> | undefined;
   if (missingItems) {
+    normalized = { ...schema };
     if (mode === "add") {
       normalized.items = {};
     } else {
@@ -194,29 +213,56 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
     if (!Array.isArray(value)) {
       return normalizeArraySchemaItems(value, valueMode);
     }
-    const entries = value.map((entry) => normalizeArraySchemaItems(entry, valueMode));
-    return entries.some((entry, index) => entry !== value[index]) ? entries : value;
+    let copy: unknown[] | undefined;
+    for (let index = 0; index < value.length; index += 1) {
+      const entry = value[index];
+      const next = normalizeArraySchemaItems(entry, valueMode);
+      if (next !== entry) {
+        if (!copy) {
+          copy = value.slice();
+        }
+        copy[index] = next;
+      }
+    }
+    return copy ?? value;
   };
-  for (const [key, value] of Object.entries(normalized)) {
+  for (const key in schema) {
+    if (!Object.hasOwn(schema, key)) {
+      continue;
+    }
+    if (missingItems && key === "items") {
+      continue;
+    }
+    const value = schema[key];
     if (
       mode !== "add" &&
       key === "items" &&
       allowsArray &&
       isSchemaRecord(value) &&
-      Object.keys(value).length === 0
+      !hasOwnEnumerableKey(value)
     ) {
+      normalized ??= { ...schema };
       delete normalized.items;
-      changed = true;
       continue;
     }
     let next = value;
     if (SCHEMA_MAP_KEYS.has(key) && isSchemaRecord(value)) {
-      const entries = Object.entries(value);
-      for (const entry of entries) {
-        entry[1] = normalizeArraySchemaItems(entry[1], mode);
+      let mapCopy: Record<string, unknown> | undefined;
+      for (const entryKey in value) {
+        if (!Object.hasOwn(value, entryKey)) {
+          continue;
+        }
+        const entryVal = value[entryKey];
+        const nextEntry = normalizeArraySchemaItems(entryVal, mode);
+        if (nextEntry !== entryVal) {
+          if (!mapCopy) {
+            mapCopy = { ...value };
+          }
+          setOwnSchemaProperty(mapCopy, entryKey, nextEntry);
+        }
       }
-      if (entries.some(([entryKey, entry]) => entry !== value[entryKey])) {
-        next = Object.fromEntries(entries);
+      if (mapCopy) {
+        next = mapCopy;
       }
     } else if (SCHEMA_OBJECT_KEYS.has(key) || SCHEMA_ARRAY_KEYS.has(key)) {
       const valueMode = SCHEMA_OBJECT_KEYS.has(key) || Array.isArray(value) ? mode : "add";
@@ -225,11 +271,11 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
       }
     }
     if (next !== value) {
+      normalized ??= { ...schema };
       setOwnSchemaProperty(normalized, key, next);
-      changed = true;
     }
   }
-  return changed ? normalized : schema;
+  return normalized ?? schema;
 }
 
 export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSchemaOptions) {
@@ -318,7 +364,7 @@ function normalizeToolParameterSchemaForPolicy(
   const inlinedSchema = normalizeToolSchema(
     policy.preserveRefs && canPreserveRootSchemaRefs(boundedSchema)
       ? boundedSchema
-      : inlineLocalToolSchemaRefs(boundedSchema, toolName),
+      : inlineLocalToolSchemaRefs(boundedSchema, toolName, { alreadyDepthBounded: true }),
     "openapi",
   );
   const rememberResult = (normalized: TSchema): TSchema => {

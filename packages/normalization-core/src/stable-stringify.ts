@@ -3,11 +3,50 @@ type StableStringWriter = (chunk: string) => void;
 
 const preserveString = (value: string) => value;
 
+function serializePrimitive(
+  value: unknown,
+  normalizeString: StableStringNormalizer,
+): string | undefined {
+  if (value === null) {
+    return "null";
+  }
+  if (value === undefined) {
+    return "undefined";
+  }
+  const type = typeof value;
+  if (type === "string") {
+    return JSON.stringify(
+      normalizeString === preserveString ? (value as string) : normalizeString(value as string),
+    );
+  }
+  if (type === "number") {
+    return Number.isFinite(value) ? String(value) : JSON.stringify(String(value));
+  }
+  if (type === "boolean") {
+    return value ? "true" : "false";
+  }
+  if (type === "bigint") {
+    return JSON.stringify(value.toString());
+  }
+  if (type !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  return undefined;
+}
+
 export function stableStringify(
   value: unknown,
   normalizeString: StableStringNormalizer = preserveString,
 ): string {
-  return stringifyStableValue(value, new WeakSet(), normalizeString);
+  const primitive = serializePrimitive(value, normalizeString);
+  if (primitive !== undefined) {
+    return primitive;
+  }
+  const parts: string[] = [];
+  writeStableValue(value as object, new WeakSet(), normalizeString, (chunk) => {
+    parts.push(chunk);
+  });
+  return parts.join("");
 }
 
 export function writeStableStringify(
@@ -15,50 +54,62 @@ export function writeStableStringify(
   write: StableStringWriter,
   normalizeString: StableStringNormalizer = preserveString,
 ): void {
-  write(stringifyStableValue(value, new WeakSet(), normalizeString, write));
+  const primitive = serializePrimitive(value, normalizeString);
+  if (primitive !== undefined) {
+    write(primitive);
+    return;
+  }
+  writeStableValue(value as object, new WeakSet(), normalizeString, write);
 }
 
-function stringifyStableValue(
+function stringifyNested(
   value: unknown,
   stack: WeakSet<object>,
   normalizeString: StableStringNormalizer,
-  write?: StableStringWriter,
 ): string {
-  if (value === null || value === undefined) {
-    return String(value);
+  const primitive = serializePrimitive(value, normalizeString);
+  if (primitive !== undefined) {
+    return primitive;
   }
-  if (typeof value === "number" && !Number.isFinite(value)) {
-    return JSON.stringify(String(value));
-  }
-  if (typeof value === "bigint") {
-    return JSON.stringify(value.toString());
-  }
-  if (typeof value === "string") {
-    return JSON.stringify(normalizeString(value));
-  }
-  if (typeof value !== "object") {
-    return JSON.stringify(value) ?? "null";
-  }
+  const parts: string[] = [];
+  writeStableValue(value as object, stack, normalizeString, (chunk) => {
+    parts.push(chunk);
+  });
+  return parts.join("");
+}
+
+function writeStableValue(
+  value: object,
+  stack: WeakSet<object>,
+  normalizeString: StableStringNormalizer,
+  write: StableStringWriter,
+): void {
   if (stack.has(value)) {
-    return JSON.stringify("[Circular]");
+    write('"[Circular]"');
+    return;
   }
 
   stack.add(value);
   try {
     if (value instanceof Date) {
-      return `Date(${Number.isNaN(value.getTime()) ? "null" : JSON.stringify(normalizeString(value.toISOString()))})`;
+      write(
+        `Date(${Number.isNaN(value.getTime()) ? "null" : JSON.stringify(normalizeString(value.toISOString()))})`,
+      );
+      return;
     }
     if (value instanceof RegExp) {
-      return `RegExp(${JSON.stringify(normalizeString(value.toString()))})`;
+      write(`RegExp(${JSON.stringify(normalizeString(value.toString()))})`);
+      return;
     }
     if (value instanceof Set || value instanceof Map) {
       const entries = Array.from(value, (entry: unknown) =>
-        stringifyStableValue(entry, stack, normalizeString),
+        stringifyNested(entry, stack, normalizeString),
       ).toSorted(compareStableStrings);
-      return `${value instanceof Set ? "Set" : "Map"}([${entries.join(",")}])`;
+      write(`${value instanceof Set ? "Set" : "Map"}([${entries.join(",")}])`);
+      return;
     }
     if (value instanceof Error || value instanceof Uint8Array) {
-      return stringifyStableValue(
+      writeStableValue(
         value instanceof Error
           ? { name: value.name, message: value.message, stack: value.stack }
           : { type: "Uint8Array", data: encodeBase64(value) },
@@ -66,54 +117,70 @@ function stringifyStableValue(
         normalizeString,
         write,
       );
+      return;
     }
     if (Array.isArray(value)) {
-      if (write) {
-        write("[");
-        let separator = "";
-        for (const entry of value) {
-          write(separator);
-          write(stringifyStableValue(entry, stack, normalizeString, write));
-          separator = ",";
+      write("[");
+      for (let index = 0; index < value.length; index += 1) {
+        if (index > 0) {
+          write(",");
         }
-        write("]");
-        return "";
+        const entry = value[index];
+        const primitive = serializePrimitive(entry, normalizeString);
+        if (primitive !== undefined) {
+          write(primitive);
+        } else {
+          writeStableValue(entry as object, stack, normalizeString, write);
+        }
       }
-      return `[${Array.from(value, (entry: unknown) => stringifyStableValue(entry, stack, normalizeString)).join(",")}]`;
+      write("]");
+      return;
     }
     const record = value as Record<string, unknown>;
     const keys = Object.keys(record);
-    const fields: Array<string | { key: string; normalizedKey: string }> =
-      normalizeString === preserveString
-        ? keys.sort() // oxlint-disable-line unicorn/no-array-sort -- keys is a private array.
-        : keys
-            .map((key) => ({ key, normalizedKey: normalizeString(key) }))
-            // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private entry array.
-            .sort((left, right) => {
-              const normalizedOrder = compareStableStrings(left.normalizedKey, right.normalizedKey);
-              return normalizedOrder || compareStableStrings(left.key, right.key);
-            });
-    write?.("{");
-    const serializedFields: string[] = normalizeString === preserveString ? keys : [];
-    let separator = "";
-    let fieldIndex = 0;
-    for (const field of fields) {
-      const key = typeof field === "string" ? field : field.key;
-      const prefix = `${JSON.stringify(typeof field === "string" ? field : field.normalizedKey)}:`;
-      if (write) {
-        write(`${separator}${prefix}`);
-        write(stringifyStableValue(record[key], stack, normalizeString, write));
-        separator = ",";
-      } else {
-        serializedFields[fieldIndex++] =
-          `${prefix}${stringifyStableValue(record[key], stack, normalizeString)}`;
+    write("{");
+    if (normalizeString === preserveString) {
+      if (keys.length > 1) {
+        keys.sort(); // oxlint-disable-line unicorn/no-array-sort -- keys is a private array.
+      }
+      let first = true;
+      for (const key of keys) {
+        write(first ? `${JSON.stringify(key)}:` : `,${JSON.stringify(key)}:`);
+        first = false;
+        const member = record[key];
+        const primitive = serializePrimitive(member, normalizeString);
+        if (primitive !== undefined) {
+          write(primitive);
+        } else {
+          writeStableValue(member as object, stack, normalizeString, write);
+        }
+      }
+    } else {
+      const fields = keys
+        .map((key) => ({ key, normalizedKey: normalizeString(key) }))
+        // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private entry array.
+        .sort((left, right) => {
+          const normalizedOrder = compareStableStrings(left.normalizedKey, right.normalizedKey);
+          return normalizedOrder || compareStableStrings(left.key, right.key);
+        });
+      let first = true;
+      for (const field of fields) {
+        write(
+          first
+            ? `${JSON.stringify(field.normalizedKey)}:`
+            : `,${JSON.stringify(field.normalizedKey)}:`,
+        );
+        first = false;
+        const member = record[field.key];
+        const primitive = serializePrimitive(member, normalizeString);
+        if (primitive !== undefined) {
+          write(primitive);
+        } else {
+          writeStableValue(member as object, stack, normalizeString, write);
+        }
       }
     }
-    if (write) {
-      write("}");
-      return "";
-    }
-    return `{${serializedFields.join(",")}}`;
+    write("}");
   } finally {
     stack.delete(value);
   }

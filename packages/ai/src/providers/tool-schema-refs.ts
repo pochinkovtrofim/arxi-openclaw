@@ -15,12 +15,16 @@ export function setOwnSchemaProperty(
   key: string,
   value: unknown,
 ): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    return;
+  }
+  target[key] = value;
 }
 
 export type SchemaDefs = {
@@ -111,7 +115,7 @@ function inlineLocalSchemaRefsWithDefs(
   schema: unknown,
   defs: SchemaDefs | undefined,
   refStack: Set<string> | undefined,
-  state: { unresolvedLocalRefs: boolean; truncated: boolean },
+  state: { unresolvedLocalRefs: boolean; truncated: boolean; inlinedRef: boolean },
   rootDocument: unknown,
   depth = 0,
 ): unknown {
@@ -120,9 +124,26 @@ function inlineLocalSchemaRefsWithDefs(
     return {};
   }
   if (Array.isArray(schema)) {
-    return schema.map((entry) =>
-      inlineLocalSchemaRefsWithDefs(entry, defs, refStack, state, rootDocument, depth + 1),
-    );
+    let copied: unknown[] | undefined;
+    for (let index = 0; index < schema.length; index += 1) {
+      const entry = schema[index];
+      const next = inlineLocalSchemaRefsWithDefs(
+        entry,
+        defs,
+        refStack,
+        state,
+        rootDocument,
+        depth + 1,
+      );
+      if (copied) {
+        copied[index] = next;
+      } else if (next !== entry) {
+        copied = schema.slice(0, index);
+        copied.length = schema.length;
+        copied[index] = next;
+      }
+    }
+    return copied ?? schema;
   }
 
   if (!isSchemaRecord(schema)) {
@@ -134,6 +155,7 @@ function inlineLocalSchemaRefsWithDefs(
 
   if (refValue) {
     if (refStack?.has(refValue)) {
+      state.inlinedRef = true;
       return {};
     }
     const resolved = tryResolveLocalRef(refValue, nextDefs, rootDocument);
@@ -143,6 +165,7 @@ function inlineLocalSchemaRefsWithDefs(
       }
       return { ...obj };
     }
+    state.inlinedRef = true;
     const nextRefStack = new Set(refStack);
     nextRefStack.add(refValue);
     const inlined = inlineLocalSchemaRefsWithDefs(
@@ -164,28 +187,75 @@ function inlineLocalSchemaRefsWithDefs(
     return result;
   }
 
-  const result: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (key === "$defs" || key === "definitions" || key === "components") {
+  let result: Record<string, unknown> | undefined;
+  let droppedDefs = false;
+  const ensureResult = (stopBeforeKey: string): Record<string, unknown> => {
+    if (result) {
+      return result;
+    }
+    result = {};
+    for (const prevKey in obj) {
+      if (!Object.hasOwn(obj, prevKey)) {
+        continue;
+      }
+      if (prevKey === stopBeforeKey) {
+        break;
+      }
+      if (prevKey === "$defs" || prevKey === "definitions" || prevKey === "components") {
+        continue;
+      }
+      setOwnSchemaProperty(result, prevKey, obj[prevKey]);
+    }
+    return result;
+  };
+  for (const key in obj) {
+    if (!Object.hasOwn(obj, key)) {
       continue;
     }
+    if (key === "$defs" || key === "definitions" || key === "components") {
+      droppedDefs = true;
+      ensureResult(key);
+      continue;
+    }
+    const value = obj[key];
     let next = value;
     if (SCHEMA_MAP_KEYS.has(key) && isSchemaRecord(value)) {
-      const entries = Object.entries(value);
-      for (const entry of entries) {
-        if (key === "dependencies" && Array.isArray(entry[1])) {
+      let nextMap: Record<string, unknown> | undefined;
+      for (const entryKey in value) {
+        if (!Object.hasOwn(value, entryKey)) {
           continue;
         }
-        entry[1] = inlineLocalSchemaRefsWithDefs(
-          entry[1],
-          nextDefs,
-          refStack,
-          state,
-          rootDocument,
-          depth + 1,
-        );
+        const entryVal = value[entryKey];
+        let nextEntry = entryVal;
+        if (!(key === "dependencies" && Array.isArray(entryVal))) {
+          nextEntry = inlineLocalSchemaRefsWithDefs(
+            entryVal,
+            nextDefs,
+            refStack,
+            state,
+            rootDocument,
+            depth + 1,
+          );
+        }
+        if (nextMap) {
+          setOwnSchemaProperty(nextMap, entryKey, nextEntry);
+        } else if (nextEntry !== entryVal) {
+          nextMap = {};
+          for (const prevEntryKey in value) {
+            if (!Object.hasOwn(value, prevEntryKey)) {
+              continue;
+            }
+            if (prevEntryKey === entryKey) {
+              break;
+            }
+            setOwnSchemaProperty(nextMap, prevEntryKey, value[prevEntryKey]);
+          }
+          setOwnSchemaProperty(nextMap, entryKey, nextEntry);
+        }
       }
-      next = Object.fromEntries(entries);
+      if (nextMap) {
+        next = nextMap;
+      }
     } else if (SCHEMA_OBJECT_KEYS.has(key) && isSchemaRecord(value)) {
       next = inlineLocalSchemaRefsWithDefs(
         value,
@@ -196,24 +266,51 @@ function inlineLocalSchemaRefsWithDefs(
         depth + 1,
       );
     } else if (SCHEMA_ARRAY_KEYS.has(key) && Array.isArray(value)) {
-      next = value.map((entry) =>
-        inlineLocalSchemaRefsWithDefs(entry, nextDefs, refStack, state, rootDocument, depth + 1),
-      );
+      let nextArr: unknown[] | undefined;
+      for (let index = 0; index < value.length; index += 1) {
+        const entry = value[index];
+        const nextEntry = inlineLocalSchemaRefsWithDefs(
+          entry,
+          nextDefs,
+          refStack,
+          state,
+          rootDocument,
+          depth + 1,
+        );
+        if (nextArr) {
+          nextArr[index] = nextEntry;
+        } else if (nextEntry !== entry) {
+          nextArr = value.slice(0, index);
+          nextArr.length = value.length;
+          nextArr[index] = nextEntry;
+        }
+      }
+      if (nextArr) {
+        next = nextArr;
+      }
     }
-    setOwnSchemaProperty(result, key, next);
+    if (result) {
+      setOwnSchemaProperty(result, key, next);
+    } else if (next !== value) {
+      setOwnSchemaProperty(ensureResult(key), key, next);
+    }
   }
-  if (state.unresolvedLocalRefs) {
+  if (result && droppedDefs && state.unresolvedLocalRefs) {
     for (const key of ["$defs", "definitions", "components"]) {
       if (key in obj) {
         result[key] = obj[key];
       }
     }
   }
-  return result;
+  return result ?? obj;
 }
 
-export function inlineLocalToolSchemaRefs(schema: unknown, toolName?: string): unknown {
-  const state = { unresolvedLocalRefs: false, truncated: false };
+export function inlineLocalToolSchemaRefs(
+  schema: unknown,
+  toolName?: string,
+  options?: { alreadyDepthBounded?: boolean },
+): unknown {
+  const state = { unresolvedLocalRefs: false, truncated: false, inlinedRef: false };
   // SAFETY: Objects, including legacy array roots, can carry definition-table keys.
   const schemaRecord = schema as Record<string, unknown>;
   const normalized = inlineLocalSchemaRefsWithDefs(
@@ -223,7 +320,10 @@ export function inlineLocalToolSchemaRefs(schema: unknown, toolName?: string): u
     state,
     schema,
   );
-  const bounded = truncateToolSchemaDepth(normalized);
+  const bounded =
+    options?.alreadyDepthBounded && !state.inlinedRef
+      ? normalized
+      : truncateToolSchemaDepth(normalized);
   if (state.truncated || bounded !== normalized) {
     reportToolSchemaTruncation(schema, toolName);
   }

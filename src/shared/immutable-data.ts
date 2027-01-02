@@ -3,10 +3,20 @@ import { isOwnedTranscriptPayload } from "./transcript-payload-ownership.js";
 
 const MAX_FROZEN_PLAIN_DATA_ADMISSIONS = 256 * 1024;
 let deeplyFrozenPlainData = new WeakSet<object>();
+let previousDeeplyFrozenPlainData = new WeakSet<object>();
 let frozenPlainDataAdmissions = 0;
+
+function hasFrozenPlainData(value: object): boolean {
+  return deeplyFrozenPlainData.has(value) || previousDeeplyFrozenPlainData.has(value);
+}
+
+export function isKnownDeeplyFrozenPlainData(value: object): boolean {
+  return hasFrozenPlainData(value);
+}
 
 function boundFrozenPlainData(root: object): void {
   if (frozenPlainDataAdmissions > MAX_FROZEN_PLAIN_DATA_ADMISSIONS) {
+    previousDeeplyFrozenPlainData = deeplyFrozenPlainData;
     deeplyFrozenPlainData = new WeakSet([root]);
     frozenPlainDataAdmissions = 1;
   }
@@ -28,7 +38,7 @@ function inspectPlainData(value: unknown, freeze: boolean, requireFrozen = true)
   if (!value || typeof value !== "object") {
     return typeof value !== "function";
   }
-  if (deeplyFrozenPlainData.has(value)) {
+  if (hasFrozenPlainData(value)) {
     return true;
   }
   if (!freeze && requireFrozen && (isProxy(value) || !Object.isFrozen(value))) {
@@ -63,7 +73,7 @@ function inspectPlainData(value: unknown, freeze: boolean, requireFrozen = true)
         plain = false;
         continue;
       }
-      if (member && typeof member === "object" && !deeplyFrozenPlainData.has(member)) {
+      if (member && typeof member === "object" && !hasFrozenPlainData(member)) {
         pending.push(member);
       }
     }
@@ -104,7 +114,7 @@ export function freezeTrustedTranscriptJsonTree<T>(value: T): T {
 
 function freezeTrustedJson<T>(value: T, transcriptTree: boolean): T {
   const known = (candidate: object) =>
-    deeplyFrozenPlainData.has(candidate) || (transcriptTree && isOwnedTranscriptPayload(candidate));
+    hasFrozenPlainData(candidate) || (transcriptTree && isOwnedTranscriptPayload(candidate));
   if (!value || typeof value !== "object" || known(value)) {
     return value;
   }

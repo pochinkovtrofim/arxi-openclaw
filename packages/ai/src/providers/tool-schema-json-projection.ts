@@ -2,6 +2,7 @@ import { types as utilTypes } from "node:util";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord as isJsonObject } from "@openclaw/normalization-core/record-coerce";
+import { getAiTransportHost } from "../host.js";
 import { SCHEMA_MAP_KEYS } from "./schema-walk.js";
 import {
   MAX_TOOL_SCHEMA_DEPTH,
@@ -84,6 +85,7 @@ export function publishRuntimeToolInputSchema(
   }
   Object.freeze(projection.violations);
   Object.freeze(projection);
+  getAiTransportHost().immutableData?.freezeJsonSnapshot(projection.schema);
   let fingerprint: string | undefined;
   let canonicalFingerprint: string | undefined;
   let compactHints: PublishedRuntimeToolInputSchema["compactHints"] | undefined;

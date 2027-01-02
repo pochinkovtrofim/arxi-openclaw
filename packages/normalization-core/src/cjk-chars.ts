@@ -2,8 +2,38 @@ export const CHARS_PER_TOKEN_ESTIMATE = 4;
 
 export type StringCharBudgetOptions = { minimumRawWeight?: number };
 const DEFAULT_BUDGET_OPTIONS: StringCharBudgetOptions = {};
-const TOKEN_PRESSURE_RUN_RE = /[A-Za-z0-9+/_=-]{16,}|\b[0-9]+\b|[{}[\]:,]/g;
-const TOKEN_PRESSURE_PART_RE = /[A-Za-z]+|[0-9]{1,3}|[^A-Za-z0-9]/y;
+const TOKEN_CHAR_DIGIT = 1;
+const TOKEN_CHAR_LETTER = 2;
+const TOKEN_CHAR_RUN_PUNCT = 4;
+const TOKEN_CHAR_RUN = TOKEN_CHAR_DIGIT | TOKEN_CHAR_LETTER | TOKEN_CHAR_RUN_PUNCT;
+const TOKEN_CHAR_WORD = 8;
+const TOKEN_CHAR_JSON_PUNCT = 16;
+
+const TOKEN_CHAR_CLASS: Uint8Array = /* @__PURE__ */ (() => {
+  const table = new Uint8Array(128);
+  for (let code = 48; code <= 57; code += 1) {
+    table[code] = TOKEN_CHAR_DIGIT | TOKEN_CHAR_WORD;
+  }
+  for (let code = 65; code <= 90; code += 1) {
+    table[code] = TOKEN_CHAR_LETTER | TOKEN_CHAR_WORD;
+  }
+  for (let code = 97; code <= 122; code += 1) {
+    table[code] = TOKEN_CHAR_LETTER | TOKEN_CHAR_WORD;
+  }
+  table[95] = TOKEN_CHAR_RUN_PUNCT | TOKEN_CHAR_WORD; // _
+  table[43] = TOKEN_CHAR_RUN_PUNCT; // +
+  table[47] = TOKEN_CHAR_RUN_PUNCT; // /
+  table[61] = TOKEN_CHAR_RUN_PUNCT; // =
+  table[45] = TOKEN_CHAR_RUN_PUNCT; // -
+  table[123] = TOKEN_CHAR_JSON_PUNCT; // {
+  table[125] = TOKEN_CHAR_JSON_PUNCT; // }
+  table[91] = TOKEN_CHAR_JSON_PUNCT; // [
+  table[93] = TOKEN_CHAR_JSON_PUNCT; // ]
+  table[58] = TOKEN_CHAR_JSON_PUNCT; // :
+  table[44] = TOKEN_CHAR_JSON_PUNCT; // ,
+  return table;
+})();
+
 const ASCII_RUN_OR_NON_ASCII_CODE_POINT_RE = /[\p{ASCII}]+|[^\p{ASCII}]/gu;
 
 const WEIGHTED_CJK_RANGES = [
@@ -151,60 +181,106 @@ export function estimateStringTokenPressure(
   charsPerToken = CHARS_PER_TOKEN_ESTIMATE,
 ) {
   let tokens = estimateStringChars(text) / charsPerToken;
-  TOKEN_PRESSURE_RUN_RE.lastIndex = 0;
-  let previousEnd = 0;
-  while (TOKEN_PRESSURE_RUN_RE.test(text)) {
-    const end = TOKEN_PRESSURE_RUN_RE.lastIndex;
-    let start = end;
-    let numericStart = end;
-    let hasLetter = false;
-    let hasDigit = false;
-    while (start > previousEnd) {
-      const code = text.charCodeAt(start - 1);
-      const digit = code >= 48 && code <= 57;
-      const letter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-      if (
-        !digit &&
-        !letter &&
-        code !== 43 &&
-        code !== 47 &&
-        code !== 95 &&
-        code !== 61 &&
-        code !== 45
-      ) {
+  const len = text.length;
+  const punctDelta = Math.max(0, 1 - 1 / charsPerToken);
+  const singlePartTokens = Math.ceil(1 / charsPerToken);
+  const digit3Tokens = Math.ceil(3 / charsPerToken);
+  let i = 0;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    const cls = code < 128 ? (TOKEN_CHAR_CLASS[code] ?? 0) : 0;
+    if (cls & TOKEN_CHAR_JSON_PUNCT) {
+      tokens += punctDelta;
+      i += 1;
+      continue;
+    }
+    if ((cls & TOKEN_CHAR_RUN) === 0) {
+      i += 1;
+      continue;
+    }
+    let end = i + 1;
+    let seen = cls;
+    while (end < len) {
+      const nextCode = text.charCodeAt(end);
+      const nextCls = nextCode < 128 ? (TOKEN_CHAR_CLASS[nextCode] ?? 0) : 0;
+      if ((nextCls & TOKEN_CHAR_RUN) === 0) {
         break;
       }
-      start--;
-      hasLetter ||= letter;
-      hasDigit ||= digit;
-      if (digit && numericStart === start + 1) {
-        numericStart = start;
-      }
+      seen |= nextCls;
+      end += 1;
     }
-    previousEnd = end;
-    if (start === end) {
-      start--;
-    } else if (end - start < 16) {
-      start = numericStart;
-    }
-    const length = end - start;
-    let denseTokens = 0;
-    if (numericStart === start) {
-      denseTokens = Math.ceil(length / 3);
-    } else if (length === 1) {
-      denseTokens = 1;
-    } else {
-      if (length < 64 && !(hasLetter && hasDigit)) {
+    const runLen = end - i;
+    if (runLen >= 16) {
+      let denseTokens = 0;
+      if ((seen & (TOKEN_CHAR_LETTER | TOKEN_CHAR_RUN_PUNCT)) === 0) {
+        denseTokens = Math.ceil(runLen / 3);
+      } else if (
+        runLen >= 64 ||
+        ((seen & TOKEN_CHAR_LETTER) !== 0 && (seen & TOKEN_CHAR_DIGIT) !== 0)
+      ) {
+        let p = i;
+        while (p < end) {
+          const pCls = TOKEN_CHAR_CLASS[text.charCodeAt(p)] ?? 0;
+          if (pCls & TOKEN_CHAR_LETTER) {
+            const pStart = p;
+            p += 1;
+            while (
+              p < end &&
+              ((TOKEN_CHAR_CLASS[text.charCodeAt(p)] ?? 0) & TOKEN_CHAR_LETTER) !== 0
+            ) {
+              p += 1;
+            }
+            denseTokens += Math.ceil((p - pStart) / charsPerToken);
+          } else if (pCls & TOKEN_CHAR_DIGIT) {
+            const pStart = p;
+            p += 1;
+            while (
+              p < end &&
+              ((TOKEN_CHAR_CLASS[text.charCodeAt(p)] ?? 0) & TOKEN_CHAR_DIGIT) !== 0
+            ) {
+              p += 1;
+            }
+            const dLen = p - pStart;
+            const fullChunks = (dLen / 3) | 0;
+            const rem = dLen - fullChunks * 3;
+            denseTokens += fullChunks * digit3Tokens;
+            if (rem > 0) {
+              denseTokens += Math.ceil(rem / charsPerToken);
+            }
+          } else {
+            denseTokens += singlePartTokens;
+            p += 1;
+          }
+        }
+      } else {
+        i = end;
         continue;
       }
-      TOKEN_PRESSURE_PART_RE.lastIndex = start;
-      while (start < end && TOKEN_PRESSURE_PART_RE.test(text)) {
-        const partEnd = TOKEN_PRESSURE_PART_RE.lastIndex;
-        denseTokens += Math.ceil((partEnd - start) / charsPerToken);
-        start = partEnd;
+      tokens += Math.max(0, denseTokens - runLen / charsPerToken);
+    } else if ((seen & TOKEN_CHAR_DIGIT) !== 0) {
+      let p = i;
+      while (p < end) {
+        if (((TOKEN_CHAR_CLASS[text.charCodeAt(p)] ?? 0) & TOKEN_CHAR_DIGIT) === 0) {
+          p += 1;
+          continue;
+        }
+        const dStart = p;
+        p += 1;
+        while (p < end && ((TOKEN_CHAR_CLASS[text.charCodeAt(p)] ?? 0) & TOKEN_CHAR_DIGIT) !== 0) {
+          p += 1;
+        }
+        const prevWord =
+          dStart > i &&
+          ((TOKEN_CHAR_CLASS[text.charCodeAt(dStart - 1)] ?? 0) & TOKEN_CHAR_WORD) !== 0;
+        const nextWord =
+          p < end && ((TOKEN_CHAR_CLASS[text.charCodeAt(p)] ?? 0) & TOKEN_CHAR_WORD) !== 0;
+        if (!prevWord && !nextWord) {
+          const dLen = p - dStart;
+          tokens += Math.max(0, Math.ceil(dLen / 3) - dLen / charsPerToken);
+        }
       }
     }
-    tokens += Math.max(0, denseTokens - length / charsPerToken);
+    i = end;
   }
   return Math.ceil(tokens);
 }

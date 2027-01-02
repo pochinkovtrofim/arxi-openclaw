@@ -78,13 +78,64 @@ export function estimateJsonPayloadTokenPressure(
   }
 }
 
+const MAX_FROZEN_TOOL_SCHEMA_TOKEN_CACHE_ENTRIES = 16;
+const frozenToolSchemaTokenCache: Array<{ tools: ToolSchema[]; tokens: number }> = [];
+
+function matchesFrozenToolSchemaList(
+  saved: readonly ToolSchema[],
+  tools: readonly ToolSchema[],
+): boolean {
+  if (saved.length !== tools.length) {
+    return false;
+  }
+  for (let index = 0; index < saved.length; index += 1) {
+    const expected = saved[index]!;
+    const candidate = tools[index]!;
+    if (
+      candidate.name !== expected.name ||
+      candidate.description !== expected.description ||
+      candidate.parameters !== expected.parameters
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function estimateToolSchemaTokens(tools: readonly ToolSchema[] | undefined): number {
-  return tools?.length
-    ? estimateJsonPayloadTokenPressure(
-        tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
-        CHARS_PER_TOKEN_ESTIMATE,
-      )
-    : 0;
+  if (!tools?.length) {
+    return 0;
+  }
+  for (let index = 0; index < frozenToolSchemaTokenCache.length; index += 1) {
+    const entry = frozenToolSchemaTokenCache[index]!;
+    if (matchesFrozenToolSchemaList(entry.tools, tools)) {
+      if (index > 0) {
+        frozenToolSchemaTokenCache.splice(index, 1);
+        frozenToolSchemaTokenCache.unshift(entry);
+      }
+      return entry.tokens;
+    }
+  }
+  const snapshot = tools.map(({ name, description, parameters }) => ({
+    name,
+    description,
+    parameters,
+  }));
+  const tokens = estimateJsonPayloadTokenPressure(snapshot, CHARS_PER_TOKEN_ESTIMATE);
+  if (
+    snapshot.every(
+      ({ name, description, parameters }) =>
+        typeof name === "string" &&
+        typeof description === "string" &&
+        isDeeplyFrozenPlainData(parameters),
+    )
+  ) {
+    if (frozenToolSchemaTokenCache.length >= MAX_FROZEN_TOOL_SCHEMA_TOKEN_CACHE_ENTRIES) {
+      frozenToolSchemaTokenCache.pop();
+    }
+    frozenToolSchemaTokenCache.unshift({ tools: snapshot, tokens });
+  }
+  return tokens;
 }
 
 function estimateIdentifierTokenPressure(value: unknown): number {
