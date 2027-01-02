@@ -19,6 +19,7 @@ import { withSessionTranscriptWriteAssertion } from "../../config/sessions/trans
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 
 const log = createSubsystemLogger("auto-reply/cli-day-compaction");
 
@@ -246,6 +247,29 @@ async function condenseCliDaysIfDue(
     storePath,
     expectedSession: entry,
   });
+  const hookRunner = getGlobalHookRunner();
+  if (hookRunner?.hasHooks("after_compaction")) {
+    try {
+      await hookRunner.runAfterCompaction(
+        {
+          messageCount: plan.todayTurns.length + 1,
+          compactedCount:
+            plan.pastDays.reduce((sum, day) => sum + day.turns.length, 0) +
+            plan.unnotedTurns.length,
+          sessionFile: replay.params.sessionFile ?? sessionKey,
+        },
+        {
+          agentId,
+          sessionKey,
+          sessionId: entry.sessionId,
+          workspaceDir,
+          messageProvider: replay.params.messageProvider,
+        },
+      );
+    } catch (hookErr) {
+      log.warn(`cli day compaction after_compaction hook failed: ${formatErrorMessage(hookErr)}`);
+    }
+  }
   log.info(
     `cli day compaction committed: days=${assembled.details.days.length} ` +
       `pastDays=${plan.pastDays.length} notes=${Object.keys(assembled.details.turnNotes).length} ` +

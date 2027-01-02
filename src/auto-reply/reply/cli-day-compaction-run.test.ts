@@ -8,6 +8,8 @@ import { SessionManager } from "../../agents/sessions/session-manager.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "../../config/sessions/session-accessor.sqlite-visible-cursor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { initializeGlobalHookRunner, resetGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 
 const mocks = vi.hoisted(() => ({
   runCliAgent: vi.fn(),
@@ -110,6 +112,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetGlobalHookRunner();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -355,5 +358,80 @@ describe("runCliDayCompactionIfDue", () => {
   it("does nothing without a person turn to continue", async () => {
     await run("2026-11-18T08:59:00Z");
     expect(mocks.runCliAgent).not.toHaveBeenCalled();
+  });
+
+  it("fires after_compaction hooks once the day-compaction boundary is committed", async () => {
+    const afterCompaction = vi.fn();
+    const registry = createMockPluginRegistry([]);
+    registry.typedHooks.push({
+      pluginId: "test-after-compaction",
+      hookName: "after_compaction",
+      handler: afterCompaction,
+    } as never);
+    initializeGlobalHookRunner(registry);
+
+    rememberTurn({ messageProvider: "telegram" });
+    mocks.runCliAgent.mockResolvedValue({
+      meta: {
+        finalAssistantVisibleText:
+          '{"days":[{"date":"2026-11-17","summary":"Yesterday."}],"turns":[{"id":"t1","note":"checked mail"}]}',
+      },
+    });
+    const recorded = await run("2026-11-18T08:59:00Z");
+    expect(recorded).toMatchObject({ sessionId: "s-1", compactionCount: 1 });
+    expect(afterCompaction).toHaveBeenCalledOnce();
+    expect(afterCompaction).toHaveBeenCalledWith(
+      {
+        messageCount: 2,
+        compactedCount: 2,
+        sessionFile: sessionKey,
+      },
+      expect.objectContaining({
+        agentId: "main",
+        sessionKey,
+        sessionId: "s-1",
+        workspaceDir: "/var/lib/arxi/owner-vault",
+        messageProvider: "telegram",
+      }),
+    );
+  });
+
+  it("does not fire after_compaction when day compaction fails or is skipped", async () => {
+    const afterCompaction = vi.fn();
+    const registry = createMockPluginRegistry([]);
+    registry.typedHooks.push({
+      pluginId: "test-after-compaction",
+      hookName: "after_compaction",
+      handler: afterCompaction,
+    } as never);
+    initializeGlobalHookRunner(registry);
+
+    rememberTurn();
+    mocks.runCliAgent.mockResolvedValue({ meta: { finalAssistantVisibleText: '{"days":[]}' } });
+    await run("2026-11-18T08:59:00Z");
+    expect(afterCompaction).not.toHaveBeenCalled();
+  });
+
+  it("keeps the committed day compaction if an after_compaction hook throws", async () => {
+    const registry = createMockPluginRegistry([]);
+    registry.typedHooks.push({
+      pluginId: "test-after-compaction",
+      hookName: "after_compaction",
+      handler: () => {
+        throw new Error("plugin cache reset failed");
+      },
+    } as never);
+    initializeGlobalHookRunner(registry);
+
+    rememberTurn();
+    mocks.runCliAgent.mockResolvedValue({
+      meta: {
+        finalAssistantVisibleText:
+          '{"days":[{"date":"2026-11-17","summary":"Yesterday."}],"turns":[{"id":"t1","note":"none"}]}',
+      },
+    });
+    const recorded = await run("2026-11-18T08:59:00Z");
+    expect(recorded).toMatchObject({ sessionId: "s-1", compactionCount: 1 });
+    expect(mocks.recordCliCompactionInStore).toHaveBeenCalledOnce();
   });
 });

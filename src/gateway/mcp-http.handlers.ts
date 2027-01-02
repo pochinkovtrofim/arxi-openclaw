@@ -24,7 +24,9 @@ import {
 } from "../agents/tool-execution-error.js";
 import { sanitizeContentBlocksImages } from "../agents/tool-images.js";
 import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
+import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
+import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
   MCP_LOOPBACK_SERVER_NAME,
@@ -367,7 +369,8 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
         : error;
     }
-    const { result, interrupted } = execution;
+    const { interrupted } = execution;
+    let result = execution.result;
     if (interrupted) {
       reportToolCallResult(
         { outcome: "cancelled", result },
@@ -375,6 +378,45 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         USER_TOOL_INTERRUPTION_MESSAGE,
       );
       return { value: await params.present(result, false) };
+    }
+    const hooks = getGlobalHookRunner();
+    if (hooks?.hasHooks("tool_result_transform")) {
+      const normalizedToolName = normalizeToolPolicyName(toolName || "tool");
+      const transformed = await hooks.runToolResultTransform(
+        {
+          toolName: normalizedToolName,
+          params: executedToolArgs,
+          result,
+          runId: params.hookContext?.runId,
+          toolCallId,
+        },
+        {
+          toolName: normalizedToolName,
+          agentId: params.hookContext?.agentId,
+          sessionKey: params.hookContext?.sessionKey,
+          sessionId: params.hookContext?.sessionId,
+          runId: params.hookContext?.runId,
+          toolCallId,
+          channelId: params.hookContext?.channelId,
+          requester: params.hookContext?.requester,
+          abortSignal: params.signal,
+        },
+      );
+      params.signal?.throwIfAborted();
+      if (params.authorizeToolCall && !params.authorizeToolCall()) {
+        reportToolCallResult(
+          { outcome: "blocked", deniedReason: "client-grant-revoked" },
+          undefined,
+          "Tool call authorization expired",
+        );
+        return { message: "Tool call authorization expired" };
+      }
+      if (transformed?.result && Array.isArray(transformed.result.content)) {
+        const target = transformed.result as typeof result;
+        if (target !== result) {
+          result = copyInternalToolResultState(result, target) as typeof result;
+        }
+      }
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
