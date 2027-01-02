@@ -379,42 +379,52 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       );
       return { value: await params.present(result, false) };
     }
+    let releaseDeniedReason: string | undefined;
     const hooks = getGlobalHookRunner();
     if (hooks?.hasHooks("tool_result_transform")) {
-      const normalizedToolName = normalizeToolPolicyName(toolName || "tool");
-      const transformed = await hooks.runToolResultTransform(
-        {
-          toolName: normalizedToolName,
-          params: executedToolArgs,
-          result,
-          runId: params.hookContext?.runId,
-          toolCallId,
-        },
-        {
-          toolName: normalizedToolName,
-          agentId: params.hookContext?.agentId,
-          sessionKey: params.hookContext?.sessionKey,
-          sessionId: params.hookContext?.sessionId,
-          runId: params.hookContext?.runId,
-          toolCallId,
-          channelId: params.hookContext?.channelId,
-          requester: params.hookContext?.requester,
-          abortSignal: params.signal,
-        },
-      );
-      params.signal?.throwIfAborted();
-      if (params.authorizeToolCall && !params.authorizeToolCall()) {
-        reportToolCallResult(
-          { outcome: "blocked", deniedReason: "client-grant-revoked" },
-          undefined,
-          "Tool call authorization expired",
-        );
-        return { message: "Tool call authorization expired" };
-      }
-      if (transformed?.result && Array.isArray(transformed.result.content)) {
-        const target = transformed.result as typeof result;
-        if (target !== result) {
-          result = copyInternalToolResultState(result, target) as typeof result;
+      if (params.signal?.aborted) {
+        releaseDeniedReason = "Tool call aborted";
+      } else if (params.authorizeToolCall && !params.authorizeToolCall()) {
+        releaseDeniedReason = "Tool call authorization expired";
+      } else {
+        const normalizedToolName = normalizeToolPolicyName(toolName || "tool");
+        try {
+          const transformed = await hooks.runToolResultTransform(
+            {
+              toolName: normalizedToolName,
+              params: executedToolArgs,
+              result,
+              runId: params.hookContext?.runId,
+              toolCallId,
+            },
+            {
+              toolName: normalizedToolName,
+              agentId: params.hookContext?.agentId,
+              sessionKey: params.hookContext?.sessionKey,
+              sessionId: params.hookContext?.sessionId,
+              runId: params.hookContext?.runId,
+              toolCallId,
+              channelId: params.hookContext?.channelId,
+              requester: params.hookContext?.requester,
+              abortSignal: params.signal,
+            },
+          );
+          if (params.signal?.aborted) {
+            releaseDeniedReason = "Tool call aborted";
+          } else if (params.authorizeToolCall && !params.authorizeToolCall()) {
+            releaseDeniedReason = "Tool call authorization expired";
+          } else if (transformed?.result && Array.isArray(transformed.result.content)) {
+            const target = transformed.result as typeof result;
+            if (target !== result) {
+              result = copyInternalToolResultState(result, target) as typeof result;
+            }
+          }
+        } catch {
+          if (params.signal?.aborted) {
+            releaseDeniedReason = "Tool call aborted";
+          } else if (params.authorizeToolCall && !params.authorizeToolCall()) {
+            releaseDeniedReason = "Tool call authorization expired";
+          }
         }
       }
     }
@@ -428,6 +438,9 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       refusal?.reason ??
         (failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined),
     );
+    if (releaseDeniedReason) {
+      return { message: releaseDeniedReason };
+    }
     return { value: await params.present(result, failureKind !== undefined) };
   } catch (error) {
     const message = formatToolExecutionErrorMessage(error, "tool execution failed");
